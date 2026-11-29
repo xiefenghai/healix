@@ -6,14 +6,15 @@ display_name: 管理方案生成
 
 # 健康管理方案生成 Skill
 
-为单患者生成**运动 / 饮食 / 执行计划**三块内容，并输出**方案总结**。患者事实来自上下文工具；文案由本 Skill 指导的 LLM 生成；**禁止自动发布**。
+为单患者生成**健康目标 / 运动 / 饮食 / 执行计划**内容，并输出**方案总结**。患者事实来自上下文工具；文案由本 Skill 指导的 LLM 生成；**禁止自动发布**。
 
 ## 职责边界
 
 | 内容 | 负责方 |
 |------|--------|
 | 患者档案、病种、过敏、指标、用药、检验、目标、首诊摘要/高亮 | 上下文工具（只读） |
-| 运动 / 饮食 / 执行 / 总结文案 | LLM 按本 Skill 生成 |
+| 健康目标内容字段 / 运动 / 饮食 / 执行 / 总结文案 | LLM 按本 Skill 生成 |
+| `goalId` / `source` / `reviewStatus` / `staffLocked` / `doctorConfirm` / 最终 `taskCode` | **仅服务端**（LLM 传入则忽略） |
 | Safety 评估、草稿落库、发布 | 业务服务（非本 Skill） |
 
 **禁止**：编造患者未提供的检验数值；替代医生诊疗决策；推荐患者过敏食物；骨折/卧床/医嘱制动时推荐跑步、负重或剧烈有氧。
@@ -76,7 +77,7 @@ display_name: 管理方案生成
 当用户反馈类似「把运动改成步行」「饮食少盐一点」「最近骨折了」「经常拉肚子」时：
 
 - 输入含 `currentDraft`（exercise/diet/execution/goalSummary）、`revisionInstruction`，以及可选的 `mustPreserveConstraints`
-- **未提及的块尽量保持原意与结构**，仅改被点名的部分；仍输出完整 `exercise → diet → execution → summary → goalSummary`
+- **未提及的块尽量保持原意与结构**，仅改被点名的部分；仍输出完整 `exercise → diet → execution → healthGoals → summary → goalSummary`（未改目标时可省略 `healthGoals`，服务端保留原目标）
 - **安全约束累积保留（硬性）**：
   - 若当前草稿或 `mustPreserveConstraints` 已含骨折 / 石膏 / 卧床 / 医嘱制动 / 禁止负重等限制，后续修订**必须继续保留**在 `exercise.goal`、`contraindications`、`precautions` 与 execution 运动任务中
   - 仅当修订意见**明确解除**（如「骨折已愈合」「医生允许负重」「可以恢复步行」）才可去掉上述限制
@@ -105,7 +106,7 @@ display_name: 管理方案生成
 }
 ```
 
-**流式展示约定**：必须按 `exercise → diet → execution → summary → goalSummary` 顺序输出字段，便于前端边生成边展示；`rationale` 可放在最后。
+**流式展示约定**：必须按 `exercise → diet → execution → healthGoals → summary → goalSummary` 顺序输出字段，便于前端边生成边展示；`rationale` 可放在最后。
 
 **理由粒度**：整份 overview + 三块 rationale 必填；关键任务与示例餐建议带 `rationale`；每周重复步行不必按天复制理由。
 
@@ -235,7 +236,32 @@ display_name: 管理方案生成
 | `horizonDays` | 执行周期天数，默认 14（任务打卡窗口；与阶段目标周期无关） |
 | `tasks` | 任务数组，至少 1 条 `enabled: true` |
 
-另有独立块 **`phaseGoals`**（由服务端按方案类型解析，写入草稿/发布快照）：`primaryMetric` + `items[]`（体重目标值、血压上限、空腹血糖区间等）。`goalSummary` 应与 `phaseGoals` 数字一致；C 端圆环只读主指标。
+### 健康目标（`healthGoals`，Schema V9，同次输出）— **生成模式必填**
+
+根级输出 **`healthGoals`**（勿再依赖旧 `phaseGoals` 作为主输出）。服务端落库列仍为 `phase_goals_json`。
+
+**硬约束（生成）**：禁止省略整块 `healthGoals`；`items` 至少 2 条，通常 2～4 条，与 `execution.tasks` / `goalSummary` 对齐。漏掉会被服务端二次补全或模板兜底并 WARN。
+
+| 字段 | LLM | 说明 |
+|------|-----|------|
+| `horizonDays` / `horizonLabel` | 允许 | 阶段窗口，如 14 /「14天」 |
+| `items[]` | 允许内容字段 | 见下；**禁止**输出 `goalId`/`source`/`reviewStatus`/`staffLocked`/`doctorConfirm`/`matchKey`/`lifecycleStatus` |
+| `clientKey` | 允许 | 仅用于与 `execution.tasks[].clientKey` 对齐，不落为持久 ID |
+| `goalType` | 允许 | `OUTCOME` / `BEHAVIOR` |
+| `goalCategory` | 允许 | 如 `WEIGHT`/`BLOOD_PRESSURE`/`BLOOD_GLUCOSE`/`EXERCISE_HABIT`/`MONITOR_GLUCOSE`… |
+| `goalName` / `displayPriority` / `medicalRiskLevel` | 允许 | `displayPriority`：`CORE`≤3 / `AUXILIARY` / `MONITORING`；WEIGHT 与 BMI 勿同时 CORE |
+| `evidence` | **必填** | 依据首诊/档案/实测；无基线不定数值靶 |
+| `valueStatus` | 允许 | `OK` / `NEEDS_DATA`（缺基线时靶值必须 null） |
+| `metricSpec` / `behaviorSpec` | 允许 | 结局用 metricSpec（血压双侧、血糖带 `glucoseSlot`）；行为用 behaviorSpec |
+| `taskIntent.stableCodeHint` | 允许语义 | 如 `WEIGHT_LOG`/`BP_HOME`/`GLUCOSE_CHECK`/`WALK_POST_MEAL`；最终 code 由服务端归一 |
+
+编制原则：
+
+1. **CORE ≤3**，选患者本阶段最该盯住的目标；监测类用 `MONITORING`/`AUXILIARY`，不要挤占 CORE。
+2. **无可靠基线 → `valueStatus=NEEDS_DATA`**，靶值字段一律 null，**禁止编造**指南默认当患者靶。
+3. 血压缺一侧上限时**只写有值侧**；血糖 V9 用 `BLOOD_GLUCOSE` + `glucoseSlot`（空腹=`FASTING`）。
+4. `goalSummary` 须与 `healthGoals` CORE 数字/行为一致。
+5. 局部修订运动/饮食时**默认不要改** `healthGoals`（服务端会保留原目标）；仅当修订指令明确改目标时才输出新的 `healthGoals`。
 
 **tasks[] 字段**：
 

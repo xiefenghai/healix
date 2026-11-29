@@ -13,8 +13,10 @@ const props = withDefaults(
     target?: number | null
     targetLabel?: string
     height?: number
+    /** 0 值日显示固定高度浅灰占位柱（运动周视图等） */
+    placeholderZero?: boolean
   }>(),
-  { max: undefined, target: null, targetLabel: '目标', height: 72 },
+  { max: undefined, target: null, targetLabel: '目标', height: 72, placeholderZero: false },
 )
 
 const selected = ref<string | null>(null)
@@ -63,7 +65,16 @@ function toggle(date: string) {
         :aria-label="`${captionDate(b.date)} ${b.display || '没有记录'}`"
         @click="toggle(b.date)"
       >
-        <i :class="[b.tone, { empty: !b.value }]" :style="{ height: pct(b) + '%' }" />
+        <i
+          :class="[
+            b.tone,
+            {
+              empty: !b.value && !placeholderZero,
+              placeholder: placeholderZero && !b.value && b.tone !== 'future',
+            },
+          ]"
+          :style="{ height: pct(b) + '%' }"
+        />
       </button>
     </div>
     <div class="axis">
@@ -132,6 +143,14 @@ function toggle(date: string) {
   height: 3px !important;
   border-radius: 2px;
   background: var(--hx-n-200);
+}
+
+.col i.placeholder {
+  height: 32px !important;
+  width: 14px;
+  max-width: 14px;
+  border-radius: 4px;
+  background: #f2f3f5;
 }
 
 .col i.soft {

@@ -30,6 +30,7 @@ import com.healix.core.careplan.dto.CarePlanTaskDto;
 import com.healix.core.careplan.dto.CarePlanVersionDto;
 import com.healix.core.careplan.dto.SafetyFlagDto;
 import com.healix.core.careplan.enums.CarePlanCommResultEnum;
+import com.healix.core.careplan.enums.CarePlanSafetyLevelEnum;
 import com.healix.core.careplan.enums.CarePlanSourceEnum;
 import com.healix.core.careplan.enums.CarePlanStatusEnum;
 import com.healix.core.careplan.enums.CarePlanTemplateKeyEnum;
@@ -57,8 +58,10 @@ import com.healix.core.identity.domain.StaffProfile;
 import com.healix.core.program.service.ProgramEnrollmentService;
 import com.healix.core.careplan.support.CarePlanDiseaseTags;
 import com.healix.core.careplan.support.CarePlanEnergyTargetService;
+import com.healix.core.careplan.support.CarePlanHealthGoalsIdSupport;
+import com.healix.core.careplan.support.CarePlanHealthGoalsMerge;
+import com.healix.core.careplan.support.CarePlanHealthGoalsSupport;
 import com.healix.core.careplan.support.CarePlanPhaseGoalsResolver;
-import com.healix.core.careplan.support.CarePlanPhaseGoalsSupport;
 import com.healix.core.careplan.support.CarePlanRationaleSupport;
 import com.healix.core.careplan.support.CarePlanSafetyService;
 import com.healix.core.careplan.support.CarePlanSchemaVersions;
@@ -327,11 +330,21 @@ public class CarePlanService {
         CarePlanOsaHintSupport.apply(
                 generated.diet(), asObjectNode(generated.exercise()), generated.contextSnapshot());
         ObjectNode genSnap = asObjectNode(generated.contextSnapshot());
-        ObjectNode phaseGoals = phaseGoalsResolver.resolve(generated.templateKey(), contextService.load(tenantId, peopleId));
+        ObjectNode registry = CarePlanHealthGoalsIdSupport.registryFromSnapshot(genSnap);
+        ObjectNode phaseGoals = resolveGeneratedHealthGoals(
+                generated.templateKey(),
+                tenantId,
+                peopleId,
+                genSnap,
+                registry,
+                replaceDraft ? existing : null);
+        CarePlanHealthGoalsIdSupport.putRegistry(genSnap, registry);
         if (genSnap != null && phaseGoals != null) {
             genSnap.set("phaseGoals", phaseGoals);
+            genSnap.set("healthGoals", phaseGoals);
+            genSnap.remove("llmHealthGoals");
         }
-        String derivedGoal = CarePlanPhaseGoalsSupport.deriveGoalSummary(phaseGoals);
+        String derivedGoal = CarePlanHealthGoalsSupport.deriveGoalSummary(phaseGoals);
         String goal = StringUtils.hasText(goalSummaryOverride)
                 ? goalSummaryOverride
                 : (StringUtils.hasText(derivedGoal)
@@ -366,6 +379,12 @@ public class CarePlanService {
                 true);
         flags.addAll(GuidelineCheck.apply(
                 generated.exercise(), generated.diet(), generated.execution(), generated.guidelines(), true));
+        if (genSnap != null && genSnap.path("healthGoalsFallback").asBoolean(false)) {
+            flags.add(new SafetyFlagDto(
+                    CarePlanSafetyLevelEnum.WARN.name(),
+                    CarePlanSafetyService.WARN_HEALTH_GOALS_FALLBACK,
+                    "模型未返回健康目标，已用模板兜底；请健管师核对并补全 CORE/行为目标"));
+        }
         if (existing != null) {
             draftMapper.softDelete(existing.getId());
         }
@@ -568,28 +587,30 @@ public class CarePlanService {
         draft.setExerciseJson(JsonUtils.toJson(exerciseNorm));
         draft.setDietJson(JsonUtils.toJson(dietNorm == null ? JsonUtils.emptyObject() : dietNorm));
         draft.setExecutionJson(JsonUtils.toJson(executionNorm));
+        ObjectNode registry = CarePlanHealthGoalsIdSupport.registryFromSnapshot(snapshotNode);
         ObjectNode phaseGoalsNorm;
         if (phaseGoals != null && !phaseGoals.isNull()) {
-            phaseGoalsNorm = CarePlanPhaseGoalsSupport.normalize(phaseGoals);
-            // 健管师手改：标 STAFF（仅无 source 的项）
-            JsonNode items = phaseGoalsNorm.get("items");
-            if (items != null && items.isArray()) {
-                for (JsonNode n : items) {
-                    if (n instanceof ObjectNode item && !item.hasNonNull("source")) {
-                        item.put("source", CarePlanPhaseGoalsSupport.SOURCE_STAFF);
-                    }
-                }
-            }
+            // Staff 写入通道：仅内容变更项标 STAFF，禁止「无 source→STAFF」误伤 LLM
+            JsonNode previousGoals = JsonUtils.readTree(
+                    draft.getPhaseGoalsJson() == null || draft.getPhaseGoalsJson().isBlank()
+                            ? "{}"
+                            : draft.getPhaseGoalsJson());
+            phaseGoalsNorm =
+                    CarePlanHealthGoalsSupport.applyStaffEdits(previousGoals, phaseGoals, registry);
         } else if (StringUtils.hasText(draft.getPhaseGoalsJson())) {
-            phaseGoalsNorm = CarePlanPhaseGoalsSupport.normalize(JsonUtils.readTree(draft.getPhaseGoalsJson()));
+            phaseGoalsNorm = CarePlanHealthGoalsSupport.prepareForDraftWrite(
+                    JsonUtils.readTree(draft.getPhaseGoalsJson()), draft.getId(), registry);
         } else {
-            phaseGoalsNorm = phaseGoalsResolver.resolve(templateKey, ctx);
+            phaseGoalsNorm = CarePlanHealthGoalsSupport.fromResolverV8(
+                    phaseGoalsResolver.resolve(templateKey, ctx));
         }
+        CarePlanHealthGoalsIdSupport.putRegistry(snapshotNode, registry);
         draft.setPhaseGoalsJson(JsonUtils.toJson(phaseGoalsNorm));
         if (snapshotNode != null) {
             snapshotNode.set("phaseGoals", phaseGoalsNorm);
+            snapshotNode.set("healthGoals", phaseGoalsNorm);
         }
-        String derivedFromPhase = CarePlanPhaseGoalsSupport.deriveGoalSummary(phaseGoalsNorm);
+        String derivedFromPhase = CarePlanHealthGoalsSupport.deriveGoalSummary(phaseGoalsNorm);
         if (alignedGoalSummary == null && StringUtils.hasText(derivedFromPhase)) {
             alignedGoalSummary = derivedFromPhase;
         }
@@ -1032,19 +1053,26 @@ public class CarePlanService {
         version.setExerciseJson(draft.getExerciseJson());
         version.setDietJson(draft.getDietJson());
         version.setExecutionJson(draft.getExecutionJson());
-        // 发布时若草稿尚无 phaseGoals，按模板补齐
+        // 发布时若草稿尚无 phaseGoals，按模板补齐；写回 V9（已发布历史此后只读，不原地改写旧 version）
+        ObjectNode publishRegistry = CarePlanHealthGoalsIdSupport.registryFromSnapshot(publishSnapshot);
         ObjectNode publishPhaseGoals;
         if (StringUtils.hasText(draft.getPhaseGoalsJson())) {
-            publishPhaseGoals = CarePlanPhaseGoalsSupport.normalize(JsonUtils.readTree(draft.getPhaseGoalsJson()));
+            publishPhaseGoals = CarePlanHealthGoalsSupport.prepareForDraftWrite(
+                    JsonUtils.readTree(draft.getPhaseGoalsJson()), draft.getId(), publishRegistry);
         } else {
-            publishPhaseGoals = phaseGoalsResolver.resolve(publishKey, ctx);
+            publishPhaseGoals = CarePlanHealthGoalsSupport.fromResolverV8(
+                    phaseGoalsResolver.resolve(publishKey, ctx));
         }
+        CarePlanHealthGoalsIdSupport.putRegistry(publishSnapshot, publishRegistry);
         if (publishSnapshot != null) {
             publishSnapshot.set("phaseGoals", publishPhaseGoals);
+            publishSnapshot.set("healthGoals", publishPhaseGoals);
             draft.setContextSnapshotJson(JsonUtils.toJson(publishSnapshot));
         }
         draft.setPhaseGoalsJson(JsonUtils.toJson(publishPhaseGoals));
+        draft.setSchemaVersion(CarePlanSchemaVersions.CURRENT);
         version.setPhaseGoalsJson(draft.getPhaseGoalsJson());
+        version.setSchemaVersion(CarePlanSchemaVersions.CURRENT);
         version.setContextSnapshotJson(draft.getContextSnapshotJson());
         version.setSafetyFlagsJson(draft.getSafetyFlagsJson());
         version.setPublishedAt(LocalDateTime.now());
@@ -1059,7 +1087,7 @@ public class CarePlanService {
         plan.setCurrentVersionId(version.getId());
         String publishGoal = plan.getGoalSummary();
         if (!StringUtils.hasText(publishGoal)) {
-            publishGoal = CarePlanPhaseGoalsSupport.deriveGoalSummary(publishPhaseGoals);
+            publishGoal = CarePlanHealthGoalsSupport.deriveGoalSummary(publishPhaseGoals);
         }
         if (!StringUtils.hasText(publishGoal)) {
             publishGoal = exercise.path("goal").asText(null);
@@ -1463,6 +1491,51 @@ public class CarePlanService {
                 newJson);
     }
 
+    /**
+     * AI 生成落库：优先 LLM healthGoals（WriteChannel.LLM）；否则 Resolver 升 V9。
+     * 完整覆盖草稿时默认 merge 保护人工/医确目标。
+     */
+    private ObjectNode resolveGeneratedHealthGoals(
+            CarePlanTemplateKeyEnum templateKey,
+            String tenantId,
+            String peopleId,
+            ObjectNode genSnap,
+            ObjectNode registry,
+            CarePlanDraft existingDraft) {
+        // 仅认 LLM 解析显式挂入的 llmHealthGoals，避免上下文快照里旧 healthGoals 误当 AI 输出
+        JsonNode llmGoals = genSnap == null ? null : genSnap.get("llmHealthGoals");
+        ObjectNode phaseGoals;
+        if (llmGoals != null && llmGoals.isObject() && !CarePlanHealthGoalsSupport.isEmpty(llmGoals)) {
+            phaseGoals = CarePlanHealthGoalsSupport.ingestFromLlm(llmGoals, registry);
+            boolean preserve = genSnap == null || genSnap.path("preserveStaffGoals").asBoolean(true);
+            if (preserve
+                    && existingDraft != null
+                    && StringUtils.hasText(existingDraft.getPhaseGoalsJson())) {
+                JsonNode prev = JsonUtils.readTree(existingDraft.getPhaseGoalsJson());
+                if (!CarePlanHealthGoalsSupport.isEmpty(prev)) {
+                    phaseGoals = CarePlanHealthGoalsMerge.mergePreservingStaff(prev, phaseGoals);
+                }
+            }
+            if (genSnap != null) {
+                genSnap.put("healthGoalsFromLlm", true);
+                genSnap.remove("healthGoalsFallback");
+            }
+        } else {
+            log.warn(
+                    "[CarePlan] healthGoals missing from LLM; using resolver fallback templateKey={} peopleId={}",
+                    templateKey,
+                    peopleId);
+            phaseGoals = CarePlanHealthGoalsSupport.fromResolverForDraft(
+                    phaseGoalsResolver.resolve(templateKey, contextService.load(tenantId, peopleId)),
+                    registry);
+            if (genSnap != null) {
+                genSnap.put("healthGoalsFromLlm", false);
+                genSnap.put("healthGoalsFallback", true);
+            }
+        }
+        return phaseGoals;
+    }
+
     private String draftContentSnap(CarePlanDraft draft) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("source", draft.getSource());
@@ -1664,10 +1737,13 @@ public class CarePlanService {
         dto.setExercise(JsonUtils.readTree(draft.getExerciseJson()));
         dto.setDiet(JsonUtils.readTree(draft.getDietJson()));
         dto.setExecution(JsonUtils.readTree(draft.getExecutionJson()));
-        dto.setPhaseGoals(JsonUtils.readTree(
+        JsonNode rawGoals = JsonUtils.readTree(
                 draft.getPhaseGoalsJson() == null || draft.getPhaseGoalsJson().isBlank()
                         ? "{}"
-                        : draft.getPhaseGoalsJson()));
+                        : draft.getPhaseGoalsJson());
+        ObjectNode goalsView = CarePlanHealthGoalsSupport.toV9View(rawGoals, draft.getId());
+        dto.setPhaseGoals(goalsView);
+        dto.setHealthGoals(goalsView);
         dto.setSafetyFlags(JsonUtils.readTree(draft.getSafetyFlagsJson() == null ? "[]" : draft.getSafetyFlagsJson()));
         dto.setContextSnapshot(JsonUtils.readTree(
                 draft.getContextSnapshotJson() == null ? "{}" : draft.getContextSnapshotJson()));
@@ -1715,13 +1791,22 @@ public class CarePlanService {
             phaseGoals = CarePlanRationaleSupport.strip(phaseGoals);
         }
         // 旧版本无 phaseGoals 时，尝试从 snapshot 回填
-        if (CarePlanPhaseGoalsSupport.isEmpty(phaseGoals) && snapshot != null) {
-            JsonNode fromSnap = snapshot.get("phaseGoals");
-            if (!CarePlanPhaseGoalsSupport.isEmpty(fromSnap)) {
+        if (CarePlanHealthGoalsSupport.isEmpty(phaseGoals) && snapshot != null) {
+            JsonNode fromSnap = snapshot.get("healthGoals");
+            if (CarePlanHealthGoalsSupport.isEmpty(fromSnap)) {
+                fromSnap = snapshot.get("phaseGoals");
+            }
+            if (!CarePlanHealthGoalsSupport.isEmpty(fromSnap)) {
                 phaseGoals = fromSnap;
             }
         }
-        dto.setPhaseGoals(phaseGoals);
+        // 读兼容升 V9 视图；已发布库内 JSON 不改写。C 端再 strip 未确认靶
+        ObjectNode goalsView = CarePlanHealthGoalsSupport.toV9View(phaseGoals, ver.getId());
+        if (stripRationale) {
+            goalsView = CarePlanHealthGoalsSupport.stripForPatient(goalsView);
+        }
+        dto.setPhaseGoals(goalsView);
+        dto.setHealthGoals(goalsView);
         dto.setSafetyFlags(JsonUtils.readTree(ver.getSafetyFlagsJson() == null ? "[]" : ver.getSafetyFlagsJson()));
         dto.setContextSnapshot(snapshot);
         dto.setPublishedAt(ver.getPublishedAt());

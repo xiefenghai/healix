@@ -35,6 +35,14 @@
   --hx-card-radius: 16px;
   --hx-card-shadow: 0 4px 16px rgba(22, 119, 255, 0.05);
 
+  /* Healix semantic design tokens（Phase1 Step1：增量，不删旧变量） */
+  --hx-brand-deep: var(--hx-teal-600);
+  --hx-brand-soft: var(--hx-teal-50);
+  --hx-accent: var(--hx-sky);
+  --hx-success: #10b981;
+  --hx-health: #10b981;
+  --hx-page-bg: #f6f8fa;
+
   /* v8 令牌 */
   --hx-teal-50: #ecfdf5;
   --hx-teal-100: #d1fae5;
@@ -109,7 +117,7 @@
   --hx-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
 
   --van-primary-color: #10b981;
-  --van-success-color: #10b981;
+  --van-success-color: var(--hx-success);
   --van-warning-color: #e5a100;
   --van-danger-color: #e0435a;
   --van-text-color: #0f172a;

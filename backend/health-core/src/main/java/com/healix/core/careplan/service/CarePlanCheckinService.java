@@ -1,6 +1,7 @@
 package com.healix.core.careplan.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.healix.common.domain.EntityMeta;
 import com.healix.common.exception.BusinessException;
 import com.healix.common.util.JsonUtils;
@@ -20,6 +21,7 @@ import com.healix.core.careplan.mapper.CarePlanTaskCheckinMapper;
 import com.healix.core.careplan.mapper.CarePlanTaskMapper;
 import com.healix.core.careplan.mapper.CarePlanVersionMapper;
 import com.healix.core.careplan.support.CarePlanDueSupport;
+import com.healix.core.careplan.support.CarePlanHealthGoalsSupport;
 import com.healix.core.careplan.support.CarePlanPhaseGoalsSupport;
 import com.healix.core.careplan.support.CarePlanPromptContextSupport;
 import com.healix.core.careplan.support.CarePlanSchemaVersions;
@@ -97,7 +99,10 @@ public class CarePlanCheckinService {
                 phaseGoals = snap.get("phaseGoals");
             }
         }
-        out.setPhaseGoals(phaseGoals);
+        ObjectNode goalsView = CarePlanHealthGoalsSupport.stripForPatient(
+                CarePlanHealthGoalsSupport.toV9View(phaseGoals, version.getId()));
+        out.setPhaseGoals(goalsView);
+        out.setHealthGoals(goalsView);
         out.setVersionNo(version.getVersionNo());
         out.setSchemaVersion(
                 version.getSchemaVersion() != null ? version.getSchemaVersion() : CarePlanSchemaVersions.CURRENT);

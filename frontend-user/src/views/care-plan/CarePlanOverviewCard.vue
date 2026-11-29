@@ -9,6 +9,8 @@ const props = defineProps<{
   aiAssisted?: boolean
   publishedAt?: string | null
   horizonDays?: number | null
+  /** 当前家庭成员姓名 */
+  memberName?: string | null
   staffName?: string | null
   versionLabel?: string | null
   goalText?: string
@@ -25,14 +27,14 @@ const emit = defineEmits<{
   goModule: [name: 'today' | 'exercise' | 'diet' | 'execution']
 }>()
 
-const progressPct = computed(() => {
+/** 进度目标 0–100 */
+const progressRate = computed(() => {
   if (!props.todayTotal) return 0
   return Math.min(100, Math.round((props.todayDone / props.todayTotal) * 100))
 })
-
-/** pathLength=100，进度直接用百分数，避免 r / dash 绑定异常 */
+/** SVG 圆环 pathLength=100，dash 直接用百分数 */
 const ringDashArray = computed(() => {
-  const p = Math.max(0, Math.min(100, progressPct.value))
+  const p = Math.max(0, Math.min(100, progressRate.value))
   return `${p} 100`
 })
 
@@ -45,9 +47,9 @@ const reviewText = computed(() => {
   if (!t || t === '已发布') return '健管师已审核'
   return t.replace(/发布$/, '')
 })
-/** 稿子为一枚合并徽章：已生效 · 健管师已审核 */
+/** 浅绿胶囊：生效 · 健管师已审核 */
 const badgeText = computed(() => {
-  const a = statusText.value
+  const a = statusText.value === '已生效' ? '生效' : statusText.value
   const b = reviewText.value
   if (!b || b === a) return a
   return `${a} · ${b}`
@@ -57,13 +59,13 @@ const publishedDate = computed(() => {
   const raw = props.publishedAt ? String(props.publishedAt).slice(0, 10) : ''
   return raw
 })
-/** 稿子元信息：陈建国 · v1 · 2026-11-25 发布 */
+/** 元信息：{成员} · v7 · 2026-11-02 发布 */
 const metaLine = computed(() => {
   const ver = String(props.versionLabel || '')
     .trim()
     .replace(/^V(?=\d)/i, 'v')
   const parts = [
-    props.staffName ? String(props.staffName).trim() : '',
+    props.memberName ? String(props.memberName).trim() : '',
     ver,
     publishedDate.value ? `${publishedDate.value} 发布` : '',
   ].filter(Boolean)
@@ -71,15 +73,21 @@ const metaLine = computed(() => {
   return validityLabel(props.publishedAt, props.horizonDays)
 })
 
+/** 按方案标题匹配右侧插画主题 */
+const artTheme = computed<'glucose' | 'bp' | 'general'>(() => {
+  const t = String(props.title || '')
+  if (/糖尿病|血糖|糖代谢|glucose/i.test(t)) return 'glucose'
+  if (/高血压|血压|bp|血压管理/i.test(t)) return 'bp'
+  return 'general'
+})
+
 const previewTasks = computed(() => (props.todayTasks || []).slice(0, 4))
 
 const insight = computed(() => {
   const t = (props.insightText || props.goalText || '').trim()
   if (!t) return '按方案完成今日任务，稳步推进健康目标。'
-  // 稿面约两行，过长交给 CSS line-clamp，避免硬切半句
   return t
 })
-
 function isDone(task: any) {
   return task?.checkinStatus === 'DONE'
 }
@@ -87,52 +95,116 @@ function isDone(task: any) {
 
 <template>
   <div class="overview-page">
+    <!-- 2. 顶部主方案卡 -->
     <section class="hero-card">
       <div class="hero-main">
         <span class="pill">
           <span class="pill-mark" aria-hidden="true">
-            <svg viewBox="0 0 24 24">
-              <path d="M12 3l7 3v5c0 4.5-2.8 7.8-7 9-4.2-1.2-7-4.5-7-9V6l7-3z" />
-              <path d="M9.2 12.1l1.9 1.9 3.9-3.9" />
-            </svg>
+            <van-icon name="success" size="10" />
           </span>
           {{ badgeText }}
         </span>
         <h2>{{ title }}</h2>
         <p v-if="metaLine" class="meta">{{ metaLine }}</p>
       </div>
-      <div class="hero-art" aria-hidden="true">
-        <span class="art-wash" />
-        <span class="art-glow a" />
-        <span class="art-glow b" />
-        <span class="art-glow c" />
-        <span class="art-drop">
-          <i class="drop-shine" />
-        </span>
-        <div class="art-meter">
-          <span class="meter-shell">
-            <span class="meter-screen">
-              <i class="meter-glare" />
-              <i class="meter-bar" />
-            </span>
-            <span class="meter-btn" />
-            <span class="meter-slot" />
-          </span>
-        </div>
+      <div class="hero-art" :data-theme="artTheme" aria-hidden="true">
+        <!-- 糖尿病 / 血糖：血糖仪 + 水滴 -->
+        <svg v-if="artTheme === 'glucose'" class="art-svg" viewBox="0 0 120 100" fill="none">
+          <ellipse cx="88" cy="72" rx="36" ry="22" fill="rgba(16,185,129,0.12)" />
+          <path
+            d="M38 28c-8 10-12 18-12 26a14 14 0 0028 0c0-8-4-16-12-26z"
+            fill="url(#hxDrop)"
+            opacity="0.92"
+          />
+          <path d="M35 36c2-1 5 0 6 2" stroke="#fff" stroke-width="2" stroke-linecap="round" opacity="0.7" />
+          <g transform="translate(58 18) rotate(12)">
+            <rect width="42" height="56" rx="10" fill="url(#hxMeter)" />
+            <rect x="7" y="10" width="28" height="16" rx="4" fill="#0F172A" opacity="0.88" />
+            <rect x="10" y="20" width="14" height="2.5" rx="1" fill="#34D399" />
+            <circle cx="21" cy="40" r="6" fill="#E0F2FE" />
+            <rect x="14" y="50" width="14" height="3" rx="1.5" fill="rgba(255,255,255,0.45)" />
+          </g>
+          <defs>
+            <linearGradient id="hxDrop" x1="26" y1="28" x2="52" y2="68" gradientUnits="userSpaceOnUse">
+              <stop stop-color="#5EEAD4" />
+              <stop offset="1" stop-color="#0D9488" />
+            </linearGradient>
+            <linearGradient id="hxMeter" x1="0" y1="0" x2="42" y2="56" gradientUnits="userSpaceOnUse">
+              <stop stop-color="#7DD3FC" />
+              <stop offset="0.5" stop-color="#38BDF8" />
+              <stop offset="1" stop-color="#0284C7" />
+            </linearGradient>
+          </defs>
+        </svg>
+
+        <!-- 高血压 / 血压：血压计 + 爱心 -->
+        <svg v-else-if="artTheme === 'bp'" class="art-svg" viewBox="0 0 120 100" fill="none">
+          <ellipse cx="86" cy="74" rx="34" ry="20" fill="rgba(22,119,255,0.1)" />
+          <path
+            d="M28 42c0-7 5.5-12 12-12 4 0 7.5 2 9 5 1.5-3 5-5 9-5 6.5 0 12 5 12 12 0 14-21 26-21 26S28 56 28 42z"
+            fill="url(#hxHeart)"
+            opacity="0.95"
+          />
+          <g transform="translate(62 16)">
+            <rect x="8" y="8" width="40" height="52" rx="10" fill="url(#hxCuff)" />
+            <rect x="16" y="18" width="24" height="14" rx="3" fill="#0F172A" opacity="0.85" />
+            <path d="M20 40h16M24 46h8" stroke="#fff" stroke-width="2" stroke-linecap="round" opacity="0.55" />
+            <circle cx="28" cy="4" r="6" fill="#FB7185" />
+            <path d="M28 10v8" stroke="#FB7185" stroke-width="3" stroke-linecap="round" />
+          </g>
+          <defs>
+            <linearGradient id="hxHeart" x1="28" y1="30" x2="58" y2="68" gradientUnits="userSpaceOnUse">
+              <stop stop-color="#FDA4AF" />
+              <stop offset="1" stop-color="#E11D48" />
+            </linearGradient>
+            <linearGradient id="hxCuff" x1="8" y1="8" x2="48" y2="60" gradientUnits="userSpaceOnUse">
+              <stop stop-color="#93C5FD" />
+              <stop offset="1" stop-color="#2563EB" />
+            </linearGradient>
+          </defs>
+        </svg>
+
+        <!-- 默认：医疗方案手册 + 绿色对勾 -->
+        <svg v-else class="art-svg" viewBox="0 0 120 100" fill="none">
+          <ellipse cx="88" cy="76" rx="36" ry="20" fill="rgba(16,185,129,0.1)" />
+          <g transform="translate(44 14) rotate(-6)">
+            <rect x="4" y="4" width="48" height="60" rx="6" fill="#fff" />
+            <rect x="4" y="4" width="48" height="60" rx="6" stroke="#BAE6FD" stroke-width="1.4" />
+            <path d="M12 4v60" stroke="#7DD3FC" stroke-width="3.2" />
+            <path d="M22 22h22M22 30h18M22 38h20" stroke="#94A3B8" stroke-width="2" stroke-linecap="round" />
+          </g>
+          <circle cx="92" cy="62" r="16" fill="#10B981" />
+          <path
+            d="M84.5 62.5l5 5 10-11"
+            stroke="#fff"
+            stroke-width="3"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
       </div>
     </section>
 
+    <!-- 3. 方案核心指导语 -->
     <section class="insight">
       <span class="insight-ico" aria-hidden="true">
-        <svg viewBox="0 0 24 24">
-          <path d="M3 11v2a1 1 0 001 1h2l5 4V6L6 10H4a1 1 0 00-1 1z" />
-          <path d="M16 8.5a4.5 4.5 0 010 7M18.5 6a7.5 7.5 0 010 12" />
+        <!-- 实心面性小喇叭 -->
+        <svg viewBox="0 0 24 24" fill="currentColor">
+          <path
+            d="M3.5 9.2v5.6c0 .7.5 1.2 1.2 1.2H7l5.2 3.6c.7.5 1.8 0 1.8-.9V5.3c0-.9-1.1-1.4-1.8-.9L7 8H4.7c-.7 0-1.2.5-1.2 1.2z"
+          />
+          <path
+            d="M16.2 9.1a3.4 3.4 0 010 5.8 1 1 0 001.5 1.3 5.4 5.4 0 000-8.4 1 1 0 10-1.5 1.3z"
+          />
+          <path
+            d="M17.9 6.2a6.6 6.6 0 010 11.6 1 1 0 001.5 1.3 8.6 8.6 0 000-14.2 1 1 0 10-1.5 1.3z"
+          />
         </svg>
       </span>
       <p class="insight-text">{{ insight }}</p>
     </section>
 
-    <!-- 今日打卡：顶栏操作 + 左环右清单（贴目标稿） -->
+    <!-- 4. 今日打卡任务 -->
     <section class="checkin-card" @click="emit('goModule', 'today')">
       <div class="checkin-top">
         <div class="checkin-title">
@@ -152,34 +224,27 @@ function isDone(task: any) {
 
       <div class="checkin-body">
         <div class="ring-wrap" aria-hidden="true">
-          <svg
-            class="ring-svg"
-            xmlns="http://www.w3.org/2000/svg"
-            width="72"
-            height="72"
-            viewBox="0 0 72 72"
-            focusable="false"
-          >
-            <!-- 几何属性全部写死，避免 :r 绑定失效导致变成色块 -->
+          <!-- 纯 SVG：0% 时 #EBEDF0 底环仍清晰可见 -->
+          <svg class="ring-svg" viewBox="0 0 68 68" width="68" height="68" focusable="false">
             <circle
-              cx="36"
-              cy="36"
-              r="30"
+              cx="34"
+              cy="34"
+              r="29"
               fill="none"
-              stroke="#E2E8F0"
-              stroke-width="6"
+              stroke="#EBEDF0"
+              stroke-width="5"
             />
             <circle
-              cx="36"
-              cy="36"
-              r="30"
+              cx="34"
+              cy="34"
+              r="29"
               fill="none"
               stroke="#10B981"
-              stroke-width="6"
+              stroke-width="5"
               stroke-linecap="round"
               pathLength="100"
               :stroke-dasharray="ringDashArray"
-              transform="rotate(-90 36 36)"
+              transform="rotate(-90 34 34)"
             />
           </svg>
           <div class="ring-label">
@@ -207,6 +272,7 @@ function isDone(task: any) {
       </div>
     </section>
 
+    <!-- 5. 三张入口卡 -->
     <nav class="entries" aria-label="方案模块">
       <button type="button" class="entry" @click="emit('goModule', 'exercise')">
         <span class="eico blue">
@@ -224,7 +290,9 @@ function isDone(task: any) {
       <button type="button" class="entry" @click="emit('goModule', 'diet')">
         <span class="eico orange">
           <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M6 3v8M9 3v8M6 7h3M7.5 11v10M16 3c-1.6 0-2.5 1.5-2.5 3.5S15 10 16 10v11M16 3c1.4 0 2.5 1.5 2.5 3.5S17.5 10 16 10" />
+            <path
+              d="M6 3v8M9 3v8M6 7h3M7.5 11v10M16 3c-1.6 0-2.5 1.5-2.5 3.5S15 10 16 10v11M16 3c1.4 0 2.5 1.5 2.5 3.5S17.5 10 16 10"
+            />
           </svg>
         </span>
         <span class="etxt">
@@ -247,6 +315,7 @@ function isDone(task: any) {
       </button>
     </nav>
 
+    <!-- 底部安全声明 -->
     <section class="disclaimer">
       <span class="shield" aria-hidden="true">
         <svg viewBox="0 0 24 24">
@@ -254,281 +323,188 @@ function isDone(task: any) {
           <path d="M9.2 12.2l1.8 1.8 3.8-3.8" />
         </svg>
       </span>
-      <p>本方案供日常健康管理参考，不构成医学诊断或处方。如有不适请及时联系医生或健管师。</p>
+      <p>本方案仅用于健康管理参考，不作为诊断依据；如有不适请及时就医。</p>
     </section>
   </div>
 </template>
 
 <style scoped>
 .overview-page {
-  padding: 12px 16px 20px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  padding: 0 0 8px;
+  box-sizing: border-box;
 }
+
+/* —— 主方案卡 —— */
 .hero-card {
   position: relative;
   overflow: hidden;
-  padding: 18px 16px 20px;
-  border-radius: 24px;
+  margin: 12px 16px;
+  padding: 18px 16px;
+  border-radius: 16px;
   background: #fff;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.03);
-  min-height: 124px;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
+  min-height: 120px;
+  box-sizing: border-box;
+}
+.hero-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background: radial-gradient(
+    circle at right center,
+    rgba(16, 185, 129, 0.14) 0%,
+    rgba(22, 119, 255, 0.05) 55%,
+    transparent 80%
+  );
 }
 .hero-main {
   position: relative;
   z-index: 2;
-  max-width: calc(100% - 96px);
+  max-width: calc(100% - 118px);
 }
 .pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px 4px 4px;
+  padding: 3px 10px 3px 4px;
   border-radius: 999px;
-  font-size: 11px;
-  font-weight: 700;
-  line-height: 1;
-  color: #166534;
-  background: #f0fdf4;
-  box-shadow: 0 1px 3px rgba(187, 247, 208, 0.8);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  color: #00b42a;
+  background: #e8ffea;
 }
 .pill-mark {
-  width: 18px;
-  height: 18px;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
-  background: #16a34a;
+  background: #10b981;
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  line-height: 0;
+}
+.pill-mark :deep(.van-icon) {
+  color: #fff;
+  font-weight: 700;
+}
+.hero-main h2 {
+  margin: 10px 0 6px;
+  font-size: 22px;
+  font-weight: 700;
+  color: #1d2129;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+}
+.meta {
+  margin: 0;
+  font-size: 12px;
+  color: #86909c;
+  line-height: 1.4;
+}
+
+/* 右侧插画：无边框，自然融入卡片径向光晕 */
+.hero-art {
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  width: 132px;
+  pointer-events: none;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-right: 6px;
+  box-sizing: border-box;
+}
+.art-svg {
+  width: 120px;
+  height: 100px;
+  display: block;
+  filter: drop-shadow(0 8px 16px rgba(15, 23, 42, 0.1));
+}
+
+/* —— 核心指导语 —— */
+.insight {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0 16px 12px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: linear-gradient(135deg, #ebf9f3 0%, #f2f9f6 100%);
+  border: 1px solid rgba(16, 185, 129, 0.14);
+  box-shadow: 0 2px 10px rgba(16, 185, 129, 0.04);
+  box-sizing: border-box;
+}
+.insight-ico {
+  width: 28px;
+  height: 28px;
+  margin-top: -2px;
+  border-radius: 50%;
+  background: #d6f4e7;
+  color: #10b981;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  line-height: 0;
+}
+.insight-ico svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+.insight-text {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #334155;
+}
+
+/* —— 今日打卡 —— */
+.checkin-card {
+  margin: 0 16px 12px;
+  padding: 16px;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
+  cursor: pointer;
+  box-sizing: border-box;
+}
+.checkin-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.checkin-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.cal-ico {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: #10b981;
   color: #fff;
   display: grid;
   place-items: center;
   flex: none;
 }
-.pill-mark svg {
-  width: 11px;
-  height: 11px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2.4;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.hero-main h2 {
-  margin: 12px 0 0;
-  font-size: 24px;
-  font-weight: 800;
-  color: #0f172a;
-  letter-spacing: -0.04em;
-  line-height: 1.25;
-}
-.meta {
-  margin: 10px 0 0;
-  font-size: 12px;
-  color: #94a3b8;
-  line-height: 1.4;
-}
-.hero-art {
-  position: absolute;
-  right: 0;
-  top: 0;
-  width: 148px;
-  height: 100%;
-  pointer-events: none;
-  z-index: 0;
-  overflow: visible;
-}
-/* 从右下蔓延的柔和青绿底 */
-.art-wash {
-  position: absolute;
-  right: -48px;
-  bottom: -56px;
-  width: 168px;
-  height: 168px;
-  border-radius: 50%;
-  background:
-    radial-gradient(circle at 38% 42%, rgba(167, 243, 208, 0.75) 0%, rgba(153, 246, 228, 0.35) 42%, rgba(224, 242, 254, 0.18) 68%, transparent 78%);
-  filter: blur(0.2px);
-}
-.art-glow {
-  position: absolute;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.55);
-  box-shadow: 0 0 12px rgba(167, 243, 208, 0.35);
-}
-.art-glow.a {
-  width: 10px;
-  height: 10px;
-  right: 54px;
-  top: 18px;
-  opacity: 0.7;
-}
-.art-glow.b {
-  width: 6px;
-  height: 6px;
-  right: 28px;
-  top: 42px;
-  opacity: 0.5;
-  background: rgba(94, 234, 212, 0.55);
-}
-.art-glow.c {
-  width: 14px;
-  height: 14px;
-  right: 78px;
-  bottom: 22px;
-  opacity: 0.35;
-  background: rgba(186, 230, 253, 0.7);
-}
-/* 半透明青绿水滴 + 高光 */
-.art-drop {
-  position: absolute;
-  right: 86px;
-  top: 22px;
-  width: 28px;
-  height: 36px;
-  border-radius: 50% 50% 50% 50% / 60% 60% 40% 40%;
-  background: linear-gradient(160deg, #99f6e4 8%, #2dd4bf 48%, #0f766e 100%);
-  opacity: 0.78;
-  transform: rotate(-18deg);
-  box-shadow:
-    0 8px 16px rgba(13, 148, 136, 0.22),
-    inset 0 1px 0 rgba(255, 255, 255, 0.45);
-  z-index: 1;
-  isolation: isolate;
-}
-.art-drop::before {
-  content: '';
-  position: absolute;
-  left: 50%;
-  top: -6px;
-  width: 16px;
-  height: 16px;
-  margin-left: -8px;
-  border-radius: 50%;
-  background: linear-gradient(160deg, #99f6e4, #14b8a6);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
-}
-.drop-shine {
-  position: absolute;
-  left: 7px;
-  top: 11px;
-  width: 7px;
-  height: 12px;
-  border-radius: 999px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.75), rgba(255, 255, 255, 0));
-}
-/* 略倾斜的 3D 血糖仪 */
-.art-meter {
-  position: absolute;
-  right: -6px;
-  bottom: -10px;
-  width: 58px;
-  height: 74px;
-  transform: rotate(14deg);
-  z-index: 3;
-  isolation: isolate;
-  filter: drop-shadow(0 10px 18px rgba(2, 132, 199, 0.28));
-}
-.meter-shell {
-  position: relative;
-  display: block;
-  width: 100%;
-  height: 100%;
-  border-radius: 16px;
-  background: linear-gradient(160deg, #7dd3fc 0%, #38bdf8 38%, #0284c7 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.55),
-    inset 0 -8px 14px rgba(7, 89, 133, 0.28),
-    inset 2px 0 0 rgba(255, 255, 255, 0.18),
-    -2px 0 0 rgba(255, 255, 255, 0.35);
-  overflow: hidden;
-}
-.meter-shell::after {
-  content: '';
-  position: absolute;
-  left: 4px;
-  top: 4px;
-  width: 14px;
-  height: 42px;
-  border-radius: 10px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.35), transparent);
-  pointer-events: none;
-}
-.meter-screen {
-  position: absolute;
-  left: 10px;
-  right: 10px;
-  top: 12px;
-  height: 24px;
-  border-radius: 8px;
-  background: linear-gradient(180deg, #0f172a 0%, #1e293b 100%);
-  box-shadow:
-    inset 0 2px 4px rgba(0, 0, 0, 0.45),
-    0 1px 0 rgba(255, 255, 255, 0.2);
-  overflow: hidden;
-}
-.meter-glare {
-  position: absolute;
-  top: 3px;
-  left: 4px;
-  width: 18px;
-  height: 6px;
-  border-radius: 999px;
-  background: linear-gradient(90deg, rgba(255, 255, 255, 0.35), transparent);
-}
-.meter-bar {
-  position: absolute;
-  left: 6px;
-  bottom: 5px;
-  width: 22px;
-  height: 3px;
-  border-radius: 2px;
-  background: linear-gradient(90deg, #22d3ee, #34d399);
-  box-shadow: 0 0 6px rgba(45, 212, 191, 0.6);
-}
-.meter-btn {
-  position: absolute;
-  left: 50%;
-  bottom: 18px;
-  width: 16px;
-  height: 16px;
-  margin-left: -8px;
-  border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #e0f2fe, #0284c7 62%, #0369a1);
-  box-shadow:
-    0 2px 4px rgba(7, 89, 133, 0.35),
-    inset 0 1px 0 rgba(255, 255, 255, 0.55);
-}
-.meter-slot {
-  position: absolute;
-  left: 50%;
-  bottom: 8px;
-  width: 18px;
-  height: 3px;
-  margin-left: -9px;
-  border-radius: 2px;
-  background: rgba(255, 255, 255, 0.35);
-}
-.insight {
-  display: flex;
-  gap: 12px;
-  align-items: flex-start;
-  padding: 16px 20px;
-  border-radius: 12px;
-  background: #f2fbf7;
-  box-shadow: none;
-  border: 0;
-}
-.insight-ico {
-  width: 32px;
-  height: 32px;
-  margin-top: 1px;
-  border-radius: 50%;
-  background: #d1fae5;
-  color: #047857;
-  display: grid;
-  place-items: center;
-  flex: none;
-}
-.insight-ico svg {
+.cal-ico svg {
   width: 15px;
   height: 15px;
   fill: none;
@@ -537,61 +513,10 @@ function isDone(task: any) {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.insight-text {
-  margin: 0;
-  flex: 1;
-  min-width: 0;
-  font-size: 13px;
-  line-height: 1.65;
-  color: #334155;
-}
-.checkin-card,
-.entry {
-  border-radius: 24px;
-  background: #fff;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.03);
-  border: 0;
-}
-.checkin-card {
-  padding: 20px;
-  cursor: pointer;
-}
-.checkin-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 18px;
-}
-.checkin-title {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-.cal-ico {
-  width: 36px;
-  height: 36px;
-  border-radius: 12px;
-  background: #10b981;
-  color: #fff;
-  display: grid;
-  place-items: center;
-  flex: none;
-}
-.cal-ico svg {
-  width: 20px;
-  height: 20px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.85;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
 .checkin-title strong {
   font-size: 15px;
-  font-weight: 800;
-  color: #0f172a;
+  font-weight: 700;
+  color: #1d2129;
 }
 .go-pill {
   flex: none;
@@ -600,49 +525,37 @@ function isDone(task: any) {
   gap: 2px;
   border: 0;
   border-radius: 999px;
-  padding: 6px 14px;
+  padding: 4px 12px;
   background: #1677ff;
   color: #fff;
-  font-size: 13px;
-  font-weight: 700;
+  font-size: 12px;
+  font-weight: 600;
   font-family: inherit;
   cursor: pointer;
-  box-shadow: none;
-  transition:
-    background 0.18s ease,
-    transform 0.12s ease;
 }
 .go-pill span {
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 500;
-  transition: transform 0.18s ease;
-}
-.go-pill:hover {
-  background: #0958d9;
-}
-.go-pill:hover span {
-  transform: translateX(2px);
+  line-height: 1;
 }
 .go-pill:active {
-  transform: scale(0.96);
+  opacity: 0.88;
 }
 .checkin-body {
   display: flex;
   align-items: center;
-  gap: 24px;
+  gap: 16px;
 }
 .ring-wrap {
   position: relative;
-  width: 72px;
-  height: 72px;
-  flex: 0 0 72px;
-  background: transparent;
+  flex: none;
+  width: 68px;
+  height: 68px;
 }
 .ring-svg {
   display: block;
-  width: 72px;
-  height: 72px;
-  background: transparent;
+  width: 68px;
+  height: 68px;
   overflow: visible;
 }
 .ring-label {
@@ -653,65 +566,58 @@ function isDone(task: any) {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 3px;
+  gap: 2px;
   margin: 0;
   pointer-events: none;
-  background: transparent;
-}
-.ring-num,
-.ring-cap {
-  margin: 0;
-  padding: 0;
   line-height: 1;
 }
 .ring-num {
+  margin: 0;
   display: flex;
   align-items: baseline;
 }
 .ring-num .n {
-  font-size: 17px;
-  font-weight: 800;
-  color: #0f172a;
-  letter-spacing: -0.04em;
+  font-size: 16px;
+  font-weight: 700;
+  color: #1d2129;
+  letter-spacing: -0.03em;
 }
 .ring-num .d {
   font-size: 11px;
-  font-weight: 700;
-  color: #94a3b8;
+  font-weight: 600;
+  color: #86909c;
 }
 .ring-cap {
+  margin: 0;
   font-size: 10px;
-  font-weight: 600;
-  color: #94a3b8;
+  font-weight: 500;
+  color: #86909c;
 }
 .task-side {
   min-width: 0;
-  flex: 1 1 auto;
-  width: auto;
+  flex: 1;
 }
 .preview-list {
   margin: 0;
   padding: 0;
   list-style: none;
-  width: fit-content;
-  max-width: 100%;
 }
 .preview-list li {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 3px 0;
+  min-width: 0;
 }
 .preview-list li.done .task-title {
-  color: #94a3b8;
-  text-decoration: line-through;
+  color: #86909c;
 }
 .task-ck {
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
-  border: 1.5px solid #cbd5e1;
-  background: #fff;
+  border: 1.5px solid #c9cdd4;
+  background: transparent;
   flex: none;
   display: grid;
   place-items: center;
@@ -723,8 +629,8 @@ function isDone(task: any) {
   color: #fff;
 }
 .task-ck svg {
-  width: 10px;
-  height: 10px;
+  width: 9px;
+  height: 9px;
   fill: none;
   stroke: currentColor;
   stroke-width: 2.6;
@@ -739,38 +645,37 @@ function isDone(task: any) {
   white-space: nowrap;
   font-size: 13px;
   font-weight: 500;
-  color: #0f172a;
+  color: #1d2129;
 }
+
+/* —— 入口卡 —— */
 .entries {
-  display: grid;
-  gap: 12px;
+  display: flex;
+  flex-direction: column;
 }
 .entry {
   display: flex;
   align-items: center;
-  gap: 14px;
-  width: 100%;
+  justify-content: space-between;
+  gap: 12px;
+  width: calc(100% - 32px);
+  margin: 0 16px 10px;
+  padding: 14px 16px;
+  border: 0;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
   text-align: left;
-  padding: 16px 18px;
   font-family: inherit;
   cursor: pointer;
-  transition:
-    transform 0.18s ease,
-    box-shadow 0.18s ease;
-}
-.entry:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.07);
-}
-.entry:hover .chev {
-  transform: translateX(2px);
+  box-sizing: border-box;
 }
 .entry:active {
-  transform: translateY(0);
+  opacity: 0.92;
 }
 .eico {
-  width: 44px;
-  height: 44px;
+  width: 40px;
+  height: 40px;
   border-radius: 50%;
   display: grid;
   place-items: center;
@@ -778,8 +683,8 @@ function isDone(task: any) {
   line-height: 0;
 }
 .eico svg {
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   display: block;
   fill: none;
   stroke: currentColor;
@@ -788,16 +693,16 @@ function isDone(task: any) {
   stroke-linejoin: round;
 }
 .eico.blue {
-  background: #eaf2ff;
-  color: #1d4ed8;
+  background: #e8f3ff;
+  color: #1677ff;
 }
 .eico.orange {
-  background: #fef6e2;
-  color: #c2410c;
+  background: #fff3e8;
+  color: #ff7d00;
 }
 .eico.purple {
-  background: #f1ecfe;
-  color: #6d28d9;
+  background: #f5e8ff;
+  color: #722ed1;
 }
 .etxt {
   flex: 1;
@@ -806,43 +711,42 @@ function isDone(task: any) {
 .etxt strong {
   display: block;
   font-size: 15px;
-  font-weight: 800;
-  color: #0f172a;
+  font-weight: 700;
+  color: #1d2129;
 }
 .etxt em {
-  display: -webkit-box !important;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
+  display: block;
+  margin-top: 2px;
   overflow: hidden;
-  margin-top: 3px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-style: normal;
   font-size: 12px;
   line-height: 1.4;
-  color: #94a3b8;
+  color: #86909c;
 }
 .chev {
   flex: none;
-  background: transparent;
-  color: #3b82f6;
-  font-size: 22px;
+  color: #c9cdd4;
+  font-size: 18px;
   font-weight: 300;
   line-height: 1;
-  align-self: center;
-  transition: transform 0.18s ease;
 }
+
+/* —— 安全声明 —— */
 .disclaimer {
   display: flex;
-  gap: 14px;
   align-items: center;
+  gap: 12px;
+  margin: 12px 16px 32px;
   padding: 14px 16px;
-  border-radius: 24px;
-  background: #f0fdf4;
+  border-radius: 16px;
+  background: #eaf9f2;
   box-sizing: border-box;
 }
 .shield {
-  width: 44px;
-  height: 44px;
+  width: 36px;
+  height: 36px;
   border-radius: 50%;
   background: #10b981;
   color: #fff;
@@ -852,8 +756,8 @@ function isDone(task: any) {
   line-height: 0;
 }
 .shield svg {
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.85;
@@ -866,8 +770,8 @@ function isDone(task: any) {
   flex: 1;
   min-width: 0;
   font-size: 12px;
-  line-height: 1.5;
-  color: #047857;
+  line-height: 1.55;
+  color: #4e5969;
 }
 :deep(.van-empty) {
   padding: 8px 0;

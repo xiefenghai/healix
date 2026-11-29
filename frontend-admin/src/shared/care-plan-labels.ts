@@ -139,6 +139,20 @@ export const CARE_PLAN_TASK_CATEGORY_OPTIONS = [
   { value: 'OTHER', label: '其他' },
 ]
 
+/** 稳定 taskCode → 健管师可读中文名（健康目标关联任务等） */
+export const CARE_PLAN_TASK_CODE_LABELS: Record<string, string> = {
+  WEIGHT_LOG: '每日晨起称重',
+  BP_HOME: '家庭血压测量',
+  GLUCOSE_CHECK: '按时监测血糖',
+  SLEEP_LOG: '记录睡眠',
+  MOOD_LOG: '记录情绪',
+  WATER_LOG: '足量饮水打卡',
+  DIET_LOG: '饮食记录',
+  WALK_POST_MEAL: '餐后慢走',
+  MED_REMINDER: '用药提醒',
+  SEDENTARY_BREAK: '久坐起身活动',
+}
+
 const FREQUENCY_LABELS: Record<string, string> = {
   ...Object.fromEntries(CARE_PLAN_FREQUENCY_OPTIONS.map((o) => [o.value, o.label])),
   /** 模板 / LLM 偶发英文码，仅用于展示映射 */
@@ -187,6 +201,125 @@ export function formatCarePlanTimeSlot(code?: string | null): string {
 
 export function formatCarePlanTaskCategory(code?: string | null): string {
   return lookup(TASK_CATEGORY_LABELS, code)
+}
+
+export function formatCarePlanTaskCode(code?: string | null): string {
+  if (!code) return ''
+  const raw = String(code).trim()
+  const mapped = CARE_PLAN_TASK_CODE_LABELS[raw] || CARE_PLAN_TASK_CODE_LABELS[raw.toUpperCase()]
+  if (mapped) return mapped
+  // 未知稳定码：去掉前缀噪声后尽量可读，避免直接露 SCREAMING_SNAKE
+  if (/^[A-Z][A-Z0-9_]*$/.test(raw)) {
+    return raw
+      .toLowerCase()
+      .split('_')
+      .filter(Boolean)
+      .join(' ')
+  }
+  return raw
+}
+
+export type CarePlanTaskCategoryTone = 'bp' | 'glucose' | 'weight' | 'exercise' | 'diet' | 'water' | 'med' | 'sleep' | 'mood' | 'other'
+
+/** 按 taskCode / relatedRef / 标题细化类别（避免血压血糖体重都落成「其他」） */
+export function resolveCarePlanTaskCategoryDisplay(task?: {
+  category?: string | null
+  code?: string | null
+  taskCode?: string | null
+  relatedRef?: string | null
+  metricRef?: string | null
+  title?: string | null
+} | null): { label: string; tone: CarePlanTaskCategoryTone } {
+  const code = String(task?.code || task?.taskCode || '').trim().toUpperCase()
+  const ref = String(task?.relatedRef || task?.metricRef || '').trim().toUpperCase()
+  const title = String(task?.title || '')
+  if (ref === 'WEIGHT' || code === 'WEIGHT_LOG' || /体重|体脂/.test(title)) {
+    return { label: '体重', tone: 'weight' }
+  }
+  if (ref === 'BLOOD_PRESSURE' || ref.startsWith('BLOOD_PRESSURE') || code === 'BP_HOME' || /血压/.test(title)) {
+    return { label: '血压', tone: 'bp' }
+  }
+  if (
+    ref === 'BLOOD_GLUCOSE' ||
+    ref.startsWith('BLOOD_GLUCOSE') ||
+    code === 'GLUCOSE_CHECK' ||
+    /血糖|糖化/.test(title)
+  ) {
+    return { label: '血糖', tone: 'glucose' }
+  }
+  const cat = String(task?.category || '').trim().toUpperCase()
+  if (cat === 'EXERCISE' || code === 'WALK_POST_MEAL' || code === 'SEDENTARY_BREAK') {
+    return { label: '运动', tone: 'exercise' }
+  }
+  if (cat === 'DIET' || code === 'DIET_LOG') return { label: '饮食', tone: 'diet' }
+  if (cat === 'WATER' || code === 'WATER_LOG') return { label: '饮水', tone: 'water' }
+  if (cat === 'MEDICATION' || code === 'MED_REMINDER') return { label: '用药', tone: 'med' }
+  if (cat === 'SLEEP' || code === 'SLEEP_LOG') return { label: '睡眠', tone: 'sleep' }
+  if (cat === 'MOOD' || code === 'MOOD_LOG') return { label: '心情', tone: 'mood' }
+  const fallback = formatCarePlanTaskCategory(task?.category) || '其他'
+  return { label: fallback, tone: 'other' }
+}
+
+/** 执行计划「目标要求」列：饮水 ml / 运动时长 / 体征按时打卡 */
+export function formatCarePlanTaskTargetRequirement(task?: {
+  category?: string | null
+  code?: string | null
+  taskCode?: string | null
+  relatedRef?: string | null
+  metricRef?: string | null
+  title?: string | null
+  targetMl?: number | null
+  durationMin?: number | null
+} | null): string {
+  if (!task) return '—'
+  const code = String(task.code || task.taskCode || '').trim().toUpperCase()
+  const cat = String(task.category || '').trim().toUpperCase()
+  const title = String(task.title || '')
+  const ml = Number(task.targetMl)
+  if ((cat === 'WATER' || code === 'WATER_LOG' || Number.isFinite(ml)) && Number.isFinite(ml) && ml > 0) {
+    return `${Math.round(ml)} ml`
+  }
+  const durNum = Number(task.durationMin)
+  if (Number.isFinite(durNum) && durNum > 0) return `${Math.round(durNum)} 分钟`
+  const durFromTitle = title.match(/(\d+\s*[-–~～至到]\s*\d+\s*分钟|\d+\s*(?:[-–~～]\s*)?分钟)/)
+  if (durFromTitle) return durFromTitle[1]!.replace(/\s+/g, ' ').trim()
+  const kind = resolveCarePlanTaskCategoryDisplay(task)
+  if (kind.tone === 'exercise') return '按时打卡'
+  if (kind.tone === 'bp' || kind.tone === 'glucose' || kind.tone === 'weight') return '按时打卡'
+  return '按时打卡'
+}
+
+/**
+ * 清洗方案块「依据」中泄露的英文 schema / 生成规则碎片，保留中文临床表述。
+ */
+export function sanitizeCarePlanStaffRationale(raw?: string | null): string {
+  let t = String(raw || '').trim()
+  if (!t) return ''
+  const fieldMap: Array<[RegExp, string]> = [
+    [/\bnotes?\b/gi, '执行提醒'],
+    [/\bintolerances?\b/gi, '不耐受'],
+    [/\blimited\b/gi, '限制食物'],
+    [/\brecommended\b/gi, '推荐食物'],
+    [/\ballergens?Avoid\b/gi, '过敏回避'],
+    [/\ballergens?\b/gi, '过敏原'],
+    [/\bprinciples?\b/gi, '饮食原则'],
+    [/\bsampleDay\b/gi, '示例日'],
+    [/\bsampleWeek\b/gi, '一周示例'],
+    [/\benergyTarget\b/gi, '热量目标'],
+    [/\bcalorieHint\b/gi, '热量提示'],
+    [/\brationale\b/gi, '依据'],
+    [/\bweeklyPlan\b/gi, '周计划'],
+    [/\btaskCode\b/gi, '任务'],
+    [/\brelatedRef\b/gi, '关联指标'],
+  ]
+  for (const [re, zh] of fieldMap) t = t.replace(re, zh)
+  // 去掉「字段名...」「字段:」这类生成规则尾巴
+  t = t.replace(/\b[a-z][a-zA-Z0-9_]{1,24}\s*\.{2,}/g, '')
+  t = t.replace(/(^|[，,；;：:\s])[a-z][a-zA-Z0-9_]{2,24}(?=\s*[，,；;：:]|$)/g, '$1')
+  t = t.replace(/[（(]\s*[)）]/g, '')
+  t = t.replace(/[，,；;：:\s]{2,}/g, (m) => (m.includes('；') || m.includes(';') ? '；' : '，'))
+  t = t.replace(/^[，,；;：:\s]+|[，,；;：:\s]+$/g, '').trim()
+  return t
 }
 
 export function formatCarePlanExerciseType(code?: string | null): string {

@@ -113,7 +113,8 @@ public class CarePlanLlmGenerator {
                 + "6. 若修订意见明确「不要运动计划 / 不想要有运动计划」：exercise.weeklyPlan 各天 items 置空，"
                 + "goal 写明暂不安排正式运动；仍保留骨折制动等安全禁忌文案。\n"
                 + "7. goalSummary 须同时保留仍有效的安全限制与本次新增关注。\n"
-                + "8. 仍输出完整 exercise/diet/execution/summary/goalSummary JSON。\n"
+                + "8. 仍输出完整 exercise/diet/execution/healthGoals/summary/goalSummary JSON；"
+                + "未改目标时可省略 healthGoals（服务端保留原目标），改目标时必须输出 healthGoals。\n"
                 + "9. 若有会话历史，结合上文理解「改哪里」，并保留前文已落实的忌口/限制，不要忽略。\n"
                 + "10. 糖尿病相关方案示例餐禁止粥类主食（小米粥/杂粮粥等），尤其晚餐；改用杂粮饭/荞麦面/全麦馒头。\n"
                 + "11. 示例餐主食写克数或标准参照；sampleWeek 早餐鸡蛋类不超过 3 天，与豆浆/豆制品轮换。\n";
@@ -169,11 +170,15 @@ public class CarePlanLlmGenerator {
         try {
             LlmPlanResult result = parseLlmOutput(llm, templateKey, ctx, diseaseCodes);
             log.info(
-                    "[CarePlan] LLM parse success mode={} templateKey={} goalSummary={} responseChars={}",
+                    "[CarePlan] LLM parse success mode={} templateKey={} goalSummary={} responseChars={} hasHealthGoals={}",
                     revise ? "REVISE" : "GENERATE",
                     templateKey,
                     result.goalSummary(),
-                    llm.content().length());
+                    llm.content().length(),
+                    hasLlmHealthGoals(result));
+            if (!revise && !hasLlmHealthGoals(result)) {
+                result = repairMissingHealthGoals(result, templateKey, ctx, diseaseCodes, sink);
+            }
             if (StringUtils.hasText(result.goalSummary())) {
                 CarePlanStreamSink.progress(sink, "目标：" + truncate(result.goalSummary(), 48));
             }
@@ -249,6 +254,15 @@ public class CarePlanLlmGenerator {
         ensureBlockRationale(exercise, "AI 根据患者档案与评估生成的运动安排");
         ensureBlockRationale(diet, "AI 根据病种、过敏与用药生成的饮食安排");
         ensureBlockRationale(execution, "AI 根据方案类型与病种标签编制的执行任务");
+
+        // 健康目标一级模块：挂到 snapshot.llmHealthGoals，由 CarePlanService 走 WriteChannel.LLM ingest
+        JsonNode healthGoalsNode = root.get("healthGoals");
+        if (healthGoalsNode == null || !healthGoalsNode.isObject()) {
+            healthGoalsNode = root.get("phaseGoals");
+        }
+        if (healthGoalsNode != null && healthGoalsNode.isObject()) {
+            snapshot.set("llmHealthGoals", healthGoalsNode.deepCopy());
+        }
 
         GuidelineMatch guidelines = ctx == null || ctx.guidelines() == null ? GuidelineMatch.DISABLED : ctx.guidelines();
         GeneratedPlan plan = new GeneratedPlan(
@@ -344,8 +358,11 @@ public class CarePlanLlmGenerator {
         putHighlightHint(payload, ctx);
         return """
                 请根据以下输入生成完整管理方案 JSON。
-                字段顺序必须为：exercise → diet → execution → summary → goalSummary。
-                goalSummary 须写具体目标（周期+数字：体重/血压/血糖/腰围等），禁止与「综合管理方案」类短标题同义复读口号。
+                字段顺序必须为：exercise → diet → execution → healthGoals → summary → goalSummary。
+                **healthGoals 必填**：根级对象，含 horizonDays/horizonLabel/items[]；至少 2～4 项目标（CORE≤3，可加 AUXILIARY/MONITORING）；须覆盖本阶段结局与关键行为/监测，并与 execution.tasks、goalSummary 一致；禁止省略整块 healthGoals。
+                不要输出 goalId/source/reviewStatus/staffLocked/doctorConfirm/matchKey/lifecycleStatus（服务端维护）。
+                evidence 必填；无可靠基线时 valueStatus=NEEDS_DATA 且靶值必须 null。
+                goalSummary 须写具体目标（周期+数字：体重/血压/血糖/腰围等），禁止与「综合管理方案」类短标题同义复读口号，并与 healthGoals CORE 一致。
                 减重数字必须自洽：若写「N个月减重Mkg」或「N个月内从Akg降至Bkg」，文中每周速度须≈总减重量/(N×4.3)kg（可四舍五入到0.1）；例：6个月从80kg降至60kg（减20kg）→每周约0.8kg，禁止写成每周0.5kg。calorieHint 中的每周速度须与 goalSummary 同一套数字，勿与 energyTarget.rateKgPerWeek 各写一套互相矛盾。summary 与 calorieHint 中的千卡数字必须且只能引用 patientContext.energyTarget.energyKcal，禁止自行估算或编造。
                 叙事与监测须对齐 patientContext.goals.careTracks（及 diabetesClinical / hypertensionClinical）；
                 无减重方向时不要写成减肥方案。
@@ -363,6 +380,91 @@ public class CarePlanLlmGenerator {
                 %s
                 """
                 .formatted(JsonUtils.toJson(payload));
+    }
+
+    private static boolean hasLlmHealthGoals(LlmPlanResult result) {
+        if (result == null || result.plan() == null || result.plan().contextSnapshot() == null) {
+            return false;
+        }
+        JsonNode hg = result.plan().contextSnapshot().get("llmHealthGoals");
+        return hg != null && hg.isObject() && hg.path("items").isArray() && !hg.path("items").isEmpty();
+    }
+
+    /**
+     * 首轮漏掉 healthGoals 时补一次非流式修复调用；失败则保持原结果（服务端 Resolver 兜底 + WARN）。
+     */
+    private LlmPlanResult repairMissingHealthGoals(
+            LlmPlanResult result,
+            CarePlanTemplateKeyEnum templateKey,
+            CarePlanContext ctx,
+            List<String> diseaseCodes,
+            Consumer<AgentStreamEvent> sink) {
+        CarePlanStreamSink.progress(sink, "方案缺少健康目标，正在补全…");
+        CarePlanStreamSink.tool(sink, "补全健康目标", "running", "模型未返回 healthGoals，二次补全中");
+        try {
+            ObjectNode payload = JsonUtils.emptyObject();
+            payload.put("templateKey", templateKey == null ? "WELLNESS" : templateKey.name());
+            List<String> codes = sanitizeDiseaseCodes(diseaseCodes);
+            if (!codes.isEmpty()) {
+                payload.set("diseaseCodes", JsonUtils.mapper().valueToTree(codes));
+            }
+            payload.set("patientContext", patientContext(ctx));
+            payload.set("exercise", result.plan().exercise().deepCopy());
+            payload.set("diet", result.plan().diet().deepCopy());
+            payload.set("execution", result.plan().execution().deepCopy());
+            if (StringUtils.hasText(result.goalSummary())) {
+                payload.put("goalSummary", result.goalSummary());
+            }
+            if (StringUtils.hasText(result.summary())) {
+                payload.put("summary", result.summary());
+            }
+            String system = """
+                    你是健康管理方案助手。上一轮已生成运动/饮食/执行，但漏了 healthGoals。
+                    只输出一个 JSON 对象：{ "healthGoals": { "horizonDays", "horizonLabel", "items": [...] } }。
+                    要求：items 2～4 条；CORE≤3；与 execution.tasks / goalSummary 对齐；evidence 必填；
+                    无基线则 valueStatus=NEEDS_DATA 且靶值 null；不要输出 goalId/source/staffLocked/doctorConfirm。
+                    仅 JSON，不要 markdown。
+                    """;
+            LlmResponse fix = llmClient.chat(
+                    "CARE_PLAN_HEALTH_GOALS_REPAIR",
+                    system,
+                    "请补全 healthGoals：\n" + JsonUtils.toJson(payload),
+                    List.of());
+            if (!fix.fromLlm() || !StringUtils.hasText(fix.content())) {
+                log.warn("[CarePlan] healthGoals repair empty templateKey={}", templateKey);
+                CarePlanStreamSink.tool(sink, "补全健康目标", "done", "补全失败，将使用模板兜底");
+                return result;
+            }
+            JsonNode root = parseJsonRoot(fix.content());
+            JsonNode hg = root.get("healthGoals");
+            if (hg == null || !hg.isObject()) {
+                hg = root.path("items").isArray() ? root : null;
+            }
+            if (hg == null || !hg.isObject() || !hg.path("items").isArray() || hg.path("items").isEmpty()) {
+                log.warn("[CarePlan] healthGoals repair invalid JSON templateKey={}", templateKey);
+                CarePlanStreamSink.tool(sink, "补全健康目标", "done", "结构无效，将使用模板兜底");
+                return result;
+            }
+            ObjectNode snap = result.plan().contextSnapshot();
+            if (snap != null) {
+                snap.set("llmHealthGoals", hg.deepCopy());
+                snap.put("healthGoalsRepaired", true);
+            }
+            CarePlanStreamSink.tool(
+                    sink, "补全健康目标", "done", "已补全 " + hg.path("items").size() + " 项目标");
+            log.info(
+                    "[CarePlan] healthGoals repaired templateKey={} items={}",
+                    templateKey,
+                    hg.path("items").size());
+            return result;
+        } catch (Exception e) {
+            log.warn(
+                    "[CarePlan] healthGoals repair failed templateKey={} err={}",
+                    templateKey,
+                    e.getMessage());
+            CarePlanStreamSink.tool(sink, "补全健康目标", "done", "补全异常，将使用模板兜底");
+            return result;
+        }
     }
 
     /** 首诊高亮追问 / 方案影响 → 生成时强制关注。 */

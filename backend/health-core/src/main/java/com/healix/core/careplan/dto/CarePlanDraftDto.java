@@ -16,8 +16,10 @@ public class CarePlanDraftDto {
     private JsonNode exercise;
     private JsonNode diet;
     private JsonNode execution;
-    /** 阶段控制目标 */
+    /** 阶段控制目标（兼容别名；与 healthGoals 同视图） */
     private JsonNode phaseGoals;
+    /** Schema V9 健康目标一级模块 */
+    private JsonNode healthGoals;
     private JsonNode safetyFlags;
     private JsonNode contextSnapshot;
     private String baseVersionId;

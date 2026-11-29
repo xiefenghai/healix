@@ -1160,7 +1160,13 @@ async function openPlanVersionPreview(peopleId: string, versionId: string, peopl
         exercise?: CarePlanPreviewData['exercise']
         diet?: CarePlanPreviewData['diet']
         execution?: CarePlanPreviewData['execution']
-        contextSnapshot?: { summary?: string }
+        healthGoals?: CarePlanPreviewData['healthGoals']
+        phaseGoals?: CarePlanPreviewData['healthGoals']
+        contextSnapshot?: {
+          summary?: string
+          healthGoals?: CarePlanPreviewData['healthGoals']
+          phaseGoals?: CarePlanPreviewData['healthGoals']
+        }
         publishedAt?: string
       }
     }>(`/api/b/v1/patients/${peopleId}/care-plan/versions/${versionId}`),
@@ -1176,6 +1182,8 @@ async function openPlanVersionPreview(peopleId: string, versionId: string, peopl
   const currentId = bundleRes?.data?.plan?.currentVersionId
   const snapSummary =
     typeof v.contextSnapshot?.summary === 'string' ? v.contextSnapshot.summary.trim() : ''
+  const healthGoals =
+    v.healthGoals || v.phaseGoals || v.contextSnapshot?.healthGoals || v.contextSnapshot?.phaseGoals || null
   planPreviewData.value = {
     title: v.title,
     goalSummary: v.exercise?.goal,
@@ -1183,6 +1191,7 @@ async function openPlanVersionPreview(peopleId: string, versionId: string, peopl
     source: v.source,
     versionLabel: v.versionLabel || (v.versionNo != null ? `V${v.versionNo}` : undefined),
     status: currentId === versionId ? 'ACTIVE' : 'ARCHIVED',
+    healthGoals,
     exercise: v.exercise,
     diet: v.diet,
     execution: v.execution,

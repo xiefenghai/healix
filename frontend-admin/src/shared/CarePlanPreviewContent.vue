@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
+import { ElMessageBox } from 'element-plus'
 import {
+  Aim,
   ArrowDown,
   Basketball,
   Calendar,
@@ -17,13 +19,20 @@ import CarePlanMealStruct from './CarePlanMealStruct.vue'
 import GuidelineRefTags from './GuidelineRefTags.vue'
 import { refsOf } from './guidelines'
 import {
+  CARE_PLAN_EXERCISE_TYPE_OPTIONS,
+  CARE_PLAN_FREQUENCY_OPTIONS,
+  CARE_PLAN_INTENSITY_OPTIONS,
   formatCarePlanExerciseType,
   formatCarePlanFrequency,
   formatCarePlanIntensity,
   formatCarePlanTaskCategory,
+  formatCarePlanTaskCode,
+  formatCarePlanTaskTargetRequirement,
   formatCarePlanTimeSlot,
   isAiGeneratedCarePlanSource,
   parseSampleMeal,
+  resolveCarePlanTaskCategoryDisplay,
+  sanitizeCarePlanStaffRationale,
 } from './care-plan-labels'
 import { asEnergyTarget, energyGoalText, type EnergyTarget } from './energy-target'
 import { patientDietNoteLines } from './care-plan-diet-notes'
@@ -39,6 +48,57 @@ export interface CarePlanPreviewCheckin {
   note?: string
 }
 
+export interface CarePlanPreviewGoalItem {
+  goalId?: string
+  goalName?: string
+  goalType?: string
+  goalCategory?: string
+  metric?: string
+  displayPriority?: string
+  medicalRiskLevel?: string
+  valueStatus?: string
+  pendingDoctorConfirm?: boolean
+  uiStatus?: string
+  evidence?: string
+  unit?: string
+  baseline?: number | null
+  target?: number | null
+  min?: number | null
+  max?: number | null
+  sysMax?: number | null
+  diaMax?: number | null
+  linkedTaskCodes?: string[]
+  metricSpec?: {
+    kind?: string
+    unit?: string
+    display?: string
+    glucoseSlot?: string
+    baselineValue?: number | null
+    targetValue?: number | null
+    targetMin?: number | null
+    targetMax?: number | null
+    sysMax?: number | null
+    diaMax?: number | null
+  } | null
+  behaviorSpec?: {
+    behaviorType?: string
+    description?: string
+    successCriteria?: string
+    frequency?: string
+    durationMin?: number | null
+  } | null
+  doctorConfirm?: { required?: boolean; status?: string } | null
+}
+
+export interface CarePlanPreviewHealthGoals {
+  schema?: number
+  horizonDays?: number
+  horizonLabel?: string
+  primaryMetric?: string
+  primaryGoalId?: string
+  items?: CarePlanPreviewGoalItem[]
+}
+
 export interface CarePlanPreviewData {
   title?: string
   goalSummary?: string
@@ -48,6 +108,8 @@ export interface CarePlanPreviewData {
   versionLabel?: string
   versionNo?: number | null
   status?: string
+  /** Schema V9 健康目标（制定/预览一级块） */
+  healthGoals?: CarePlanPreviewHealthGoals | null
   exercise?: {
     goal?: string
     rationale?: string
@@ -78,10 +140,15 @@ export interface CarePlanPreviewData {
     tasks?: Array<{
       title: string
       category?: string
+      code?: string
+      taskCode?: string
+      relatedRef?: string
+      metricRef?: string
       frequency?: string
       timeSlot?: string
       enabled?: boolean
       targetMl?: number | null
+      durationMin?: number | null
       rationale?: string
       refs?: string[]
     }>
@@ -109,8 +176,10 @@ const props = withDefaults(
     showStaffRationale?: boolean
     /** 全屏手动编辑：保持预览版式，长文框按内容自适应高度 */
     editable?: boolean
-    /** AI 局部修订后短暂高亮的章节：summary / exercise / diet / execution */
+    /** AI 局部修订后短暂高亮的章节：summary / healthGoals / exercise / diet / execution */
     aiHighlightSections?: string[]
+    /** 存在未核对指南冲突等风险的 Tab key，显示橙色提醒点 */
+    conflictSections?: string[]
   }>(),
   {
     fillHeight: false,
@@ -119,6 +188,7 @@ const props = withDefaults(
     showStaffRationale: false,
     editable: false,
     aiHighlightSections: () => [],
+    conflictSections: () => [],
   },
 )
 
@@ -143,7 +213,45 @@ export type CarePlanPreviewPatch =
     }
   | { field: 'taskTitle' | 'taskRationale'; index: number; value: string }
   | { field: 'taskRemove'; index: number }
+  | { field: 'taskAdd' }
+  | { field: 'taskFrequency'; index: number; value: string }
   | { field: 'weekItemNote'; day: string; index: number; value: string }
+  | { field: 'goalRemove'; index: number }
+  | { field: 'goalMove'; index: number; direction: -1 | 1 }
+  | { field: 'goalDoctor'; index: number; pending: boolean }
+  | {
+      field: 'goalUpsert'
+      index: number | null
+      goalName: string
+      baseline: string
+      target: string
+      evidence: string
+    }
+  | {
+      field: 'weekProgram'
+      matchType: string
+      matchIntensity: string
+      matchDuration: number | null
+      type: string
+      intensity: string
+      durationMin: number
+      note: string
+      sessions: number
+    }
+  | {
+      field: 'weekProgramAdd'
+      type: string
+      intensity: string
+      durationMin: number
+      note: string
+      sessions: number
+    }
+  | {
+      field: 'weekProgramRemove'
+      matchType: string
+      matchIntensity: string
+      matchDuration: number | null
+    }
 
 export type CarePlanSampleMealSlot = 'breakfast' | 'lunch' | 'dinner' | 'snacks'
 
@@ -151,6 +259,8 @@ const emit = defineEmits<{
   patch: [payload: CarePlanPreviewPatch]
   /** 全屏手动编辑：点击一周饮食示例某餐，由父级打开单餐编辑弹窗 */
   editSampleMeal: [payload: { day: string; slot: CarePlanSampleMealSlot }]
+  /** 从模块入口进入手动编辑，并切到对应章节 */
+  requestEdit: [section: string]
 }>()
 
 function patchField(
@@ -221,6 +331,25 @@ function splitSentences(list: string[] | string | undefined, sep: RegExp): strin
 
 const dietPrinciples = computed(() => splitSentences(props.data?.diet?.principles, /[；;]/))
 const dietNotes = computed(() => patientDietNoteLines(props.data?.diet?.notes || ''))
+const dietRationaleClean = computed(() => sanitizeCarePlanStaffRationale(props.data?.diet?.rationale || ''))
+const showDietDualGrid = computed(
+  () =>
+    props.editable ||
+    dietPrinciples.value.length > 0 ||
+    dietNotes.value.length > 0 ||
+    !!(props.data?.diet?.notes || '').trim(),
+)
+
+const conflictSectionSet = computed(() => new Set((props.conflictSections || []).map(String)))
+
+function tabHasConflict(key: string) {
+  return conflictSectionSet.value.has(key)
+}
+
+function linkedTaskLabels(codes?: string[] | null): string[] {
+  if (!Array.isArray(codes) || !codes.length) return []
+  return codes.map((c) => formatCarePlanTaskCode(c) || String(c || '').trim()).filter(Boolean)
+}
 
 const SAMPLE_MEAL_LABELS: Array<{ key: CarePlanSampleMealSlot; label: string }> = [
   { key: 'breakfast', label: '早餐' },
@@ -381,9 +510,80 @@ const showCheckinsSection = computed(
   () => props.data != null && (props.data.checkins !== undefined || props.data.checkinsLoading),
 )
 
+const healthGoalItems = computed(() => {
+  const items = props.data?.healthGoals?.items
+  return Array.isArray(items) ? items.filter(Boolean) : []
+})
+
+const hasHealthGoals = computed(() => healthGoalItems.value.length > 0)
+
+const healthGoalsHorizon = computed(() => {
+  const hg = props.data?.healthGoals
+  if (!hg) return ''
+  if (hg.horizonLabel) return String(hg.horizonLabel)
+  if (hg.horizonDays && hg.horizonDays > 0) return `${hg.horizonDays}天`
+  return ''
+})
+
+function priorityLabel(raw?: string) {
+  const p = String(raw || '').toUpperCase()
+  if (p === 'CORE') return '核心'
+  if (p === 'MONITORING') return '监测'
+  if (p === 'AUXILIARY') return '辅助'
+  return p || '目标'
+}
+
+function priorityTone(raw?: string): 'core' | 'aux' | 'mon' {
+  const p = String(raw || '').toUpperCase()
+  if (p === 'CORE') return 'core'
+  if (p === 'MONITORING') return 'mon'
+  return 'aux'
+}
+
+function formatGoalTarget(item: CarePlanPreviewGoalItem): string {
+  if (item.pendingDoctorConfirm || item.uiStatus === 'PENDING_DOCTOR') return '靶值待医生确认'
+  if (item.uiStatus === 'NEEDS_BASELINE' || String(item.valueStatus || '').toUpperCase() === 'NEEDS_DATA') {
+    return '监测中（缺基线）'
+  }
+  const spec = item.metricSpec
+  const behavior = item.behaviorSpec
+  const goalType = String(item.goalType || '').toUpperCase()
+  if (goalType === 'BEHAVIOR' || behavior) {
+    return (
+      behavior?.description ||
+      behavior?.successCriteria ||
+      (behavior?.durationMin ? `每次约 ${behavior.durationMin} 分钟` : '') ||
+      '行为目标'
+    )
+  }
+  const unit = spec?.unit || item.unit || ''
+  const sysMax = spec?.sysMax ?? item.sysMax
+  const diaMax = spec?.diaMax ?? item.diaMax
+  if (sysMax != null || diaMax != null) {
+    return `<${sysMax ?? '?'}/${diaMax ?? '?'} ${unit || 'mmHg'}`.trim()
+  }
+  const target = spec?.targetValue ?? item.target
+  const min = spec?.targetMin ?? item.min
+  const max = spec?.targetMax ?? item.max
+  if (target != null) return `目标 ${target}${unit}`
+  if (min != null && max != null) return `${min}–${max}${unit}`
+  if (min != null) return `≥${min}${unit}`
+  if (max != null) return `≤${max}${unit}`
+  return '暂无数值靶'
+}
+
+function formatGoalBaseline(item: CarePlanPreviewGoalItem): string {
+  const spec = item.metricSpec
+  const baseline = spec?.baselineValue ?? item.baseline
+  if (baseline == null) return ''
+  const unit = spec?.unit || item.unit || ''
+  return `基线 ${baseline}${unit}`
+}
+
 const anchorItems = computed(() => {
   const items = [
     { key: 'summary', label: '总览' },
+    { key: 'healthGoals', label: '目标' },
     { key: 'exercise', label: '运动' },
     { key: 'diet', label: '饮食' },
     { key: 'execution', label: '执行' },
@@ -396,6 +596,7 @@ const anchorItems = computed(() => {
 const stackedTabItems = computed(() => {
   const items = [
     { key: 'summary', label: '方案总览' },
+    { key: 'healthGoals', label: '健康目标' },
     { key: 'exercise', label: '运动方案' },
     { key: 'diet', label: '饮食方案' },
     { key: 'execution', label: '执行计划' },
@@ -410,66 +611,408 @@ function overviewPlain(raw: string): string {
     .trim()
 }
 
-const overviewBodyClampStyle = {
-  display: '-webkit-box',
-  WebkitBoxOrient: 'vertical' as const,
-  WebkitLineClamp: 2,
-  overflow: 'hidden',
+const SECTION_LABELS: Record<string, string> = {
+  summary: '方案总览',
+  healthGoals: '健康目标',
+  exercise: '运动方案',
+  diet: '饮食方案',
+  execution: '执行计划',
 }
 
+function goalNeedsDoctor(item: CarePlanPreviewGoalItem) {
+  if (item.pendingDoctorConfirm || item.uiStatus === 'PENDING_DOCTOR') return true
+  const status = String(item.doctorConfirm?.status || '').toUpperCase()
+  return !!(item.doctorConfirm?.required && status !== 'CONFIRMED')
+}
+
+function goalNeedsBaseline(item: CarePlanPreviewGoalItem) {
+  if (item.uiStatus === 'NEEDS_BASELINE') return true
+  return String(item.valueStatus || '').toUpperCase() === 'NEEDS_DATA'
+}
+
+function goalStatusLabel(item: CarePlanPreviewGoalItem): string {
+  if (goalNeedsDoctor(item)) return '待医生确认'
+  if (goalNeedsBaseline(item) || formatGoalTarget(item) === '监测中（缺基线）') return '待补充基线'
+  return '进行中'
+}
+
+const exercisePrograms = computed(() => {
+  const plan = props.data?.exercise?.weeklyPlan
+  if (!Array.isArray(plan)) return []
+  const map = new Map<
+    string,
+    {
+      key: string
+      typeCode: string
+      type: string
+      intensityCode: string
+      intensity: string
+      durationMin: number | null
+      sessions: number
+      notes: string[]
+    }
+  >()
+  for (const day of plan) {
+    const items = Array.isArray(day?.items) ? day.items : []
+    for (const item of items) {
+      if (!item || typeof item !== 'object') continue
+      const row = item as Record<string, unknown>
+      const typeCode = row.type != null ? String(row.type) : ''
+      const intensityCode = row.intensity != null ? String(row.intensity).trim().toUpperCase() : ''
+      const rawDuration = row.durationMin != null && row.durationMin !== '' ? Number(row.durationMin) : NaN
+      const durationMin = Number.isFinite(rawDuration) ? rawDuration : null
+      const key = `${typeCode}|${intensityCode}|${durationMin ?? ''}`
+      const note = row.note != null ? String(row.note).trim() : ''
+      const hit = map.get(key)
+      if (hit) {
+        hit.sessions += 1
+        if (note && !hit.notes.includes(note)) hit.notes.push(note)
+      } else {
+        const mapped = formatCarePlanExerciseType(typeCode)
+        map.set(key, {
+          key,
+          typeCode,
+          type: (mapped && mapped !== typeCode ? mapped : '') || mapped || typeCode || '运动',
+          intensityCode,
+          intensity: formatCarePlanIntensity(intensityCode) || '未标强度',
+          durationMin,
+          sessions: 1,
+          notes: note ? [note] : [],
+        })
+      }
+    }
+  }
+  return [...map.values()]
+})
+
+const dietSwapLines = computed(() => {
+  const lines: string[] = []
+  for (const row of sampleWeekTable.value) {
+    for (const slot of SAMPLE_MEAL_LABELS) {
+      const hint = mealSwapOf(row, slot.key)
+      if (!hint) continue
+      const line = `${row.day}${slot.label}：${hint}`
+      if (!lines.includes(line)) lines.push(line)
+    }
+  }
+  return lines.slice(0, 6)
+})
+
 const overviewModuleCards = computed(() => {
+  const goals = healthGoalItems.value
+  const doctorCount = goals.filter((item) => goalNeedsDoctor(item)).length
+  const baselineCount = goals.filter((item) => goalStatusLabel(item) === '待补充基线').length
+  const goalNames = goals
+    .slice(0, 3)
+    .map((item) => item.goalName || item.goalCategory || item.metric)
+    .filter(Boolean)
+  const goalStatus = !goals.length
+    ? '未配置'
+    : doctorCount
+      ? `${doctorCount} 项待医生确认`
+      : baselineCount
+        ? `${baselineCount} 项待补充基线`
+        : '进行中'
   const ex = summarizeExerciseStats(props.data?.exercise?.weeklyPlan as any)
-  const exerciseBody = overviewPlain(
-    props.data?.exercise?.goal ||
-      (ex
-        ? `每周约 ${ex.sessions} 次有氧，合计中等强度约 ${ex.minutes} 分钟`
-        : '暂无运动安排'),
-  )
-  const dietBits: string[] = []
-  if (previewEnergy.value?.energyKcal) dietBits.push(`每日约 ${previewEnergy.value.energyKcal} 千卡`)
-  else if (calorieTips.value) dietBits.push(overviewPlain(calorieTips.value))
-  if (dietPrinciples.value[0]) dietBits.push(overviewPlain(dietPrinciples.value[0]))
-  const dietBody = dietBits.join('；') || '暂无饮食安排'
+  const typeNames = [...new Set(exercisePrograms.value.map((item) => item.type))].slice(0, 3)
+  const durations = exercisePrograms.value
+    .map((item) => item.durationMin)
+    .filter((n): n is number => n != null && n > 0)
+  const durationText = durations.length
+    ? durations.length === 1
+      ? `${durations[0]} 分钟`
+      : `${Math.min(...durations)}–${Math.max(...durations)} 分钟`
+    : '未设置'
+  const dietDaily = previewEnergy.value?.energyKcal
+    ? `约 ${previewEnergy.value.energyKcal} 千卡`
+    : calorieTips.value
+      ? overviewPlain(calorieTips.value)
+      : '未设置'
   const tasks = props.data?.execution?.tasks || []
   const horizon = props.data?.execution?.horizonDays
-  const cats = [
-    ...new Set(
-      tasks
-        .map((t) => formatCarePlanTaskCategory(t.category) || String(t.category || '').trim())
-        .filter(Boolean),
-    ),
-  ].slice(0, 3)
-  const execBits: string[] = []
-  if (horizon && horizon > 0) execBits.push(`${horizon} 天周期`)
-  if (tasks.length) {
-    execBits.push(`每日需完成 ${tasks.length} 项打卡任务`)
-    if (cats.length) execBits.push(`（包含${cats.join('、')}）`)
-  }
-  const execBody = execBits.length ? execBits.join('，') : '暂无执行计划'
+  const freqLabels = [
+    ...new Set(tasks.map((task) => formatCarePlanFrequency(task.frequency)).filter(Boolean)),
+  ].slice(0, 2)
   return [
     {
+      key: 'healthGoals',
+      title: '健康目标',
+      facts: [
+        { k: '数量', v: goals.length ? `${goals.length} 项` : '未配置' },
+        { k: '状态', v: goalStatus },
+        { k: '指标', v: goalNames.length ? goalNames.join('、') : '暂无' },
+      ],
+    },
+    {
       key: 'exercise',
-      icon: Basketball,
-      title: '运动方案摘要',
-      body: exerciseBody,
-      cta: '查看完整运动方案 →',
+      title: '运动方案',
+      facts: [
+        { k: '类型', v: typeNames.length ? typeNames.join('、') : '未配置' },
+        { k: '频率', v: ex ? `每周约 ${ex.sessions} 次` : exercisePrograms.value.length ? `${exercisePrograms.value.reduce((sum, item) => sum + item.sessions, 0)} 次/周` : '未设置' },
+        { k: '时长', v: durationText },
+      ],
     },
     {
       key: 'diet',
-      icon: Dish,
-      title: '饮食方案摘要',
-      body: dietBody,
-      cta: '查看完整饮食方案 →',
+      title: '饮食方案',
+      facts: [
+        { k: '原则', v: dietPrinciples.value.length ? `${dietPrinciples.value.length} 条` : '未填写' },
+        { k: '每日', v: dietDaily },
+        {
+          k: '限制',
+          v: props.data?.diet?.allergensAvoid?.length
+            ? `避开 ${props.data.diet.allergensAvoid.length} 项过敏原`
+            : props.data?.diet?.limited?.length
+              ? `${props.data.diet.limited.length} 项限制`
+              : '无额外限制',
+        },
+      ],
     },
     {
       key: 'execution',
-      icon: Calendar,
-      title: '执行计划摘要',
-      body: execBody,
-      cta: '查看完整执行计划 →',
+      title: '执行计划',
+      facts: [
+        { k: '周期', v: horizon && horizon > 0 ? `${horizon} 天` : '未设置' },
+        { k: '任务', v: tasks.length ? `${tasks.length} 项` : '暂无' },
+        { k: '频率', v: freqLabels.length ? freqLabels.join('、') : '未设置' },
+      ],
     },
   ]
 })
+
+const pendingItems = computed(() => {
+  const rows: Array<{ key: string; text: string; section: string }> = []
+  healthGoalItems.value.forEach((item, index) => {
+    const name = item.goalName || item.goalCategory || item.metric || '目标'
+    const status = goalStatusLabel(item)
+    if (status === '进行中') return
+    rows.push({
+      key: `goal-${item.goalId || index}`,
+      text: `${name}：${status}`,
+      section: 'healthGoals',
+    })
+  })
+  for (const section of props.conflictSections || []) {
+    const label = SECTION_LABELS[section] || section
+    rows.push({
+      key: `conflict-${section}`,
+      text: `${label}有指南冲突，到右侧核对`,
+      section,
+    })
+  }
+  const allergens = props.data?.diet?.allergensAvoid || []
+  if (allergens.length) {
+    const names = allergens
+      .map((item) => item.label || item.code)
+      .filter(Boolean)
+      .slice(0, 4)
+    rows.push({
+      key: 'allergy',
+      text: names.length ? `饮食需避开 ${names.join('、')}` : '饮食需避开患者过敏原',
+      section: 'diet',
+    })
+  }
+  return rows.slice(0, 6)
+})
+
+const revisionNotes = computed(() => {
+  const hits = (props.aiHighlightSections || [])
+    .map((section) => SECTION_LABELS[section])
+    .filter(Boolean)
+  if (hits.length) return hits.map((label) => `AI 已更新${label}，请核对后再发布`)
+  if (props.editable) return ['正在手动修改这份草稿，保存或发布前都可以继续改']
+  return ['这份草稿还没有新的修订标记']
+})
+
+const executionFacts = computed(() => {
+  const tasks = props.data?.execution?.tasks || []
+  const horizon = props.data?.execution?.horizonDays
+  const freq = new Map<string, number>()
+  for (const task of tasks) {
+    const label = formatCarePlanFrequency(task.frequency) || '未标频率'
+    freq.set(label, (freq.get(label) || 0) + 1)
+  }
+  return [
+    { k: '周期', v: horizon && horizon > 0 ? `${horizon} 天` : '未设置' },
+    { k: '任务', v: tasks.length ? `${tasks.length} 项` : '暂无' },
+    {
+      k: '频率',
+      v: freq.size ? [...freq.entries()].map(([label, count]) => `${label} ${count} 项`).join('，') : '未设置',
+    },
+  ]
+})
+
+const goalDrawerOpen = ref(false)
+const goalDrawerIndex = ref<number | null>(null)
+const goalDraft = ref({ goalName: '', baseline: '', target: '', evidence: '' })
+
+const exerciseDrawerOpen = ref(false)
+const exerciseDraft = ref({
+  matchType: '',
+  matchIntensity: '',
+  matchDuration: null as number | null,
+  type: 'WALKING',
+  intensity: 'MODERATE',
+  durationMin: 30,
+  note: '',
+  sessions: 3,
+  isNew: false,
+})
+
+function requestEdit(section: string) {
+  emit('requestEdit', section)
+}
+
+function openGoalDrawer(index: number | null) {
+  goalDrawerIndex.value = index
+  if (index == null) {
+    goalDraft.value = { goalName: '', baseline: '', target: '', evidence: '' }
+  } else {
+    const item = healthGoalItems.value[index]
+    const baseline = item?.metricSpec?.baselineValue ?? item?.baseline
+    const target = item?.metricSpec?.targetValue ?? item?.target
+    goalDraft.value = {
+      goalName: item?.goalName || item?.goalCategory || item?.metric || '',
+      baseline: baseline == null ? '' : String(baseline),
+      target: target == null ? '' : String(target),
+      evidence: item?.evidence || '',
+    }
+  }
+  goalDrawerOpen.value = true
+}
+
+function saveGoalDraft() {
+  emit('patch', {
+    field: 'goalUpsert',
+    index: goalDrawerIndex.value,
+    goalName: goalDraft.value.goalName.trim(),
+    baseline: goalDraft.value.baseline.trim(),
+    target: goalDraft.value.target.trim(),
+    evidence: goalDraft.value.evidence.trim(),
+  })
+  goalDrawerOpen.value = false
+}
+
+async function removeGoal(index: number) {
+  const item = healthGoalItems.value[index]
+  const name = item?.goalName || item?.goalCategory || item?.metric || '这项目标'
+  try {
+    await ElMessageBox.confirm(`删除后，「${name}」会从当前草稿移除。`, '删除健康目标', {
+      type: 'warning',
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
+      confirmButtonClass: 'el-button--danger',
+    })
+  } catch {
+    return
+  }
+  emit('patch', { field: 'goalRemove', index })
+}
+
+function moveGoal(index: number, direction: -1 | 1) {
+  emit('patch', { field: 'goalMove', index, direction })
+}
+
+async function markGoalDoctor(index: number, pending: boolean) {
+  const item = healthGoalItems.value[index]
+  const name = item?.goalName || item?.goalCategory || item?.metric || '这项目标'
+  const title = pending ? '标为待医生确认' : '取消待医生确认'
+  const body = pending
+    ? `「${name}」的靶值会单独等待医生确认，和普通编辑分开。发布时未确认的靶值不展示给患者。`
+    : `「${name}」将不再标记为待医生确认。`
+  try {
+    await ElMessageBox.confirm(body, title, {
+      type: 'warning',
+      confirmButtonText: pending ? '标为待确认' : '取消标记',
+      cancelButtonText: '返回',
+    })
+  } catch {
+    return
+  }
+  emit('patch', { field: 'goalDoctor', index, pending })
+}
+
+function openExerciseDrawer(program?: (typeof exercisePrograms.value)[number]) {
+  if (!program) {
+    exerciseDraft.value = {
+      matchType: '',
+      matchIntensity: '',
+      matchDuration: null,
+      type: 'WALKING',
+      intensity: 'MODERATE',
+      durationMin: 30,
+      note: '',
+      sessions: 3,
+      isNew: true,
+    }
+  } else {
+    exerciseDraft.value = {
+      matchType: program.typeCode,
+      matchIntensity: program.intensityCode,
+      matchDuration: program.durationMin,
+      type: program.typeCode || 'WALKING',
+      intensity: program.intensityCode || 'MODERATE',
+      durationMin: program.durationMin || 30,
+      note: program.notes[0] || '',
+      sessions: program.sessions,
+      isNew: false,
+    }
+  }
+  exerciseDrawerOpen.value = true
+}
+
+function saveExerciseDraft() {
+  const draft = exerciseDraft.value
+  const durationMin = Number(draft.durationMin) || 30
+  const note = draft.note.trim()
+  const sessions = Math.min(7, Math.max(1, Number(draft.sessions) || 1))
+  if (draft.isNew) {
+    emit('patch', {
+      field: 'weekProgramAdd',
+      type: draft.type,
+      intensity: draft.intensity,
+      durationMin,
+      note,
+      sessions,
+    })
+  } else {
+    emit('patch', {
+      field: 'weekProgram',
+      matchType: draft.matchType,
+      matchIntensity: draft.matchIntensity,
+      matchDuration: draft.matchDuration,
+      type: draft.type,
+      intensity: draft.intensity,
+      durationMin,
+      note,
+      sessions,
+    })
+  }
+  exerciseDrawerOpen.value = false
+}
+
+async function removeExerciseProgram(program: (typeof exercisePrograms.value)[number]) {
+  try {
+    await ElMessageBox.confirm(
+      `删除后，每周 ${program.sessions} 次「${program.type}」会从当前草稿移除。`,
+      '删除运动项目',
+      {
+        type: 'warning',
+        confirmButtonText: '删除',
+        cancelButtonText: '取消',
+        confirmButtonClass: 'el-button--danger',
+      },
+    )
+  } catch {
+    return
+  }
+  emit('patch', {
+    field: 'weekProgramRemove',
+    matchType: program.typeCode,
+    matchIntensity: program.intensityCode,
+    matchDuration: program.durationMin,
+  })
+}
 
 function openSection(name: string) {
   activeSections.value = [name]
@@ -528,6 +1071,30 @@ function checkinStatusLabel(status?: string) {
   if (status === 'SKIPPED') return '已跳过'
   if (status === 'MISSED') return '未打卡'
   return status || '-'
+}
+
+function taskCategoryDisplay(row: {
+  category?: string
+  code?: string
+  taskCode?: string
+  relatedRef?: string
+  metricRef?: string
+  title?: string
+}) {
+  return resolveCarePlanTaskCategoryDisplay(row)
+}
+
+function taskTargetRequirement(row: {
+  category?: string
+  code?: string
+  taskCode?: string
+  relatedRef?: string
+  metricRef?: string
+  title?: string
+  targetMl?: number | null
+  durationMin?: number | null
+}) {
+  return formatCarePlanTaskTargetRequirement(row)
 }
 
 function checkinStatusTagType(status?: string): 'success' | 'info' | 'warning' | 'danger' {
@@ -602,13 +1169,32 @@ defineExpose({
             :key="item.key"
             type="button"
             class="preview-tab"
-            :class="{ active: activeSection === item.key }"
+            :class="{
+              active: activeSection === item.key,
+              'has-conflict': tabHasConflict(item.key),
+            }"
             @click="selectSection(item.key)"
           >
             {{ item.label }}
-            <em v-if="isAiHighlighted(item.key)" class="preview-tab-dot" aria-hidden="true" />
+            <em
+              v-if="tabHasConflict(item.key)"
+              class="preview-tab-dot preview-tab-dot--warn"
+              title="存在需核对的指南冲突"
+              aria-hidden="true"
+            />
+            <em
+              v-else-if="isAiHighlighted(item.key)"
+              class="preview-tab-dot"
+              aria-hidden="true"
+            />
           </button>
         </nav>
+        <p v-if="stacked" class="workspace-mode">
+          <strong>{{ editable ? '手动编辑' : '浏览草稿' }}</strong>
+          <span v-if="editable">添加、修改和删除都写入这份草稿，底部统一保存或发布。</span>
+          <span v-else-if="aiHighlightSections?.length">AI 已写入高亮模块。核对后，再保存或发布这份草稿。</span>
+          <span v-else>查看方案。右侧 AI 修订要应用后才改这份草稿；底部「手动编辑」打开各模块的修改入口。</span>
+        </p>
 
         <div ref="previewScrollEl" class="preview-scroll">
       <div class="preview-canvas">
@@ -626,7 +1212,7 @@ defineExpose({
         <div class="plan-meta">
           <span v-if="displayVersion" class="meta-item">
             <el-icon><Collection /></el-icon>
-            版本：{{ displayVersion }}
+            当前版本 {{ displayVersion.toUpperCase() }}
           </span>
           <span v-if="data.publishedAt" class="meta-item">
             <el-icon><Clock /></el-icon>
@@ -691,6 +1277,7 @@ defineExpose({
             </div>
           </template>
           <div id="preview-sec-summary" class="section-body">
+            <h4 v-if="stacked" class="workspace-block-title">方案总结</h4>
             <p v-if="!editable && data.summary" class="section-lead">{{ data.summary }}</p>
             <p v-else-if="!editable" class="section-lead muted">（未填写）</p>
             <AutosizeTextarea
@@ -702,32 +1289,163 @@ defineExpose({
               @update:model-value="patchField('summary', $event)"
             />
 
-            <div v-if="stacked" class="overview-mod-row" aria-label="方案模块摘要">
+            <div v-if="stacked" class="overview-mod-row" aria-label="方案模块">
               <article
                 v-for="card in overviewModuleCards"
                 :key="card.key"
                 class="overview-mod-card"
               >
-                <div class="overview-mod-card__top">
-                  <header class="overview-mod-card__head">
-                    <el-icon class="overview-mod-card__icon" :size="16">
-                      <component :is="card.icon" />
-                    </el-icon>
-                    <h4 class="overview-mod-card__title">{{ card.title }}</h4>
-                  </header>
-                  <p class="overview-mod-card__body line-clamp-2" :style="overviewBodyClampStyle">
-                    {{ card.body }}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  class="overview-mod-card__cta"
-                  @click="selectSection(card.key)"
-                >
-                  {{ card.cta }}
+                <header class="overview-mod-card__head">
+                  <h4 class="overview-mod-card__title">{{ card.title }}</h4>
+                  <button type="button" class="overview-mod-card__edit" @click="requestEdit(card.key)">
+                    编辑
+                  </button>
+                </header>
+                <dl class="overview-mod-card__facts">
+                  <div v-for="fact in card.facts" :key="fact.k">
+                    <dt>{{ fact.k }}</dt>
+                    <dd>{{ fact.v }}</dd>
+                  </div>
+                </dl>
+                <button type="button" class="overview-mod-card__cta" @click="selectSection(card.key)">
+                  查看
                 </button>
               </article>
             </div>
+            <div v-if="stacked" class="overview-extra">
+              <section>
+                <h4 class="workspace-block-title">待处理事项</h4>
+                <ul v-if="pendingItems.length" class="overview-extra-list">
+                  <li v-for="item in pendingItems" :key="item.key">
+                    <button type="button" @click="selectSection(item.section)">{{ item.text }}</button>
+                  </li>
+                </ul>
+                <p v-else class="section-lead muted">当前没有待处理事项</p>
+              </section>
+              <section>
+                <h4 class="workspace-block-title">方案修改记录</h4>
+                <ul class="overview-extra-list overview-extra-list--static">
+                  <li v-for="(line, index) in revisionNotes" :key="index">{{ line }}</li>
+                </ul>
+              </section>
+            </div>
+          </div>
+        </el-collapse-item>
+
+        <el-collapse-item
+          v-show="!stacked || activeSection === 'healthGoals'"
+          id="health-goals-section"
+          name="healthGoals"
+          class="sec-item-goals"
+          :class="{ 'sec-ai-updated': isAiHighlighted('healthGoals') }"
+        >
+          <template #title>
+            <div class="section-head section-head--goals">
+              <span class="section-icon"><el-icon><Aim /></el-icon></span>
+              <span class="section-name">健康目标</span>
+              <span v-if="isAiHighlighted('healthGoals')" class="sec-ai-badge">AI 已更新</span>
+            </div>
+          </template>
+          <div id="preview-sec-healthGoals" class="section-body">
+            <div v-if="stacked" class="workspace-toolbar">
+              <p class="workspace-toolbar__meta">
+                已配置 {{ healthGoalItems.length }} 项
+                <template v-if="healthGoalsHorizon"> · 周期 {{ healthGoalsHorizon }}</template>
+              </p>
+              <button v-if="editable" type="button" class="workspace-text-btn" @click="openGoalDrawer(null)">
+                添加目标
+              </button>
+            </div>
+            <p v-else-if="healthGoalsHorizon" class="section-lead goals-horizon">
+              管理周期：{{ healthGoalsHorizon }}
+            </p>
+            <div v-if="hasHealthGoals" class="goals-list">
+              <article
+                v-for="(item, idx) in healthGoalItems"
+                :key="item.goalId || `${item.goalCategory || item.metric || 'g'}-${idx}`"
+                class="goal-card"
+                :class="`goal-card--${priorityTone(item.displayPriority)}`"
+              >
+                <header class="goal-card__head">
+                  <span
+                    class="goal-priority"
+                    :class="`goal-priority--${priorityTone(item.displayPriority)}`"
+                  >
+                    {{ priorityLabel(item.displayPriority) }}
+                  </span>
+                  <h4 class="goal-card__title">
+                    {{ item.goalName || item.goalCategory || item.metric || '未命名目标' }}
+                  </h4>
+                  <span
+                    v-if="item.pendingDoctorConfirm || item.uiStatus === 'PENDING_DOCTOR'"
+                    class="goal-badge goal-badge--warn"
+                  >
+                    待医生确认
+                  </span>
+                  <span
+                    v-else-if="String(item.valueStatus || '').toUpperCase() === 'NEEDS_DATA'"
+                    class="goal-badge"
+                  >
+                    缺基线
+                  </span>
+                </header>
+                <p class="goal-card__target">{{ formatGoalTarget(item) }}</p>
+                <p v-if="formatGoalBaseline(item)" class="goal-card__meta">
+                  {{ formatGoalBaseline(item) }}
+                </p>
+                <p v-if="item.evidence" class="goal-card__evidence">依据：{{ item.evidence }}</p>
+                <div
+                  v-if="linkedTaskLabels(item.linkedTaskCodes).length"
+                  class="goal-card__tasks"
+                >
+                  <span class="goal-card__tasks-label">关联任务</span>
+                  <span
+                    v-for="(label, ti) in linkedTaskLabels(item.linkedTaskCodes)"
+                    :key="`${item.goalId || 'g'}-t-${ti}`"
+                    class="goal-task-pill"
+                  >
+                    {{ label }}
+                  </span>
+                </div>
+                <p
+                  v-if="stacked"
+                  class="goal-card__status"
+                  :data-tone="goalStatusLabel(item) === '进行中' ? 'ok' : 'warn'"
+                >
+                  {{ goalStatusLabel(item) }}
+                </p>
+                <div v-if="stacked && editable" class="goal-card__actions">
+                  <button type="button" class="workspace-text-btn" @click="openGoalDrawer(idx)">编辑</button>
+                  <button
+                    type="button"
+                    class="workspace-text-btn"
+                    :disabled="idx === 0"
+                    @click="moveGoal(idx, -1)"
+                  >
+                    上移
+                  </button>
+                  <button
+                    type="button"
+                    class="workspace-text-btn"
+                    :disabled="idx === healthGoalItems.length - 1"
+                    @click="moveGoal(idx, 1)"
+                  >
+                    下移
+                  </button>
+                  <button
+                    type="button"
+                    class="workspace-text-btn"
+                    @click="markGoalDoctor(idx, !goalNeedsDoctor(item))"
+                  >
+                    {{ goalNeedsDoctor(item) ? '取消待确认' : '待医生确认' }}
+                  </button>
+                  <button type="button" class="workspace-text-btn workspace-text-btn--danger" @click="removeGoal(idx)">
+                    删除
+                  </button>
+                </div>
+              </article>
+            </div>
+            <p v-else class="section-lead muted">暂无结构化健康目标（生成后会出现在这里）</p>
           </div>
         </el-collapse-item>
 
@@ -772,13 +1490,13 @@ defineExpose({
               v-if="!editable && data.exercise?.contraindications?.length"
               class="info-block info-block--danger"
             >
-              <div class="info-block-title">禁忌</div>
+              <div class="info-block-title">{{ stacked ? '适用限制' : '禁忌' }}</div>
               <ul class="info-list">
                 <li v-for="(item, i) in data.exercise.contraindications" :key="'c-' + i">{{ item }}</li>
               </ul>
             </div>
             <div v-else-if="editable" class="info-block info-block--danger">
-              <div class="info-block-title">禁忌</div>
+              <div class="info-block-title">{{ stacked ? '适用限制' : '禁忌' }}</div>
               <AutosizeTextarea
                 :model-value="contraindicationsText"
                 :min-height="72"
@@ -818,8 +1536,33 @@ defineExpose({
                 @update:model-value="patchField('exerciseReviewHint', $event)"
               />
             </div>
+            <div v-if="stacked" class="workspace-toolbar">
+              <p class="workspace-toolbar__meta">{{ exercisePrograms.length }} 个运动项目</p>
+              <button v-if="editable" type="button" class="workspace-text-btn" @click="openExerciseDrawer()">
+                添加运动
+              </button>
+            </div>
+            <ul v-if="stacked && exercisePrograms.length" class="program-list">
+              <li v-for="program in exercisePrograms" :key="program.key" class="program-row">
+                <div class="program-row__main">
+                  <strong>{{ program.type }}</strong>
+                  <span>
+                    每周 {{ program.sessions }} 次
+                    <template v-if="program.durationMin"> · 每次 {{ program.durationMin }} 分钟</template>
+                    · {{ program.intensity }}
+                  </span>
+                  <p v-if="program.notes.length">注意事项：{{ program.notes.join('；') }}</p>
+                </div>
+                <div v-if="editable" class="program-row__actions">
+                  <button type="button" class="workspace-text-btn" @click="openExerciseDrawer(program)">编辑</button>
+                  <button type="button" class="workspace-text-btn workspace-text-btn--danger" @click="removeExerciseProgram(program)">
+                    删除
+                  </button>
+                </div>
+              </li>
+            </ul>
             <div v-if="weeklyPlanTable.length" class="week-plan">
-              <div class="info-block-title">一周运动计划</div>
+              <div class="info-block-title">{{ stacked ? '按日安排' : '一周运动计划' }}</div>
               <el-table
                 :data="weeklyPlanTable"
                 size="small"
@@ -888,20 +1631,26 @@ defineExpose({
             </div>
           </template>
           <div id="preview-sec-diet" class="section-body">
-            <p v-if="!editable && data.diet?.rationale" class="rationale-line">
-              <span class="rationale-label">依据</span>{{ data.diet.rationale }}
+            <p v-if="!editable && dietRationaleClean" class="rationale-line">
+              <span class="rationale-label">依据</span>{{ dietRationaleClean }}
             </p>
             <div v-else-if="editable" class="rationale-line rationale-line--edit">
               <span class="rationale-label">依据</span>
               <AutosizeTextarea
                 class="rationale-edit"
-                :model-value="data.diet?.rationale || ''"
+                :model-value="dietRationaleClean"
                 :min-height="72"
                 placeholder="饮食方案生成依据"
                 @update:model-value="patchField('dietRationale', $event)"
               />
             </div>
             <GuidelineRefTags :refs="refsOf(data.diet)" />
+            <p v-if="stacked && data.diet?.allergensAvoid?.length" class="diet-allergy-note">
+              患者过敏已联动：
+              {{ data.diet.allergensAvoid.map((item) => item.label || item.code).filter(Boolean).join('、') }}。
+              修改建议和发布校验都会避开这些食物。
+            </p>
+            <h4 v-if="stacked && (previewEnergy || calorieTips)" class="workspace-block-title">每日摄入建议</h4>
             <div v-if="previewEnergy" class="energy-card">
               <div class="energy-main">
                 <div class="energy-value">
@@ -924,41 +1673,46 @@ defineExpose({
             </div>
             <p v-else-if="calorieTips" class="section-hint">{{ calorieTips }}</p>
 
-            <div v-if="!editable && dietPrinciples.length" class="info-block info-block--diet">
-              <div class="info-block-title">饮食原则</div>
-              <ol class="info-list">
-                <li v-for="(p, i) in dietPrinciples" :key="'pr-' + i">{{ p }}</li>
-              </ol>
-            </div>
-            <div v-else-if="editable" class="info-block info-block--diet">
-              <div class="info-block-title">饮食原则</div>
-              <AutosizeTextarea
-                :model-value="dietPrinciplesText"
-                :min-height="96"
-                placeholder="每行一条饮食原则"
-                @update:model-value="patchField('dietPrinciplesText', $event)"
-              />
+            <div v-if="showDietDualGrid" class="diet-dual-grid">
+              <div
+                v-if="editable || dietPrinciples.length"
+                class="info-block info-block--diet"
+              >
+                <div class="info-block-title">饮食原则</div>
+                <ol v-if="!editable && dietPrinciples.length" class="info-list">
+                  <li v-for="(p, i) in dietPrinciples" :key="'pr-' + i">{{ p }}</li>
+                </ol>
+                <AutosizeTextarea
+                  v-else-if="editable"
+                  :model-value="dietPrinciplesText"
+                  :min-height="96"
+                  placeholder="每行一条饮食原则"
+                  @update:model-value="patchField('dietPrinciplesText', $event)"
+                />
+                <p v-else class="section-lead muted">（未填写）</p>
+              </div>
+              <div
+                v-if="editable || dietNotes.length"
+                class="info-block info-block--tip"
+              >
+                <div class="info-block-title">{{ stacked ? '特殊注意事项' : '执行与忌口提醒' }}</div>
+                <ul v-if="!editable && dietNotes.length" class="info-list">
+                  <li v-for="(n, i) in dietNotes" :key="'n-' + i">{{ n }}</li>
+                </ul>
+                <AutosizeTextarea
+                  v-else-if="editable"
+                  :model-value="data.diet?.notes || ''"
+                  :min-height="96"
+                  placeholder="执行与忌口提醒（可用分号分隔）"
+                  @update:model-value="patchField('dietNotes', $event)"
+                />
+                <p v-else class="section-lead muted">（未填写）</p>
+              </div>
             </div>
             <p v-else-if="!previewEnergy" class="section-lead muted">（未填写）</p>
 
-            <div v-if="!editable && dietNotes.length" class="info-block info-block--tip">
-              <div class="info-block-title">执行提醒</div>
-              <ul class="info-list">
-                <li v-for="(n, i) in dietNotes" :key="'n-' + i">{{ n }}</li>
-              </ul>
-            </div>
-            <div v-else-if="editable" class="info-block info-block--tip">
-              <div class="info-block-title">执行提醒</div>
-              <AutosizeTextarea
-                :model-value="data.diet?.notes || ''"
-                :min-height="96"
-                placeholder="执行提醒（可用分号分隔）"
-                @update:model-value="patchField('dietNotes', $event)"
-              />
-            </div>
-
             <div v-if="data.diet?.recommended?.length" class="tag-group">
-              <span class="tag-group-label">推荐</span>
+              <span class="tag-group-label">推荐食物</span>
               <el-tag
                 v-for="(item, i) in data.diet.recommended"
                 :key="'r-' + i"
@@ -971,7 +1725,7 @@ defineExpose({
               </el-tag>
             </div>
             <div v-if="data.diet?.limited?.length" class="tag-group">
-              <span class="tag-group-label">限制</span>
+              <span class="tag-group-label">限制食物</span>
               <el-tag
                 v-for="(item, i) in data.diet.limited"
                 :key="'l-' + i"
@@ -1010,6 +1764,12 @@ defineExpose({
               </el-tag>
             </div>
 
+            <div v-if="stacked && dietSwapLines.length" class="diet-swap-block">
+              <h4 class="workspace-block-title">替代方案</h4>
+              <ul class="info-list">
+                <li v-for="(line, index) in dietSwapLines" :key="'swap-' + index">{{ line }}</li>
+              </ul>
+            </div>
             <div v-if="sampleWeekTable.length || editable" class="week-plan">
               <button
                 type="button"
@@ -1097,6 +1857,22 @@ defineExpose({
             </div>
           </template>
           <div id="preview-sec-execution" class="section-body">
+            <div v-if="stacked" class="workspace-toolbar">
+              <dl class="exec-facts">
+                <div v-for="fact in executionFacts" :key="fact.k">
+                  <dt>{{ fact.k }}</dt>
+                  <dd>{{ fact.v }}</dd>
+                </div>
+              </dl>
+              <button
+                v-if="editable"
+                type="button"
+                class="workspace-text-btn"
+                @click="emit('patch', { field: 'taskAdd' })"
+              >
+                添加任务
+              </button>
+            </div>
             <p v-if="!editable && data.execution?.rationale" class="rationale-line">
               <span class="rationale-label">依据</span>{{ data.execution.rationale }}
             </p>
@@ -1156,14 +1932,36 @@ defineExpose({
               </el-table-column>
               <el-table-column label="类别" width="96">
                 <template #default="{ row }">
-                  <el-tag size="small" effect="plain">{{ formatCarePlanTaskCategory(row.category) }}</el-tag>
+                  <span
+                    class="task-cat-pill"
+                    :class="`task-cat-pill--${taskCategoryDisplay(row).tone}`"
+                  >
+                    {{ taskCategoryDisplay(row).label }}
+                  </span>
                 </template>
               </el-table-column>
-              <el-table-column label="目标 ml" width="88">
-                <template #default="{ row }">{{ row.targetMl ?? '—' }}</template>
+              <el-table-column label="目标要求" min-width="110">
+                <template #default="{ row }">{{ taskTargetRequirement(row) }}</template>
               </el-table-column>
-              <el-table-column label="频率" width="100">
-                <template #default="{ row }">{{ formatCarePlanFrequency(row.frequency) }}</template>
+              <el-table-column label="频率" width="120">
+                <template #default="{ row, $index }">
+                  <el-select
+                    v-if="editable"
+                    :model-value="row.frequency || ''"
+                    size="small"
+                    @update:model-value="
+                      emit('patch', { field: 'taskFrequency', index: $index, value: String($event || '') })
+                    "
+                  >
+                    <el-option
+                      v-for="option in CARE_PLAN_FREQUENCY_OPTIONS"
+                      :key="option.value"
+                      :label="option.label"
+                      :value="option.value"
+                    />
+                  </el-select>
+                  <span v-else>{{ formatCarePlanFrequency(row.frequency) }}</span>
+                </template>
               </el-table-column>
               <el-table-column label="时段" width="100">
                 <template #default="{ row }">{{ formatCarePlanTimeSlot(row.timeSlot) }}</template>
@@ -1239,6 +2037,70 @@ defineExpose({
       </el-collapse>
       </div>
         </div>
+    <el-drawer
+      v-model="goalDrawerOpen"
+      :title="goalDrawerIndex == null ? '添加目标' : '编辑目标'"
+      size="400px"
+      append-to-body
+    >
+      <el-form label-position="top">
+        <el-form-item label="目标名称">
+          <el-input v-model="goalDraft.goalName" maxlength="40" placeholder="例如：体重" />
+        </el-form-item>
+        <el-form-item label="基线值">
+          <el-input v-model="goalDraft.baseline" placeholder="没有基线就留空" />
+        </el-form-item>
+        <el-form-item label="目标值">
+          <el-input v-model="goalDraft.target" placeholder="单一数值靶；范围目标写在备注" />
+        </el-form-item>
+        <el-form-item label="依据和备注">
+          <el-input v-model="goalDraft.evidence" type="textarea" :rows="4" />
+        </el-form-item>
+      </el-form>
+      <p class="drawer-note">医生确认单独操作，不在这个抽屉里修改。</p>
+      <template #footer>
+        <el-button @click="goalDrawerOpen = false">取消</el-button>
+        <el-button type="primary" @click="saveGoalDraft">写入草稿</el-button>
+      </template>
+    </el-drawer>
+    <el-drawer v-model="exerciseDrawerOpen" :title="exerciseDraft.isNew ? '添加运动' : '编辑运动'" size="400px" append-to-body>
+      <el-form label-position="top">
+        <el-form-item label="运动类型">
+          <el-select v-model="exerciseDraft.type" filterable>
+            <el-option
+              v-for="option in CARE_PLAN_EXERCISE_TYPE_OPTIONS"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="每周次数">
+          <el-input-number v-model="exerciseDraft.sessions" :min="1" :max="7" :step="1" />
+        </el-form-item>
+        <el-form-item label="单次时长（分钟）">
+          <el-input-number v-model="exerciseDraft.durationMin" :min="5" :max="180" :step="5" />
+        </el-form-item>
+        <el-form-item label="运动强度">
+          <el-select v-model="exerciseDraft.intensity">
+            <el-option
+              v-for="option in CARE_PLAN_INTENSITY_OPTIONS"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="注意事项">
+          <el-input v-model="exerciseDraft.note" type="textarea" :rows="3" />
+        </el-form-item>
+      </el-form>
+      <p class="drawer-note">每周次数会排进周一至周日的前几天。适用限制在运动方案里统一修改。</p>
+      <template #footer>
+        <el-button @click="exerciseDrawerOpen = false">取消</el-button>
+        <el-button type="primary" @click="saveExerciseDraft">写入草稿</el-button>
+      </template>
+    </el-drawer>
   </div>
 </template>
 
@@ -1326,36 +2188,38 @@ defineExpose({
 .preview-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px;
   margin: 0 0 12px;
   padding: 4px;
-  border-radius: 12px;
-  background: #f1f5f9;
-  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #f2f3f5;
+  border: none;
 }
 .preview-tab {
   position: relative;
   height: 34px;
   padding: 0 14px;
   border: 0;
-  border-radius: 9px;
+  border-radius: 8px;
   background: transparent;
-  color: #64748b;
+  color: #4e5969;
   font-size: 13px;
-  font-weight: 650;
+  font-weight: 600;
   cursor: pointer;
   transition:
     background-color 0.15s ease,
-    color 0.15s ease;
+    color 0.15s ease,
+    box-shadow 0.15s ease;
 }
 .preview-tab:hover {
-  color: #334155;
-  background: rgba(255, 255, 255, 0.7);
+  color: #1d2129;
+  background: rgba(255, 255, 255, 0.55);
 }
 .preview-tab.active {
-  color: #1d4ed8;
+  color: #1677ff;
+  font-weight: 700;
   background: #fff;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
 }
 .preview-tab-dot {
   position: absolute;
@@ -1366,59 +2230,233 @@ defineExpose({
   border-radius: 50%;
   background: #3b82f6;
 }
+.preview-tab-dot--warn {
+  background: #f77234;
+  box-shadow: 0 0 0 2px rgba(247, 114, 52, 0.18);
+}
 
 .overview-mod-row {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
   margin-top: 14px;
+}
+@media (min-width: 1100px) {
+  .overview-mod-row {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 .overview-mod-card {
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
   gap: 10px;
-  min-height: 132px;
+  min-height: 148px;
   padding: 12px 14px;
   border: 1px solid #e2e8f0;
   border-radius: 12px;
-  background: #f8fafc;
+  background: #fff;
 }
 .overview-mod-card__head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  margin-bottom: 6px;
-}
-.overview-mod-card__icon {
-  color: #3b82f6;
 }
 .overview-mod-card__title {
   margin: 0;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 700;
   color: #1e293b;
 }
-.overview-mod-card__body {
-  margin: 0;
-  font-size: 12.5px;
-  line-height: 1.55;
-  color: #475569;
-}
-.overview-mod-card__cta {
-  align-self: flex-start;
+.overview-mod-card__edit,
+.workspace-text-btn,
+.overview-mod-card__cta,
+.overview-extra-list button {
   margin: 0;
   padding: 0;
   border: 0;
   background: transparent;
-  color: #2563eb;
-  font-size: 12.5px;
+  color: #1d4ed8;
+  font-size: 13px;
   font-weight: 650;
   cursor: pointer;
 }
-.overview-mod-card__cta:hover {
-  color: #1d4ed8;
+.overview-mod-card__edit:hover,
+.workspace-text-btn:hover,
+.overview-mod-card__cta:hover,
+.overview-extra-list button:hover {
+  color: #1e3a8a;
   text-decoration: underline;
+}
+.overview-mod-card__edit:focus-visible,
+.workspace-text-btn:focus-visible,
+.overview-mod-card__cta:focus-visible,
+.overview-extra-list button:focus-visible,
+.preview-tab:focus-visible {
+  outline: 2px solid #1677ff;
+  outline-offset: 2px;
+}
+.workspace-text-btn:disabled {
+  color: #94a3b8;
+  cursor: not-allowed;
+  text-decoration: none;
+}
+.workspace-text-btn--danger {
+  color: #b91c1c;
+}
+.overview-mod-card__facts,
+.exec-facts {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+.overview-mod-card__facts div,
+.exec-facts div {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+}
+.overview-mod-card__facts dt,
+.exec-facts dt {
+  margin: 0;
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 600;
+}
+.overview-mod-card__facts dd,
+.exec-facts dd {
+  margin: 0;
+  color: #1e293b;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.overview-mod-card__cta {
+  align-self: flex-start;
+  margin-top: auto;
+}
+.overview-extra {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px 28px;
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid #e2e8f0;
+}
+.overview-extra-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.overview-extra-list li + li {
+  margin-top: 8px;
+}
+.overview-extra-list--static {
+  color: #334155;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.workspace-mode {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  margin: 0 0 12px;
+  color: #475569;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.workspace-mode strong {
+  color: #0f172a;
+  font-weight: 700;
+}
+.workspace-block-title {
+  margin: 0 0 8px;
+  color: #0f172a;
+  font-size: 14px;
+  font-weight: 700;
+}
+.workspace-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.workspace-toolbar__meta {
+  margin: 0;
+  color: #475569;
+  font-size: 13px;
+}
+.exec-facts {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  flex: 1;
+}
+.goal-card__status {
+  margin: 8px 0 0;
+  font-size: 12px;
+  font-weight: 700;
+}
+.goal-card__status[data-tone='ok'] {
+  color: #166534;
+}
+.goal-card__status[data-tone='warn'] {
+  color: #9a3412;
+}
+.exec-facts div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.goal-card__actions,
+.program-row__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 8px;
+}
+.program-list {
+  margin: 0 0 14px;
+  padding: 0;
+  list-style: none;
+}
+.program-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid #e2e8f0;
+}
+.program-row__main {
+  min-width: 0;
+}
+.program-row__main strong {
+  display: block;
+  color: #0f172a;
+  font-size: 14px;
+}
+.program-row__main span,
+.program-row__main p {
+  margin: 2px 0 0;
+  color: #334155;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.diet-allergy-note,
+.drawer-note {
+  margin: 0 0 12px;
+  color: #9a3412;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.diet-swap-block {
+  margin: 12px 0;
+}
+@media (max-width: 800px) {
+  .overview-extra,
+  .exec-facts {
+    grid-template-columns: 1fr;
+  }
 }
 @media (max-width: 1100px) {
   .overview-mod-row {
@@ -1469,6 +2507,7 @@ defineExpose({
   overflow-y: auto;
   overscroll-behavior: contain;
   padding-right: 4px;
+  padding-bottom: 84px;
   /* 避免系统把滚动条叠到内容里不易察觉 */
   scrollbar-gutter: stable;
 }
@@ -1752,9 +2791,213 @@ defineExpose({
   color: #7c3aed;
 }
 
+.section-head--goals .section-icon {
+  background: #ffedd5;
+  color: #c2410c;
+}
+
 .section-head--exercise .section-icon {
   background: #e0f2fe;
   color: #0284c7;
+}
+
+.goals-horizon {
+  color: var(--admin-text-secondary, #6b7280);
+}
+
+.goals-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.goal-card {
+  border: 1px solid var(--admin-border, #e5e7eb);
+  border-radius: 10px;
+  padding: 12px 14px;
+  background: #fff;
+}
+
+.goal-card--core {
+  border-color: #fdba74;
+  background: #fffbeb;
+}
+
+.goal-card--mon {
+  border-color: #bae6fd;
+  background: #f0f9ff;
+}
+
+.goal-card__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.goal-card__title {
+  margin: 0;
+  flex: 1;
+  min-width: 120px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--admin-text, #111827);
+}
+
+.goal-priority {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: #f3f4f6;
+  color: #4b5563;
+}
+
+.goal-priority--core {
+  background: #ffedd5;
+  color: #c2410c;
+}
+
+.goal-priority--mon {
+  background: #e0f2fe;
+  color: #0369a1;
+}
+
+.goal-badge {
+  font-size: 12px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #f3f4f6;
+  color: #6b7280;
+}
+
+.goal-badge--warn {
+  background: #fff7ed;
+  color: #c2410c;
+  border: 1px solid #fed7aa;
+}
+
+.goal-card__target {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--admin-text, #374151);
+}
+
+.goal-card__meta,
+.goal-card__evidence {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--admin-text-secondary, #6b7280);
+}
+
+.goal-card__tasks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.goal-card__tasks-label {
+  font-size: 12px;
+  color: #86909c;
+  margin-right: 2px;
+}
+
+.goal-task-pill {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: #1d4ed8;
+  background: #e8f3ff;
+  border: 1px solid #c6e2ff;
+}
+
+.diet-dual-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  margin-top: 12px;
+  align-items: stretch;
+}
+
+.diet-dual-grid > .info-block {
+  margin-top: 0;
+  min-width: 0;
+  height: 100%;
+}
+
+@media (max-width: 900px) {
+  .diet-dual-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.task-cat-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.4;
+  background: #f2f3f5;
+  color: #4e5969;
+}
+
+.task-cat-pill--bp {
+  background: #fff1f0;
+  color: #cf1322;
+}
+
+.task-cat-pill--glucose {
+  background: #fff7e6;
+  color: #d46b08;
+}
+
+.task-cat-pill--weight {
+  background: #f9f0ff;
+  color: #722ed1;
+}
+
+.task-cat-pill--exercise {
+  background: #e6f4ff;
+  color: #1677ff;
+}
+
+.task-cat-pill--diet {
+  background: #f6ffed;
+  color: #389e0d;
+}
+
+.task-cat-pill--water {
+  background: #e6fffb;
+  color: #08979c;
+}
+
+.task-cat-pill--med {
+  background: #fff0f6;
+  color: #c41d7f;
+}
+
+.task-cat-pill--sleep {
+  background: #f0f5ff;
+  color: #2f54eb;
+}
+
+.task-cat-pill--mood {
+  background: #fffbe6;
+  color: #ad6800;
 }
 
 .section-head--diet .section-icon {

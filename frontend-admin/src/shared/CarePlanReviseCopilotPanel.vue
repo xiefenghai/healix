@@ -231,7 +231,7 @@ defineExpose({ focusInput })
   padding-left: 28px;
   font-size: 12px;
   line-height: 1.4;
-  color: #94a3b8;
+  color: #4e5969;
 }
 
 .revise-panel__chat {
@@ -342,7 +342,8 @@ defineExpose({ focusInput })
 }
 
 .revise-panel__textarea :deep(.el-textarea__inner::placeholder) {
-  color: #94a3b8;
+  color: #4e5969;
+  opacity: 0.85;
 }
 
 .revise-panel__send {

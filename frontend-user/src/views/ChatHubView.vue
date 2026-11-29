@@ -1222,7 +1222,8 @@ onBeforeUnmount(() => {
 <style scoped>
 .page {
   --hx-brand: #10b981;
-  --hx-sky: #3b82f6;
+  /* Accent 收敛：对齐全局 --hx-accent/#1677ff，保留 --hx-sky 名作兼容别名 */
+  --hx-sky: var(--hx-accent);
   --hx-ink: #0f172a;
   --hx-muted: #64748b;
   --hx-line: #e2e8f0;
@@ -1432,7 +1433,7 @@ onBeforeUnmount(() => {
   border-radius: 999px;
   padding: 6px 10px;
   background: #eff6ff;
-  color: #2563eb;
+  color: var(--hx-accent);
   font-size: 12px;
   font-weight: 700;
   font-family: inherit;
@@ -1624,7 +1625,7 @@ onBeforeUnmount(() => {
   border: 0;
   background: transparent;
   padding: 0;
-  color: var(--hx-sky);
+  color: var(--hx-accent);
   font-size: 12px;
   font-weight: 700;
   font-family: inherit;
@@ -1636,7 +1637,7 @@ onBeforeUnmount(() => {
   border: 0;
   border-radius: 12px;
   padding: 10px;
-  background: var(--hx-sky);
+  background: var(--hx-accent);
   color: #fff;
   font-size: 12px;
   font-weight: 700;
@@ -1796,7 +1797,7 @@ onBeforeUnmount(() => {
   padding: 0 0 8px;
   font-size: 13px;
   font-weight: 700;
-  color: var(--hx-sky);
+  color: var(--hx-accent);
   font-family: inherit;
   cursor: pointer;
 }
@@ -1858,7 +1859,7 @@ onBeforeUnmount(() => {
   font-family: inherit;
   font-size: 13px;
   font-weight: 700;
-  color: var(--hx-sky);
+  color: var(--hx-accent);
   padding: 0;
 }
 .read-all:disabled {

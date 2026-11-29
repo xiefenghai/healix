@@ -110,8 +110,8 @@ onMounted(() => {
 
 <style scoped>
 .capsule-bar {
-  --hx-brand: #00b578;
-  --hx-sky: #1677ff;
+  /* 继承全局 Brand/Accent；sky 作 Accent 兼容别名，不再覆写偏离绿 */
+  --hx-sky: var(--hx-accent);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -135,7 +135,7 @@ onMounted(() => {
   display: grid;
   place-items: center;
   color: #fff;
-  background: linear-gradient(135deg, #1677ff, #00b578);
+  background: linear-gradient(135deg, var(--hx-accent), var(--hx-brand));
   box-shadow: 0 2px 8px rgba(22, 119, 255, 0.2);
 }
 .capsule {
@@ -171,10 +171,11 @@ onMounted(() => {
   font-weight: 700;
 }
 .badge.care {
-  background: #ecfdf5;
-  color: #047857;
+  background: var(--hx-brand-soft);
+  color: var(--hx-brand-deep);
 }
 .badge.free {
+  /* Accent 系「自用」态：浅底 + 信息蓝字，非 Brand */
   background: #eff6ff;
   color: #1d4ed8;
 }

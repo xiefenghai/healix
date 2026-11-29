@@ -42,6 +42,50 @@ export interface PrintableCarePlanCheckin {
   note?: string
 }
 
+export interface PrintableCarePlanGoalItem {
+  goalId?: string
+  goalName?: string
+  goalType?: string
+  goalCategory?: string
+  metric?: string
+  displayPriority?: string
+  valueStatus?: string
+  pendingDoctorConfirm?: boolean
+  uiStatus?: string
+  evidence?: string
+  unit?: string
+  baseline?: number | null
+  target?: number | null
+  min?: number | null
+  max?: number | null
+  sysMax?: number | null
+  diaMax?: number | null
+  linkedTaskCodes?: string[]
+  metricSpec?: {
+    unit?: string
+    baselineValue?: number | null
+    targetValue?: number | null
+    targetMin?: number | null
+    targetMax?: number | null
+    sysMax?: number | null
+    diaMax?: number | null
+  } | null
+  behaviorSpec?: {
+    description?: string
+    successCriteria?: string
+    durationMin?: number | null
+  } | null
+}
+
+export interface PrintableCarePlanHealthGoals {
+  schema?: number
+  horizonDays?: number
+  horizonLabel?: string
+  primaryMetric?: string
+  primaryGoalId?: string
+  items?: PrintableCarePlanGoalItem[]
+}
+
 export interface PrintableCarePlan {
   title?: string
   peopleName?: string
@@ -53,6 +97,8 @@ export interface PrintableCarePlan {
   status?: string
   publishedAt?: string
   signStatus?: string
+  /** Schema V9 健康目标（与预览一级块对齐） */
+  healthGoals?: PrintableCarePlanHealthGoals | null
   exercise?: {
     goal?: string
     rationale?: string
@@ -589,6 +635,115 @@ function rationaleHtml(text: string | undefined, patient: boolean, label = '依�
   return `<p class="rationale"><span>${esc(label)}</span>${esc(value)}</p>`
 }
 
+function goalPriorityLabel(raw?: string) {
+  const p = String(raw || '').toUpperCase()
+  if (p === 'CORE') return '核心'
+  if (p === 'MONITORING') return '监测'
+  if (p === 'AUXILIARY') return '辅助'
+  return p || '目标'
+}
+
+function goalPriorityTone(raw?: string): 'core' | 'aux' | 'mon' {
+  const p = String(raw || '').toUpperCase()
+  if (p === 'CORE') return 'core'
+  if (p === 'MONITORING') return 'mon'
+  return 'aux'
+}
+
+function formatPrintGoalTarget(item: PrintableCarePlanGoalItem): string {
+  if (item.pendingDoctorConfirm || item.uiStatus === 'PENDING_DOCTOR') return '靶值待医生确认'
+  if (item.uiStatus === 'NEEDS_BASELINE' || String(item.valueStatus || '').toUpperCase() === 'NEEDS_DATA') {
+    return '监测中（缺基线）'
+  }
+  const spec = item.metricSpec
+  const behavior = item.behaviorSpec
+  const goalType = String(item.goalType || '').toUpperCase()
+  if (goalType === 'BEHAVIOR' || behavior) {
+    return (
+      behavior?.description ||
+      behavior?.successCriteria ||
+      (behavior?.durationMin ? `每次约 ${behavior.durationMin} 分钟` : '') ||
+      '行为目标'
+    )
+  }
+  const unit = spec?.unit || item.unit || ''
+  const sysMax = spec?.sysMax ?? item.sysMax
+  const diaMax = spec?.diaMax ?? item.diaMax
+  if (sysMax != null || diaMax != null) {
+    return `<${sysMax ?? '?'}/${diaMax ?? '?'} ${unit || 'mmHg'}`.trim()
+  }
+  const target = spec?.targetValue ?? item.target
+  const min = spec?.targetMin ?? item.min
+  const max = spec?.targetMax ?? item.max
+  if (target != null) return `目标 ${target}${unit}`
+  if (min != null && max != null) return `${min}–${max}${unit}`
+  if (min != null) return `≥${min}${unit}`
+  if (max != null) return `≤${max}${unit}`
+  return '暂无数值靶'
+}
+
+function formatPrintGoalBaseline(item: PrintableCarePlanGoalItem): string {
+  const baseline = item.metricSpec?.baselineValue ?? item.baseline
+  if (baseline == null) return ''
+  const unit = item.metricSpec?.unit || item.unit || ''
+  return `基线 ${baseline}${unit}`
+}
+
+function healthGoalsHorizonLabel(hg: PrintableCarePlanHealthGoals): string {
+  if (hg.horizonLabel) return String(hg.horizonLabel)
+  if (hg.horizonDays && hg.horizonDays > 0) return `${hg.horizonDays}天`
+  return ''
+}
+
+function buildHealthGoals(plan: PrintableCarePlan, patient: boolean): string {
+  const hg = plan.healthGoals
+  const items = Array.isArray(hg?.items) ? hg!.items.filter(Boolean) : []
+  if (!items.length) return ''
+  const horizon = hg ? healthGoalsHorizonLabel(hg) : ''
+  const lead = horizon ? `<p class="hint">管理周期：${esc(horizon)}</p>` : ''
+  const cards = items
+    .map((item) => {
+      const tone = goalPriorityTone(item.displayPriority)
+      const title = item.goalName || item.goalCategory || item.metric || '未命名目标'
+      const pending = item.pendingDoctorConfirm || item.uiStatus === 'PENDING_DOCTOR'
+      const needsBaseline =
+        !pending &&
+        (item.uiStatus === 'NEEDS_BASELINE' || String(item.valueStatus || '').toUpperCase() === 'NEEDS_DATA')
+      const badges = [
+        pending ? '<span class="goal-badge goal-badge--warn">待医生确认</span>' : '',
+        needsBaseline ? '<span class="goal-badge">缺基线</span>' : '',
+      ]
+        .filter(Boolean)
+        .join('')
+      const baseline = formatPrintGoalBaseline(item)
+      const evidence =
+        !patient && (item.evidence || '').trim()
+          ? `<p class="goal-meta">依据：${esc(item.evidence!.trim())}</p>`
+          : ''
+      const linked =
+        !patient && item.linkedTaskCodes?.length
+          ? `<p class="goal-meta">关联任务：${esc(item.linkedTaskCodes.join('、'))}</p>`
+          : ''
+      return `<div class="goal-card goal-card--${tone}">
+        <div class="goal-head">
+          <span class="goal-priority goal-priority--${tone}">${esc(goalPriorityLabel(item.displayPriority))}</span>
+          <span class="goal-title">${esc(title)}</span>
+          ${badges}
+        </div>
+        <p class="goal-target">${esc(formatPrintGoalTarget(item))}</p>
+        ${baseline ? `<p class="goal-meta">${esc(baseline)}</p>` : ''}
+        ${evidence}
+        ${linked}
+      </div>`
+    })
+    .join('')
+  return card(
+    `健康目标<span class="badge">${items.length} 项</span>`,
+    'goals',
+    `${lead}<div class="goal-cards">${cards}</div>`,
+  )
+}
+
 function buildExercise(plan: PrintableCarePlan, patient: boolean): string {
   const ex = plan.exercise
   if (!ex) return ''
@@ -1010,9 +1165,48 @@ const PRINT_CSS = `
   h2 { margin: 0 0 8px; font-size: 15px; font-weight: 800; }
   .card--exercise h2 { color: #0369a1; }
   .card--diet h2 { color: #15803d; }
+  .card--goals h2 { color: #c2410c; }
   .card--execution h2, .card--summary h2 { color: #6d28d9; }
   .card--checkins h2 { color: #0f766e; }
   .card--refs h2 { color: #475569; }
+  .goal-cards { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+  .goal-card {
+    padding: 10px 12px;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    background: #fff;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .goal-card--core { border-color: #fdba74; background: #fff7ed; }
+  .goal-card--mon { border-color: #a5b4fc; background: #eef2ff; }
+  .goal-card--aux { border-color: #e2e8f0; }
+  .goal-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .goal-priority {
+    display: inline-block;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    background: #f1f5f9;
+    color: #475569;
+  }
+  .goal-priority--core { background: #ffedd5; color: #c2410c; }
+  .goal-priority--mon { background: #e0e7ff; color: #4338ca; }
+  .goal-priority--aux { background: #f1f5f9; color: #475569; }
+  .goal-title { font-size: 13px; font-weight: 800; color: #0f172a; word-break: break-word; }
+  .goal-badge {
+    display: inline-block;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    background: #f1f5f9;
+    color: #64748b;
+  }
+  .goal-badge--warn { background: #fef3c7; color: #b45309; }
+  .goal-target { margin: 6px 0 0; font-size: 13px; font-weight: 700; color: #13222e; }
+  .goal-meta { margin: 4px 0 0; color: #64748b; font-size: 11px; }
   .refs li { margin-bottom: 4px; }
   .refs .src { color: #64748b; font-size: 11px; }
   .badge {
@@ -1188,6 +1382,7 @@ export function buildCarePlanPrintHtml(plan: PrintableCarePlan): string {
   </header>
   ${ai}
   ${summaryCard}
+  ${buildHealthGoals(plan, patient)}
   ${buildExercise(plan, patient)}
   ${buildDiet(plan, patient)}
   ${buildExecution(plan, patient)}

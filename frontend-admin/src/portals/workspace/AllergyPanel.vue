@@ -282,12 +282,25 @@ function hasReaction(item: AllergyItem): boolean {
 }
 
 function statusText(item: AllergyItem): string {
-  const bits: string[] = []
-  if (item.clinicalStatus === 'RESOLVED') bits.push('已消失')
-  // 已确认不展示；仅提示待核实 / 已排除
-  if (item.verification === 'UNCONFIRMED') bits.push('患者自述')
-  if (item.verification === 'REFUTED') bits.push('已排除')
-  return bits.join(' · ') || '—'
+  if (item.clinicalStatus === 'RESOLVED') return '已消失'
+  if (item.verification === 'UNCONFIRMED') return '患者自述'
+  if (item.verification === 'REFUTED') return '已排除'
+  if (item.verification === 'CONFIRMED') return '已确认'
+  return '—'
+}
+
+function statusPillClass(item: AllergyItem): string {
+  if (item.clinicalStatus === 'RESOLVED') return 'ag-pill ag-pill--muted'
+  if (item.verification === 'UNCONFIRMED') return 'ag-pill ag-pill--warn'
+  if (item.verification === 'REFUTED') return 'ag-pill ag-pill--muted'
+  if (item.verification === 'CONFIRMED') return 'ag-pill ag-pill--ok'
+  return 'ag-pill ag-pill--muted'
+}
+
+/** 顶部快捷添加：未选「有过敏」时先展开表体再打开录入 */
+function onAddAllergy() {
+  if (!showBody.value) forceHas.value = true
+  openCreate()
 }
 
 function tableRowClass({ row }: { row: AllergyItem }) {
@@ -317,9 +330,12 @@ onMounted(() => void load())
         <el-radio value="none">无已知过敏</el-radio>
         <el-radio value="has">有过敏</el-radio>
       </el-radio-group>
-      <el-tag v-if="summary?.pendingCount" size="small" type="warning" effect="light">
+      <el-tag v-if="summary?.pendingCount" size="small" type="warning" effect="light" class="ag-pending">
         {{ summary.pendingCount }} 条患者自述待确认
       </el-tag>
+      <button type="button" class="ag-add-btn" @click="onAddAllergy">
+        + 添加过敏
+      </button>
     </div>
     <p v-if="summary?.status === 'UNKNOWN' && !forceHas" class="ag-status-hint">
       尚未采集。多数患者无过敏，可先选「无已知过敏」；若确认有过敏再选「有过敏」并逐项添加。
@@ -371,17 +387,10 @@ onMounted(() => void load())
           </el-table-column>
           <el-table-column label="状态" width="110">
             <template #default="{ row }">
-              <span
-                :class="{
-                  'ag-status-warn': row.verification === 'UNCONFIRMED',
-                  'ag-status-muted': row.verification === 'REFUTED' || row.clinicalStatus === 'RESOLVED',
-                }"
-              >
-                {{ statusText(row) }}
-              </span>
+              <span :class="statusPillClass(row)">{{ statusText(row) }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="168" fixed="right">
+          <el-table-column label="操作" width="180" fixed="right">
             <template #default="{ row }">
               <div class="ag-ops">
                 <template v-if="row.verification === 'UNCONFIRMED'">
@@ -517,19 +526,49 @@ onMounted(() => void load())
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px 16px;
+  gap: 8px 12px;
   min-height: 32px;
 }
 
 .ag-status {
-  flex-shrink: 0;
+  flex: 0 1 auto;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 20px;
-  width: 100%;
+  width: auto;
   min-height: 32px;
   height: auto;
+}
+
+.ag-pending {
+  flex: 0 0 auto;
+}
+
+.ag-add-btn {
+  margin-left: auto;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--ink-300, #cbd5e1);
+  border-radius: 999px;
+  background: var(--white, #fff);
+  color: var(--blue-600, #2563eb);
+  font-size: 12px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.ag-add-btn:hover {
+  border-color: var(--blue-300, #93c5fd);
+  background: var(--blue-50, #eff6ff);
+  color: var(--brand-800, #1e40af);
 }
 
 .ag-status :deep(.el-radio) {
@@ -581,6 +620,10 @@ onMounted(() => void load())
   width: 100%;
   margin-bottom: 8px;
   --el-table-header-bg-color: var(--ink-50);
+}
+
+.ag-table :deep(.el-table__cell) {
+  padding: 10px 12px;
 }
 
 .ag-add-dash {
@@ -651,18 +694,43 @@ onMounted(() => void load())
   font-weight: 500;
 }
 
-.ag-status-warn {
-  color: var(--amber-600);
+.ag-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
 }
 
-.ag-status-muted {
-  color: var(--admin-muted);
+.ag-pill--warn {
+  background: #FFF7E8;
+  color: #FF7D00;
+}
+
+.ag-pill--ok {
+  background: #E8FFEA;
+  color: #00B42A;
+}
+
+.ag-pill--muted {
+  background: var(--ink-50, #f8fafc);
+  color: var(--admin-muted, #64748b);
 }
 
 .ag-ops {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0;
+  align-items: center;
+  gap: 10px;
+  white-space: nowrap;
+  flex-wrap: nowrap;
+}
+
+.ag-ops :deep(.el-button) {
+  margin: 0;
+  padding: 0;
 }
 
 .ag-opt-alias {

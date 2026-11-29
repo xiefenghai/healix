@@ -41,6 +41,8 @@ public class CarePlanSafetyService {
     public static final String WARN_HIGH_ALLERGEN_FOOD = "HIGH_ALLERGEN_FOOD_UNCHECKED";
     public static final String WARN_HIGHLIGHT = "HIGHLIGHT_CAUTION";
     public static final String WARN_SAFETY_REDLINE = "SAFETY_REDLINE_CAUTION";
+    /** LLM 未返回 healthGoals，已用模板 Resolver 兜底 */
+    public static final String WARN_HEALTH_GOALS_FALLBACK = "HEALTH_GOALS_RESOLVER_FALLBACK";
 
     private static final java.util.regex.Pattern HIGH_ALLERGEN_FOOD =
             java.util.regex.Pattern.compile("虾|蟹|贝|海鲜|花生|腰果|杏仁|坚果|芒果|芝麻");

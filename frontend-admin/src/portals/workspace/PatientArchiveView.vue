@@ -1399,8 +1399,8 @@ onBeforeUnmount(() => {
       </nav>
 
       <div class="archive-content">
-        <div v-show="activeTab === 'basic' && basicSubTab === 'health'" class="archive-panel">
-        <el-card shadow="never" class="section-card">
+        <div v-show="activeTab === 'basic' && basicSubTab === 'health'" class="archive-panel archive-panel--health">
+        <el-card shadow="never" class="section-card section-card--health">
           <div class="archive-row">
             <label class="row-label">现有疾病</label>
             <div class="row-body">
@@ -2775,7 +2775,7 @@ onBeforeUnmount(() => {
 
 .archive-main--basic-dock .archive-content {
   /* 吸底「保存基础档案」栏高度 + 余量，避免过敏史表格被遮挡 */
-  padding-bottom: 96px;
+  padding-bottom: 90px;
 }
 
 .archive-panel {
@@ -3017,6 +3017,18 @@ onBeforeUnmount(() => {
   border-bottom: 0 solid var(--gray-100);
   align-items: flex-start;
   box-sizing: border-box;
+}
+
+/* 健康信息：收紧现有疾病 / 家族史 / 既往史 / 过敏史垂直间距，首屏多露过敏表 */
+.section-card--health .archive-row {
+  padding-top: 0;
+  padding-bottom: 0;
+  margin-bottom: 16px;
+}
+
+.section-card--health .archive-row:last-child {
+  margin-bottom: 0;
+  padding-bottom: 4px;
 }
 
 /* Radio 行：Label 与首行 Radio（32px）顶齐，展开标签后仍贴住首行 */

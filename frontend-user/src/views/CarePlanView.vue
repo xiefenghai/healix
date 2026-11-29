@@ -25,10 +25,24 @@ import CarePlanDietPanel from './care-plan/CarePlanDietPanel.vue'
 import { buildWeekCalCells, statusLabel } from './care-plan/carePlanDisplay'
 
 const router = useRouter()
-/** overview 为首屏；history 为次要入口全屏态 */
-const moduleTab = ref<'overview' | 'today' | 'exercise' | 'diet' | 'execution'>('overview')
+const route = useRoute()
+type ModuleTab = 'overview' | 'today' | 'exercise' | 'diet' | 'execution'
+const MODULE_TABS: ModuleTab[] = ['overview', 'today', 'exercise', 'diet', 'execution']
+
+function parseModuleTab(raw: unknown): ModuleTab {
+  const t = String(raw || '').toLowerCase()
+  if (t === 'today' || t === 'tasks') return 'today'
+  if (t === 'exercise' || t === 'sport') return 'exercise'
+  if (t === 'diet' || t === 'food') return 'diet'
+  if (t === 'execution' || t === 'exec') return 'execution'
+  if (t === 'overview' || t === 'plan' || t === 'goals') return 'overview'
+  return 'overview'
+}
+
+/** overview 为首屏；history 为次要入口全屏态；支持 ?tab=today|exercise|diet|overview 深链 */
+const moduleTab = ref<ModuleTab>(parseModuleTab(route.query.tab))
 const viewMode = ref<'main' | 'historyList' | 'historyDetail'>('main')
-const dayOffset = ref<0 | 1>(useRoute().query.day === 'yesterday' ? 1 : 0)
+const dayOffset = ref<0 | 1>(route.query.day === 'yesterday' ? 1 : 0)
 const loading = ref(true)
 const today = ref<any>(null)
 const overview = ref<any>(null)
@@ -79,6 +93,8 @@ const staffName = computed(
     overview.value?.plan?.staffName ||
     '',
 )
+/** 当前家庭成员姓名（副标题归属） */
+const memberName = ref('')
 const insightText = computed(() => {
   const ex = String(exercise.value.goal || '').trim()
   if (ex) return ex
@@ -313,13 +329,32 @@ function onNavBack() {
   router.back()
 }
 
-function goModule(name: 'overview' | 'today' | 'exercise' | 'diet' | 'execution') {
+function goModule(name: ModuleTab) {
   moduleTab.value = name
   showCheckins.value = false
+  const nextQuery: Record<string, string | string[]> = { ...route.query } as Record<
+    string,
+    string | string[]
+  >
+  if (name === 'overview') delete nextQuery.tab
+  else nextQuery.tab = name
+  void router.replace({ query: nextQuery })
   if (typeof window !== 'undefined') {
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 }
+
+watch(
+  () => String(route.query.tab || ''),
+  (tab) => {
+    if (viewMode.value !== 'main') return
+    const next = parseModuleTab(tab)
+    if (MODULE_TABS.includes(next) && moduleTab.value !== next) {
+      moduleTab.value = next
+      showCheckins.value = false
+    }
+  },
+)
 
 async function exportPdf() {
   if (!canExport.value || exporting.value) return
@@ -330,14 +365,17 @@ async function exportPdf() {
   exporting.value = true
   try {
     const current = version.value
+    const healthGoals = current?.healthGoals || current?.phaseGoals || null
     const ok = await printCarePlan({
       title: planTitle.value,
+      peopleName: memberName.value || undefined,
       goalSummary: goalText.value,
       source: current?.source,
       status: current?.status || (overview.value?.activeVersion ? 'ACTIVE' : undefined),
       signStatus: current?.signStatus,
       versionLabel: current?.versionLabel,
       publishedAt: current?.publishedAt,
+      healthGoals,
       exercise: current?.exercise,
       diet: current?.diet,
       execution: {
@@ -359,14 +397,16 @@ async function exportPdf() {
 
 onMounted(async () => {
   try {
-    const [t, o, a] = await Promise.all([
+    const [t, o, a, p] = await Promise.all([
       fetchDay(),
       api<{ data: any }>('/api/c/v1/me/care-plan'),
       api<{ data: { items: FoodAllergyItem[] } }>('/api/c/v1/me/allergies').catch(() => null),
+      api<{ data: { displayName?: string } }>('/api/c/v1/profile').catch(() => null),
     ])
     today.value = t.data
     overview.value = o.data
     allergyItems.value = a?.data?.items || []
+    memberName.value = String(p?.data?.displayName || '').trim()
     if (!dayOffset.value) await offerScience()
   } catch (e) {
     showToast(e instanceof Error ? e.message : '加载失败')
@@ -409,7 +449,10 @@ watch(viewMode, (m) => {
 </script>
 
 <template>
-  <div class="page">
+  <div
+    class="page"
+    :class="{ 'page-overview': viewMode === 'main' && moduleTab === 'overview' && !loading }"
+  >
     <ScienceSheet v-if="scienceOffer" :offer="scienceOffer" @close="scienceOffer = null" />
     <van-nav-bar
       :title="navTitle"
@@ -417,30 +460,39 @@ watch(viewMode, (m) => {
       fixed
       placeholder
       :border="false"
+      :class="{ 'nav-clear': viewMode === 'main' && moduleTab === 'overview' }"
       @click-left="onNavBack"
     >
       <template #right>
         <div v-if="viewMode === 'main'" class="nav-right">
-          <button type="button" class="nav-link" @click="openHistoryList">历史</button>
+          <button
+            type="button"
+            class="nav-icon"
+            aria-label="历史版本"
+            @click="openHistoryList"
+          >
+            <van-icon name="notes-o" size="20" />
+          </button>
           <button
             v-if="canExport"
             type="button"
             class="nav-icon"
             :disabled="exporting"
-            :aria-label="exporting ? '导出中' : '导出方案'"
+            :aria-label="exporting ? '导出中' : '分享方案'"
             @click="exportPdf"
           >
-            <van-icon :name="exporting ? 'loading' : 'share-o'" size="18" />
+            <van-icon :name="exporting ? 'loading' : 'share-o'" size="20" />
           </button>
         </div>
         <button
           v-else-if="viewMode === 'historyDetail' && canExport"
           type="button"
-          class="nav-link"
+          class="nav-icon"
           :disabled="exporting"
+          :aria-label="exporting ? '导出中' : '分享方案'"
           @click="exportPdf"
         >
-          {{ exporting ? '导出中' : '导出' }}
+          <van-icon :name="exporting ? 'loading' : 'share-o'" size="20" />
         </button>
       </template>
     </van-nav-bar>
@@ -568,6 +620,7 @@ watch(viewMode, (m) => {
               :ai-assisted="showAiDisclaimer"
               :published-at="version?.publishedAt"
               :horizon-days="typeof execution.horizonDays === 'number' ? execution.horizonDays : null"
+              :member-name="memberName"
               :staff-name="staffName"
               :version-label="version?.versionLabel"
               :goal-text="goalText"
@@ -629,9 +682,12 @@ watch(viewMode, (m) => {
 <style scoped>
 .page {
   min-height: 100dvh;
-  background: #f8fafc;
+  background: #f6f8fa;
   padding-bottom: calc(32px + env(safe-area-inset-bottom, 0px));
   box-sizing: border-box;
+}
+.page-overview {
+  background: linear-gradient(180deg, #e8f4ff 0%, #ecf9f4 25%, #f6f8fa 55%);
 }
 .loading {
   padding: 48px 0;
@@ -640,42 +696,39 @@ watch(viewMode, (m) => {
   background: rgba(255, 255, 255, 0.9);
   backdrop-filter: blur(10px);
 }
+:deep(.van-nav-bar.nav-clear) {
+  background: transparent;
+  backdrop-filter: none;
+}
 :deep(.van-nav-bar__title) {
-  font-weight: 800;
-  color: #0f172a;
+  font-size: 16px;
+  font-weight: 700;
+  color: #1d2129;
   max-width: 200px;
 }
 :deep(.van-nav-bar .van-icon) {
-  color: #1677ff;
+  color: #1d2129;
 }
 .nav-right {
   display: flex;
   align-items: center;
-  gap: 12px;
-}
-.nav-link {
-  border: 0;
-  background: transparent;
-  color: #1677ff;
-  font-size: 14px;
-  font-weight: 700;
-  padding: 0;
-  font-family: inherit;
-}
-.nav-link:disabled {
-  opacity: 0.6;
+  gap: 8px;
 }
 .nav-icon {
   border: 0;
   background: transparent;
-  color: #0f172a;
-  padding: 2px;
+  color: #1d2129;
+  padding: 4px;
   display: grid;
   place-items: center;
   font-family: inherit;
+  cursor: pointer;
 }
 .nav-icon:disabled {
   opacity: 0.6;
+}
+.nav-icon:active {
+  opacity: 0.72;
 }
 .seg {
   display: grid;
@@ -699,9 +752,10 @@ watch(viewMode, (m) => {
   font-family: inherit;
 }
 .seg-item.active {
-  background: linear-gradient(145deg, #10b981, #059669);
-  color: #fff;
-  box-shadow: 0 4px 12px rgba(16, 185, 129, 0.28);
+  background: #e8f3ff;
+  color: #1677ff;
+  box-shadow: none;
+  font-weight: 700;
 }
 .history-actions {
   display: flex;

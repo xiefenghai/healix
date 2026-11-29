@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { showToast } from 'vant'
+import { showConfirmDialog, showToast } from 'vant'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api/http'
 import {
   CARE_PLAN_TIME_SLOT_LABELS,
+  carePlanCategoryTone,
+  carePlanTaskCategoryLabel,
   carePlanTaskRecordPath,
   formatCarePlanLabel,
 } from '../shared/care-plan-labels'
@@ -37,6 +39,10 @@ import { currentPatientIdFromToken } from '../shared/patient-context'
 import { loadRewardSummary, type RewardBadge, type RewardSummary } from '../shared/rewards'
 import { ymd } from '../shared/diet'
 import healixCoachDefaultAvatar from '../assets/avatars/healix-coach-default.png'
+import sportRunnerImg from '../assets/images/sport-runner.png'
+import dietSaladImg from '../assets/images/diet-salad.png'
+import freeRunnerMaleImg from '../assets/images/free-runner-male.png'
+import freeRunnerFemaleImg from '../assets/images/free-runner-female.png'
 
 interface TodayTask {
   id: string
@@ -51,6 +57,10 @@ interface TodayTask {
 
 interface PhaseGoalItem {
   metric?: string
+  goalId?: string
+  goalName?: string
+  goalCategory?: string
+  displayPriority?: string
   display?: string
   unit?: string
   baseline?: number | null
@@ -59,12 +69,26 @@ interface PhaseGoalItem {
   max?: number | null
   sysMax?: number | null
   diaMax?: number | null
+  valueStatus?: string
+  pendingDoctorConfirm?: boolean
+  uiStatus?: string
+  metricSpec?: {
+    sysMax?: number | null
+    diaMax?: number | null
+    targetValue?: number | null
+    targetMin?: number | null
+    targetMax?: number | null
+    baselineValue?: number | null
+    unit?: string
+  } | null
 }
 
 interface PhaseGoals {
+  schema?: number
   horizonDays?: number
   horizonLabel?: string
   primaryMetric?: string
+  primaryGoalId?: string
   items?: PhaseGoalItem[]
 }
 
@@ -72,6 +96,7 @@ interface TodayCarePlan {
   planTitle?: string
   goalSummary?: string
   phaseGoals?: PhaseGoals | null
+  healthGoals?: PhaseGoals | null
   /** 首诊「这次最想解决什么问题」中文拼接 */
   primaryAppealText?: string
   totalTasks: number
@@ -502,11 +527,11 @@ const checkinGoal = computed(() => {
   }
 })
 
-/** Care 目标环 ≈ 80×80；给右侧文案留宽，0% 仅顶部淡绿起点 */
-const CARE_RING_SIZE = 80
-const CARE_RING_CX = 40
-const CARE_RING_CY = 40
-const CARE_RING_R = 32
+/** Care 目标环 74×74；上排与主指标并排，下排三列等宽卡 */
+const CARE_RING_SIZE = 74
+const CARE_RING_CX = 37
+const CARE_RING_CY = 37
+const CARE_RING_R = 29
 
 /** Care 迷你折线：无面积填充，蓝→绿渐变，终点实心点（右上角轻点缀） */
 function buildCareWeightSpark(raw: number[], preferDescend: boolean) {
@@ -555,11 +580,57 @@ function onCheckinGoalTap() {
     return
   }
   if (action === 'plan') {
-    void router.push('/care-plan')
+    void router.push({ path: '/care-plan', query: { tab: 'overview' } })
     return
   }
   const el = document.getElementById('t-todo')
   el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
+/** 健康目标总览：复用综合管理方案概览（含方案目标与达成） */
+function goHealthGoalsOverview() {
+  void router.push({ path: '/care-plan', query: { tab: 'overview' } })
+}
+
+/** 指标详情：趋势与历史在健康页；运动目标进运动记录 */
+function goGoalMetricDetail(tone: 'glu' | 'weight' | 'bp' | 'ex' | string) {
+  if (tone === 'glu') {
+    void router.push({ path: '/health', query: { metric: 'sugar' } })
+    return
+  }
+  if (tone === 'weight') {
+    void router.push({ path: '/health', query: { metric: 'weight' } })
+    return
+  }
+  if (tone === 'bp') {
+    void router.push({ path: '/health', query: { metric: 'bp' } })
+    return
+  }
+  if (tone === 'ex') {
+    void router.push('/exercise')
+    return
+  }
+  goHealthGoalsOverview()
+}
+
+function goTodayTaskList() {
+  void router.push({ path: '/care-plan', query: { tab: 'today' } })
+}
+
+function goCarePlanOverview() {
+  void router.push({ path: '/care-plan', query: { tab: 'overview' } })
+}
+
+function goExercisePlan() {
+  void router.push({ path: '/care-plan', query: { tab: 'exercise' } })
+}
+
+function goDietPlan() {
+  void router.push({ path: '/care-plan', query: { tab: 'diet' } })
+}
+
+function goArchiveHub() {
+  void router.push('/archive')
 }
 
 function taskStatusLine(task: TodayTask) {
@@ -574,21 +645,50 @@ function taskStatusLine(task: TodayTask) {
 }
 
 /**
- * 待办右侧 CTA：仅重点任务（第一条未完成）显示，避免整列蓝按钮刷屏。
+ * 待办右侧 CTA：未完成任务均展示。
  * 有记录路径 → 去记录；可打卡 → 去完成；已完成/跳过无按钮。
  */
 function todoCtaLabel(task: TodayTask): string | null {
-  if (task.id !== priorityTodoId.value) return null
   if (task.checkinStatus === 'DONE' || taskSkipped(task)) return null
   if (carePlanTaskRecordPath(task)) return '去记录'
   if (taskPending(task)) return '去完成'
   return null
 }
 
+function todoCtaKind(task: TodayTask): 'record' | 'act' | null {
+  const label = todoCtaLabel(task)
+  if (label === '去记录') return 'record'
+  if (label === '去完成') return 'act'
+  return null
+}
+
+/** 点击任务名称 → 今日任务列表（任务详情复用方案今日面板） */
+function onTodoTitleTap(task: TodayTask) {
+  void router.push({
+    path: '/care-plan',
+    query: { tab: 'today', taskId: task.id },
+  })
+}
+
+/**
+ * 去记录 / 去完成：
+ * - 数据记录型 → 对应录入页
+ * - 行为/确认型 → 二次确认后完成打卡
+ */
 async function onTodoToggle(task: TodayTask) {
   if (checkinBusyId.value) return
   if (task.checkinStatus === 'DONE') return
   if (taskSkipped(task)) {
+    try {
+      await showConfirmDialog({
+        title: '重新完成',
+        message: `确认将「${task.title}」标记为已完成？`,
+        confirmButtonText: '确认完成',
+        cancelButtonText: '取消',
+      })
+    } catch {
+      return
+    }
     await checkinTask(task, 'DONE')
     return
   }
@@ -596,6 +696,16 @@ async function onTodoToggle(task: TodayTask) {
   const path = carePlanTaskRecordPath(task)
   if (path) {
     await router.push(path)
+    return
+  }
+  try {
+    await showConfirmDialog({
+      title: '确认完成',
+      message: `确认已完成「${task.title}」？`,
+      confirmButtonText: '确认完成',
+      cancelButtonText: '取消',
+    })
+  } catch {
     return
   }
   await checkinTask(task, 'DONE')
@@ -732,6 +842,37 @@ const freeTrend = computed(() => {
 
 const streakDays = computed(() => reward.value?.streak || reward.value?.bestStreak || 0)
 
+/** 本周打卡激励：按连续天数回填周一至今；目标为本周 7 天 */
+const streakWeek = computed(() => {
+  const labels = ['一', '二', '三', '四', '五', '六', '日']
+  const now = new Date()
+  const dow = (now.getDay() + 6) % 7
+  const streak = Math.max(0, Number(streakDays.value) || 0)
+  const todayActive = !!reward.value?.todayActive
+  const days = labels.map((label, i) => {
+    const isToday = i === dow
+    const daysBack = dow - i
+    const filled =
+      i <= dow &&
+      ((daysBack < streak && !(isToday && streak === 0 && !todayActive)) ||
+        (isToday && (todayActive || streak > 0)))
+    return { label, filled: !!filled, isToday }
+  })
+  const filledCount = days.filter((d) => d.filled).length
+  const remain = Math.max(0, 7 - filledCount)
+  return {
+    days,
+    filledCount,
+    remain,
+    tip:
+      streak > 0
+        ? remain > 0
+          ? `再坚持 ${remain} 天，达成本周连续打卡目标`
+          : '本周连续打卡目标已达成'
+        : '坚持记录，让健康成为习惯',
+  }
+})
+
 /** 首页只展示各时段完成情况，具体服药在用药管理页操作。 */
 const medSlots = computed(() => medSchedule.value?.slots || [])
 const medAllDone = computed(() => {
@@ -819,8 +960,12 @@ const planBrief = computed(() => {
     chips.push({ key: 'goal', label: '目标', text: String(todayPlan.value.goalSummary).slice(0, 22) })
   }
 
+  const fullTitle = title || '专属管理方案'
+  const shortTitle =
+    fullTitle.length > 12 ? `${fullTitle.slice(0, 12).replace(/[·、，,]\s*$/, '')}…` : fullTitle
   return {
-    title: title || '专属管理方案',
+    title: fullTitle,
+    shortTitle,
     day,
     goal: ov?.plan?.goalSummary || todayPlan.value?.goalSummary || '',
     chips,
@@ -845,21 +990,34 @@ const labReportPath = computed(() => {
 const GAUGE_R = 58
 const GAUGE_ARC = Math.PI * GAUGE_R
 
-/** 底部极简档案快捷入口（方案 B） */
+/** 底部健康档案入口：副文案单行短句，异常用胶囊强调 */
 const archiveDock = computed(() => {
   const labAbn = labAbnormalCount.value
-  const labLabel = !latestLab.value
-    ? '检验报告'
-    : labAbn > 0
-      ? `检验报告(${labAbn}异常)`
-      : '检验报告'
   const assess = intakeNeeded.value
-    ? { label: '初步评估', to: '/intake', warn: false }
-    : { label: '评估报告', to: '/archive', warn: false }
+    ? { label: '初步评估', sub: '去完善', to: '/intake', warn: false }
+    : { label: '评估报告', sub: '最新评估', to: '/management-reports', warn: false }
   return [
-    { key: 'archive', label: '我的档案', to: '/archive', warn: false },
-    { key: 'lab', label: labLabel, to: labReportPath.value, warn: labAbn > 0 },
-    { key: 'assess', label: assess.label, to: assess.to, warn: assess.warn },
+    {
+      key: 'archive',
+      label: '我的档案',
+      sub: '健康资料',
+      to: '/archive/basic',
+      warn: false,
+    },
+    {
+      key: 'lab',
+      label: '检验报告',
+      sub: labAbn > 0 ? `${labAbn}项异常` : latestLab.value ? '查看结果' : '暂无报告',
+      to: labReportPath.value,
+      warn: labAbn > 0,
+    },
+    {
+      key: 'assess',
+      label: assess.label,
+      sub: assess.sub,
+      to: assess.to,
+      warn: assess.warn,
+    },
   ] as const
 })
 
@@ -909,23 +1067,37 @@ function sparklinePaths(seed: string, empty = false) {
 
 type GaugeMode = 'lose' | 'gain' | 'maintain' | 'glucose' | 'bp'
 
-function resolvePhaseGoals(): PhaseGoals | null {
-  const fromToday = todayPlan.value?.phaseGoals
-  if (fromToday?.primaryMetric && Array.isArray(fromToday.items) && fromToday.items.length) {
-    return fromToday
-  }
-  const fromPlan = carePlanOverview.value?.activeVersion?.phaseGoals
-  if (fromPlan?.primaryMetric && Array.isArray(fromPlan.items) && fromPlan.items.length) {
-    return fromPlan
-  }
+function pickGoalsBlob(src: { healthGoals?: PhaseGoals | null; phaseGoals?: PhaseGoals | null } | null | undefined): PhaseGoals | null {
+  const hg = src?.healthGoals
+  if (hg && Array.isArray(hg.items) && hg.items.length) return hg
+  const pg = src?.phaseGoals
+  if (pg && Array.isArray(pg.items) && pg.items.length) return pg
   return null
+}
+
+function resolvePhaseGoals(): PhaseGoals | null {
+  const fromToday = pickGoalsBlob(todayPlan.value)
+  if (fromToday) return fromToday
+  const fromPlan = pickGoalsBlob(
+    carePlanOverview.value?.activeVersion as
+      | { healthGoals?: PhaseGoals | null; phaseGoals?: PhaseGoals | null }
+      | undefined,
+  )
+  return fromPlan
 }
 
 function phasePrimaryItem(pg: PhaseGoals | null): PhaseGoalItem | null {
   if (!pg) return null
+  const items = pg.items || []
+  if (pg.primaryGoalId) {
+    const byId = items.find((i) => i.goalId === pg.primaryGoalId)
+    if (byId) return byId
+  }
+  const core = items.find((i) => String(i.displayPriority || '').toUpperCase() === 'CORE')
+  if (core) return core
   const metric = String(pg.primaryMetric || '').toUpperCase()
-  const hit = (pg.items || []).find((i) => String(i.metric || '').toUpperCase() === metric)
-  return hit || pg.items?.[0] || null
+  const hit = items.find((i) => String(i.metric || i.goalCategory || '').toUpperCase() === metric)
+  return hit || items[0] || null
 }
 
 /** 从饮食目标 + 方案文案推断仪表盘业务类型（减重 / 增重 / 维持 / 控糖） */
@@ -974,17 +1146,78 @@ const healthGauge = computed(() => {
   const arcLen = GAUGE_ARC
   const phase = resolvePhaseGoals()
   const primary = phasePrimaryItem(phase)
-  const primaryMetric = String(primary?.metric || phase?.primaryMetric || '').toUpperCase()
+  const primaryMetric = String(
+    primary?.metric || primary?.goalCategory || phase?.primaryMetric || '',
+  ).toUpperCase()
+  const metricKey =
+    primaryMetric === 'BLOOD_PRESSURE'
+      ? 'BP'
+      : primaryMetric === 'BLOOD_GLUCOSE'
+        ? 'FPG'
+        : primaryMetric
+
+  // 显式态：待医生确认 / 缺基线（禁止用靶值为空猜测）
+  if (primary?.pendingDoctorConfirm || primary?.uiStatus === 'PENDING_DOCTOR') {
+    return {
+      mode: (metricKey === 'BP' ? 'bp' : metricKey === 'FPG' || metricKey === 'HBA1C' ? 'glucose' : 'maintain') as GaugeMode,
+      title: primary.goalName || '健康目标',
+      recordKey: metricKey === 'BP' ? ('bp' as const) : metricKey === 'FPG' || metricKey === 'HBA1C' ? ('glucose' as const) : ('weight' as const),
+      startLabel: '当前',
+      targetLabel: '目标',
+      start: '—',
+      startUnit: '',
+      current: '—',
+      target: '待确认',
+      targetUnit: '',
+      unit: '',
+      pct: 0,
+      dash: 0,
+      arcLen,
+      midText: '待确认',
+      pctLabel: '待确认',
+      status: '靶值待医生确认 · 请先按方案监测',
+    }
+  }
+  if (primary?.uiStatus === 'NEEDS_BASELINE' || primary?.valueStatus === 'NEEDS_DATA') {
+    return {
+      mode: (metricKey === 'BP' ? 'bp' : metricKey === 'FPG' || metricKey === 'HBA1C' ? 'glucose' : 'maintain') as GaugeMode,
+      title: primary.goalName || '健康目标',
+      recordKey: metricKey === 'BP' ? ('bp' as const) : metricKey === 'FPG' || metricKey === 'HBA1C' ? ('glucose' as const) : ('weight' as const),
+      startLabel: '当前',
+      targetLabel: '目标',
+      start: '—',
+      startUnit: '',
+      current: '—',
+      target: '监测中',
+      targetUnit: '',
+      unit: '',
+      pct: 0,
+      dash: 0,
+      arcLen,
+      midText: '监测中',
+      pctLabel: '补测',
+      status: '暂无可靠基线 · 去记录后再定靶',
+    }
+  }
 
   // —— 结构化阶段目标优先 ——
-  if (primaryMetric === 'BP' && primary) {
+  if (metricKey === 'BP' && primary) {
     const sys = latestMetrics.value.find((s) => s.metricType === 'BLOOD_PRESSURE_SYS')
     const dia = latestMetrics.value.find((s) => s.metricType === 'BLOOD_PRESSURE_DIA')
     const sysNum = sys?.value == null || sys.value === '' ? null : Number(sys.value)
     const diaNum = dia?.value == null || dia.value === '' ? null : Number(dia.value)
-    if (sysNum != null && Number.isFinite(sysNum) && diaNum != null && Number.isFinite(diaNum)) {
-      const sysMax = Number(primary.sysMax ?? 130)
-      const diaMax = Number(primary.diaMax ?? 80)
+    const sysMaxRaw = primary.sysMax ?? primary.metricSpec?.sysMax
+    const diaMaxRaw = primary.diaMax ?? primary.metricSpec?.diaMax
+    if (
+      sysNum != null &&
+      Number.isFinite(sysNum) &&
+      diaNum != null &&
+      Number.isFinite(diaNum) &&
+      sysMaxRaw != null &&
+      diaMaxRaw != null
+    ) {
+      const sysMax = Number(sysMaxRaw)
+      const diaMax = Number(diaMaxRaw)
       const overSys = Math.max(0, sysNum - sysMax)
       const overDia = Math.max(0, diaNum - diaMax)
       const inRange = overSys <= 0 && overDia <= 0
@@ -1016,12 +1249,17 @@ const healthGauge = computed(() => {
     }
   }
 
-  if ((primaryMetric === 'FPG' || primaryMetric === 'HBA1C') && primary) {
+  if ((metricKey === 'FPG' || metricKey === 'HBA1C') && primary) {
     const glu = latestMetrics.value.find((s) => s.metricType === 'BLOOD_GLUCOSE')
     const gluNum = glu?.value == null || glu.value === '' ? null : Number(glu.value)
-    if (primaryMetric === 'FPG' && gluNum != null && Number.isFinite(gluNum)) {
-      const upper = Number(primary.max ?? primary.target ?? 7.0)
-      const lower = Number(primary.min ?? 4.4)
+    if (metricKey === 'FPG' && gluNum != null && Number.isFinite(gluNum)) {
+      const upperRaw = primary.max ?? primary.target ?? primary.metricSpec?.targetMax ?? primary.metricSpec?.targetValue
+      const lowerRaw = primary.min ?? primary.metricSpec?.targetMin
+      if (upperRaw == null) {
+        // 无靶不编造 7.0
+      } else {
+      const upper = Number(upperRaw)
+      const lower = lowerRaw != null ? Number(lowerRaw) : Number.NEGATIVE_INFINITY
       const inRange = gluNum >= lower && gluNum <= upper
       const over = Math.max(0, gluNum - upper)
       const under = Math.max(0, lower - gluNum)
@@ -1034,7 +1272,7 @@ const healthGauge = computed(() => {
         recordKey: 'glucose' as const,
         startLabel: '参考下限',
         targetLabel: '目标上限',
-        start: formatNum(lower),
+        start: Number.isFinite(lower) ? formatNum(lower) : '—',
         startUnit: 'mmol/L',
         current: formatNum(gluNum),
         target: formatNum(upper),
@@ -1051,10 +1289,11 @@ const healthGauge = computed(() => {
             ? `${mealLabel}偏高 ${formatNum(over)} · 注意饮食节奏`
             : `${mealLabel}偏低 · 留意监测`,
       }
+      }
     }
   }
 
-  if (primaryMetric === 'WEIGHT' && primary && weightOk) {
+  if (metricKey === 'WEIGHT' && primary && weightOk) {
     const current = weightNum as number
     const display = String(primary.display || 'TARGET').toUpperCase()
     const baseline = primary.baseline != null ? Number(primary.baseline) : null
@@ -1388,6 +1627,13 @@ function politeName(name: string, gender: string) {
 
 const honorific = computed(() => politeName(displayName.value, profileGender.value))
 
+/** 自用态欢迎区插画：女性用女跑者，其余默认男跑者 */
+const freeHeroRunnerImg = computed(() => {
+  const g = profileGender.value.trim().toUpperCase()
+  if (g === 'FEMALE' || profileGender.value === '女') return freeRunnerFemaleImg
+  return freeRunnerMaleImg
+})
+
 /** 先叫称呼，再补一句口语，避免「晚上好，王二」这种点名感。 */
 function isWeekend(now = new Date()) {
   const day = now.getDay()
@@ -1563,6 +1809,329 @@ const careGoalCard = computed(() => {
   }
 })
 
+/** 健康目标总览状态胶囊文案 */
+const healthGoalStatus = computed(() => {
+  const pct = careGoalCard.value.pct
+  if (pct >= 100) return '目标进展良好'
+  if (pct >= 70) return '目标进展良好'
+  if (pct >= 35) return '稳步推进中'
+  return '开始行动吧'
+})
+
+type GoalChip = {
+  key: string
+  label: string
+  /** 兼容旧展示：完整一行 */
+  value: string
+  badge?: string
+  /** 主数字/主文案（中栏超大号或竖卡加粗行） */
+  primary: string
+  unit: string
+  /** 中栏副文案，如「上限: 7.0 mmol/L」 */
+  detail?: string
+  icon: string
+  tone: 'glu' | 'weight' | 'bp' | 'ex'
+}
+
+const healthGoalChips = computed(() => {
+  const chips: GoalChip[] = []
+  const phase = resolvePhaseGoals()
+  const g = healthGauge.value
+  const seen = new Set<string>()
+
+  const push = (chip: GoalChip) => {
+    if (seen.has(chip.key)) return
+    seen.add(chip.key)
+    chips.push(chip)
+  }
+
+  for (const item of phase?.items || []) {
+    const m = String(item.metric || '').toUpperCase()
+    if (m === 'WEIGHT') {
+      const from =
+        item.baseline != null
+          ? formatNum(Number(item.baseline))
+          : g?.mode === 'lose' || g?.mode === 'gain'
+            ? g.start
+            : latestNum('WEIGHT') != null
+              ? formatNum(latestNum('WEIGHT')!)
+              : '—'
+      const to =
+        item.target != null
+          ? formatNum(Number(item.target))
+          : item.min != null && item.max != null
+            ? `${formatNum(Number(item.min))}–${formatNum(Number(item.max))}`
+            : '—'
+      push({
+        key: 'weight',
+        label: '体重目标',
+        value: `${from} → ${to} kg`,
+        primary: `${from} → ${to}`,
+        unit: 'kg',
+        icon: 'balance',
+        tone: 'weight',
+      })
+    } else if (m === 'BP') {
+      const sys = item.sysMax != null ? formatNum(Number(item.sysMax)) : '130'
+      const dia = item.diaMax != null ? formatNum(Number(item.diaMax)) : '80'
+      const ok = g?.mode === 'bp' && g.pct >= 100
+      push({
+        key: 'bp',
+        label: '血压目标',
+        value: `< ${sys}/${dia} mmHg`,
+        primary: `< ${sys}/${dia}`,
+        unit: 'mmHg',
+        badge: ok ? '已达标' : undefined,
+        icon: 'activity',
+        tone: 'bp',
+      })
+    } else if (m === 'FPG' || m === 'HBA1C') {
+      const upper = item.max ?? item.target
+      const cur =
+        g?.mode === 'glucose'
+          ? String(g.current)
+          : latestNum('BLOOD_GLUCOSE') != null
+            ? formatNum(latestNum('BLOOD_GLUCOSE')!)
+            : upper != null
+              ? formatNum(Number(upper))
+              : '—'
+      push({
+        key: 'glu',
+        label: '控糖目标',
+        value: `${cur} mmol/L`,
+        primary: cur,
+        unit: 'mmol/L',
+        detail: upper != null ? `上限: ${formatNum(Number(upper))} mmol/L` : '按方案监测',
+        badge: g?.mode === 'glucose' && g.pct >= 100 ? '已达标' : undefined,
+        icon: 'drop',
+        tone: 'glu',
+      })
+    }
+  }
+
+  if (g?.mode === 'glucose') {
+    push({
+      key: 'glu',
+      label: '控糖目标',
+      value: `${g.current} mmol/L`,
+      primary: String(g.current),
+      unit: g.unit || 'mmol/L',
+      detail: `上限: ${g.target}${g.targetUnit || g.unit || 'mmol/L'}`,
+      badge: g.pct >= 100 ? '已达标' : undefined,
+      icon: 'drop',
+      tone: 'glu',
+    })
+  } else if (g?.mode === 'bp') {
+    const raw = String(g.target || '130/80')
+    const parts = raw.replace(/^</, '').split('/')
+    const sys = parts[0] || '130'
+    const dia = parts[1] || '80'
+    push({
+      key: 'bp',
+      label: '血压目标',
+      value: g.target?.startsWith('<') ? `${g.target} mmHg` : `<${g.target} mmHg`,
+      primary: `< ${sys}/${dia}`,
+      unit: 'mmHg',
+      badge: g.pct >= 100 ? '已达标' : undefined,
+      icon: 'activity',
+      tone: 'bp',
+    })
+  } else if (g?.mode === 'lose' || g?.mode === 'gain') {
+    push({
+      key: 'weight',
+      label: '体重目标',
+      value: `${g.start || g.current} → ${g.target} kg`,
+      primary: `${g.start || g.current} → ${g.target}`,
+      unit: 'kg',
+      icon: 'balance',
+      tone: 'weight',
+    })
+  } else if (g?.mode === 'maintain') {
+    push({
+      key: 'weight',
+      label: '体重目标',
+      value: `区间 ${g.target}`,
+      primary: String(g.target || '—'),
+      unit: 'kg',
+      icon: 'balance',
+      tone: 'weight',
+    })
+  }
+
+  const exercise = (carePlanOverview.value?.activeVersion?.exercise || {}) as Record<string, unknown>
+  const minutes = weeklyExerciseTargetMin(exercise)
+  if (minutes > 0) {
+    push({
+      key: 'ex',
+      label: '运动目标',
+      value: `${minutes} 分钟/周`,
+      primary: String(minutes),
+      unit: '分钟/周',
+      icon: 'walk',
+      tone: 'ex',
+    })
+  } else {
+    const goal = String(exercise.goal || '').trim()
+    push({
+      key: 'ex',
+      label: '运动目标',
+      value: goal ? goal.slice(0, 12) : '按方案执行',
+      primary: goal ? goal.slice(0, 8) : '—',
+      unit: goal ? '' : '分钟/周',
+      icon: 'walk',
+      tone: 'ex',
+    })
+  }
+
+  if (!chips.some((c) => c.key === 'glu') && latestNum('BLOOD_GLUCOSE') != null) {
+    push({
+      key: 'glu',
+      label: '控糖目标',
+      value: `${formatNum(latestNum('BLOOD_GLUCOSE')!)} mmol/L`,
+      primary: formatNum(latestNum('BLOOD_GLUCOSE')!),
+      unit: 'mmol/L',
+      detail: '按方案监测',
+      icon: 'drop',
+      tone: 'glu',
+    })
+  }
+  if (!chips.some((c) => c.key === 'weight') && latestNum('WEIGHT') != null) {
+    push({
+      key: 'weight',
+      label: '体重目标',
+      value: `${formatNum(latestNum('WEIGHT')!)} kg`,
+      primary: formatNum(latestNum('WEIGHT')!),
+      unit: 'kg',
+      icon: 'balance',
+      tone: 'weight',
+    })
+  }
+  if (!chips.some((c) => c.key === 'bp')) {
+    push({
+      key: 'bp',
+      label: '血压目标',
+      value: '< 130/80 mmHg',
+      primary: '< 130/80',
+      unit: 'mmHg',
+      icon: 'activity',
+      tone: 'bp',
+    })
+  }
+
+  const order = ['glu', 'weight', 'bp', 'ex']
+  return [...chips].sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key))
+})
+
+/**
+ * 左环 + 中主指标 + 右 3 竖卡。
+ * 中栏优先控糖；无控糖时回退 careGoalCard（减重/控压等）。
+ */
+const healthGoalBoard = computed(() => {
+  const chips = healthGoalChips.value
+  const byKey = (k: string) => chips.find((c) => c.key === k)
+  const glu = byKey('glu')
+  const g = healthGauge.value
+  const card = careGoalCard.value
+
+  let focus: GoalChip | null = glu || null
+  if (!focus && g?.mode === 'bp') focus = byKey('bp') || null
+  if (!focus && (g?.mode === 'lose' || g?.mode === 'gain' || g?.mode === 'maintain')) {
+    const w = byKey('weight')
+    if (w) {
+      focus = {
+        ...w,
+        label: card.title || w.label,
+        primary: card.remainValue || w.primary,
+        unit: card.remainUnit || w.unit,
+        detail: card.detail || w.detail,
+        badge: Number(card.remainValue) === 0 || card.pct >= 100 ? '已达标' : w.badge,
+      }
+    }
+  }
+  if (!focus) {
+    focus = {
+      key: 'fallback',
+      label: card.title,
+      value: `${card.remainValue}${card.remainUnit}`,
+      primary: String(card.remainValue || '—'),
+      unit: card.remainUnit || '',
+      detail: card.detail || card.remainLabel,
+      badge: card.pct >= 100 ? '已达标' : undefined,
+      icon: 'balance',
+      tone: 'weight',
+    }
+  }
+
+  const sideKeys = ['weight', 'bp', 'ex'] as const
+  const side = sideKeys
+    .map((k) => byKey(k))
+    .filter((c): c is GoalChip => !!c)
+    .slice(0, 3)
+
+  return { focus, side }
+})
+
+function todoCatIcon(task: TodayTask): string {
+  const tone = carePlanCategoryTone(task.category, task.taskCode)
+  const map: Record<string, string> = {
+    exercise: 'walk',
+    diet: 'food',
+    water: 'cup',
+    med: 'pill',
+    sleep: 'moon',
+    mood: 'smile',
+    other: 'plan',
+  }
+  return map[tone] || 'plan'
+}
+
+/**
+ * 运动周目标分钟。与运动页同一口径：
+ * 1. exercise.targets.weeklyActiveMin
+ * 2. 周计划各项 durationMin 求和（方案字段不是 durationMinutes）
+ * 3. goal 文案里「每周…N分钟」，避免抓到「每次10分钟」这种单次时长
+ */
+function weeklyExerciseTargetMin(exercise: Record<string, unknown>): number {
+  const targets = exercise.targets
+  if (targets && typeof targets === 'object') {
+    const n = Number((targets as { weeklyActiveMin?: unknown }).weeklyActiveMin)
+    if (Number.isFinite(n) && n > 0) return Math.round(n)
+  }
+  const weekly = Array.isArray(exercise.weeklyPlan) ? exercise.weeklyPlan : []
+  let minutes = 0
+  for (const day of weekly as Array<{ items?: unknown[] }>) {
+    for (const raw of day?.items || []) {
+      if (!raw || typeof raw !== 'object') continue
+      const it = raw as { durationMin?: unknown; durationMinutes?: unknown }
+      const n = Number(it.durationMin ?? it.durationMinutes)
+      if (Number.isFinite(n) && n > 0) minutes += n
+    }
+  }
+  if (minutes > 0) return minutes
+  const goal = String(exercise.goal || '')
+  const hit = goal.match(/每周[\s\S]{0,16}?(\d{2,4})\s*分钟/) || goal.match(/[≥>=]\s*(\d{2,4})\s*分钟/)
+  return hit ? Number(hit[1]) : 0
+}
+
+/** 运动 / 饮食计划双卡摘要 */
+const homePlanCards = computed(() => {
+  const exercise = (carePlanOverview.value?.activeVersion?.exercise || {}) as Record<string, unknown>
+  const diet = (carePlanOverview.value?.activeVersion?.diet || {}) as Record<string, unknown>
+  const minutes = weeklyExerciseTargetMin(exercise)
+  const exLine =
+    minutes > 0
+      ? `每周${minutes}分钟中等强度运动`
+      : String(exercise.goal || '').trim().slice(0, 18) || '科学运动，稳步提升'
+  const dietLine =
+    asStringList(diet.principles)[0]?.slice(0, 16) ||
+    String(diet.calorieHint || diet.notes || '').trim().slice(0, 16) ||
+    '科学饮食，营养均衡'
+  return {
+    exercise: { title: '运动计划', desc: exLine, to: '/care-plan?tab=exercise' },
+    diet: { title: '饮食计划', desc: dietLine, to: '/care-plan?tab=diet' },
+  }
+})
+
 /** 记录工具：实心图标（精确色值 + inline style，几何居中于 24 画布） */
 const TOOL_ICONS: Record<string, string> = {
   // 体重：圆角秤体 + 白盘 + 短支架（整体垂直居中）
@@ -1588,6 +2157,30 @@ const TOOL_ICONS: Record<string, string> = {
     '<rect x="12" y="8.7" width="8.6" height="6.6" rx="3.3" style="fill:#C4B5FD;stroke:none"/>' +
     '<path d="M12 8.7v6.6" style="fill:none;stroke:#fff;stroke-width:1.1;stroke-linecap:round"/>' +
     '</g>',
+}
+
+/** 快捷记录：实心面性彩色图标 */
+const LIFE_ICONS: Record<string, string> = {
+  food:
+    '<rect x="6.2" y="3.2" width="1.9" height="7.2" rx="0.95" style="fill:#EA580C;stroke:none"/>' +
+    '<rect x="9.6" y="3.2" width="1.9" height="7.2" rx="0.95" style="fill:#EA580C;stroke:none"/>' +
+    '<rect x="5.8" y="6.4" width="6.1" height="1.7" rx="0.85" style="fill:#F97316;stroke:none"/>' +
+    '<rect x="7.6" y="8.8" width="2.2" height="11.4" rx="1.1" style="fill:#EA580C;stroke:none"/>' +
+    '<path d="M15.2 3.4c-1.5 0-2.5 1.5-2.5 3.7 0 1.7.8 2.9 2 3.4v10.1a1.1 1.1 0 002.2 0V10.5c1.2-.5 2-1.7 2-3.4 0-2.2-1-3.7-2.5-3.7h-1.2z" style="fill:#F97316;stroke:none"/>',
+  cup:
+    '<path d="M6.2 5.6h10.6l-1 11.2a2.2 2.2 0 01-2.2 2H9.4a2.2 2.2 0 01-2.2-2z" style="fill:#3B82F6;stroke:none"/>' +
+    '<path d="M16.8 7.2h1.6a2.4 2.4 0 010 4.8h-1.2" style="fill:none;stroke:#2563EB;stroke-width:1.8;stroke-linecap:round"/>' +
+    '<path d="M8.4 9.2c.8 1.4 1.4 2.8 1.4 4.2" style="fill:none;stroke:#fff;stroke-width:1.4;stroke-linecap:round;opacity:0.7"/>' +
+    '<rect x="5.2" y="4.2" width="12.4" height="2" rx="1" style="fill:#2563EB;stroke:none"/>',
+  moon:
+    '<path d="M14.8 4.2A7.6 7.6 0 104.6 14.8 6.4 6.4 0 0114.8 4.2z" style="fill:#8B5CF6;stroke:none"/>' +
+    '<circle cx="16.6" cy="7.2" r="1.1" style="fill:#EDE9FE;stroke:none;opacity:0.9"/>' +
+    '<circle cx="18.4" cy="10.4" r="0.7" style="fill:#EDE9FE;stroke:none;opacity:0.75"/>',
+  smile:
+    '<circle cx="12" cy="12" r="8.6" style="fill:#F59E0B;stroke:none"/>' +
+    '<circle cx="9.1" cy="10.2" r="1.15" style="fill:#fff;stroke:none"/>' +
+    '<circle cx="14.9" cy="10.2" r="1.15" style="fill:#fff;stroke:none"/>' +
+    '<path d="M8.6 14.2a4.1 4.1 0 006.8 0" style="fill:none;stroke:#fff;stroke-width:1.7;stroke-linecap:round"/>',
 }
 
 /** 首页线性图标（stroke 1.7，round cap），与 v8 原型同源 */
@@ -1620,9 +2213,35 @@ const ICONS: Record<string, string> = {
   calendar: '<rect x="4" y="5.5" width="16" height="14.5" rx="2"/><path d="M4 10h16M8 3.5v4M16 3.5v4"/>',
   warning: '<path d="M12 4l8.5 15H3.5z"/><path d="M12 10v4" stroke-width="1.8"/><circle cx="12" cy="16.8" r=".9" fill="currentColor"/>',
   plan: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h8M8 17h5"/>',
+  target:
+    '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><path d="M12 2v2.2M12 19.8V22M2 12h2.2M19.8 12H22"/>',
+  trophy:
+    '<path d="M8 5h8v3.2a4 4 0 01-8 0V5z"/><path d="M8 6.2H5.8A2.2 2.2 0 007.8 9.6"/><path d="M16 6.2h2.2A2.2 2.2 0 0116.2 9.6"/><path d="M10 14.5h4M11 14.5V17h2v-2.5"/><path d="M9.2 19.2h5.6"/>',
+  folder:
+    '<path d="M4 8.2A2.2 2.2 0 016.2 6h3.1l1.4 1.6H17.8A2.2 2.2 0 0120 9.8v7A2.2 2.2 0 0117.8 19H6.2A2.2 2.2 0 014 16.8z"/>',
   search: '<circle cx="11" cy="11" r="6.5"/><path d="M16.5 16.5L20 20"/>',
   plus: '<path d="M12 5v14M5 12h14" stroke-width="2"/>',
   bot: '<rect x="6" y="8" width="12" height="10" rx="3"/><path d="M12 4v4M9 12h.01M15 12h.01M10 15h4"/><path d="M9 18v2M15 18v2"/>',
+}
+
+/** 健康目标卡专用：实心/面性图标（fill currentColor） */
+const HG_SOLID: Record<string, string> = {
+  target:
+    '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5.6" fill="#fff"/><circle cx="12" cy="12" r="2.5"/>',
+  trend:
+    '<rect x="3.5" y="13.2" width="3.4" height="6.8" rx="1"/><rect x="10.3" y="9" width="3.4" height="11" rx="1"/><rect x="17.1" y="4.8" width="3.4" height="15.2" rx="1"/>',
+  drop: '<path d="M12 2.8C8.7 7.2 6.5 10.6 6.5 13.8a5.5 5.5 0 0011 0C17.5 10.6 15.3 7.2 12 2.8z"/>',
+  balance:
+    '<rect x="4.2" y="3.8" width="15.6" height="13.2" rx="3"/><circle cx="12" cy="10" r="4.2" fill="#fff"/><circle cx="12" cy="10" r="2.6"/><rect x="9.2" y="18" width="5.6" height="1.8" rx="0.9"/>',
+  heart:
+    '<path d="M12 20.4S4.2 15.6 4.2 10.2A4.4 4.4 0 0112 7.1a4.4 4.4 0 017.8 3.1c0 5.4-7.8 10.2-7.8 10.2z"/>',
+  walk:
+    '<circle cx="14" cy="4.6" r="2.2"/><path d="M8.1 21.3c.3-1.2 1.6-5.4 2.2-6.9.2-.6.8-.8 1.3-.5l2 .1.9 1.2c.4.5.3 1.2-.2 1.6L12.5 18l1.7.8c.6.3.9 1 .6 1.6l-.2.5h-2.6L11 19.2l-1.5 2.1H8.1z"/><path d="M11.4 8.6c1 .3 3.2.4 4.5-.2.6-.3 1.2 0 1.4.5l.7 1.6c.2.6-.1 1.2-.7 1.4l-3.1.8c-.7.2-1.3-.3-1.5-1L11.4 8.6z"/>',
+  check: '<path d="M6.2 12.2l3.8 3.8 7.8-8.2" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>',
+}
+
+function hgSolidIcon(key: string): string {
+  return HG_SOLID[key] || HG_SOLID.drop
 }
 
 const METRIC_ICONS = {
@@ -2251,66 +2870,83 @@ async function offerScience() {
     <template v-else-if="homeMode === 'free'">
       <section class="free-hero">
         <div class="free-hero-tx">
-          <h1>你好，{{ honorific }}</h1>
+          <h1>你好，{{ honorific }} 👋</h1>
           <p>{{ greetingTail }}，记一笔今天的身体状态吧</p>
         </div>
-        <div class="free-hero-art" aria-hidden="true">🌿</div>
+        <img
+          class="free-hero-art"
+          :src="freeHeroRunnerImg"
+          alt=""
+          aria-hidden="true"
+        />
       </section>
 
-      <section class="free-vitals" aria-label="今日体征">
-        <div class="free-vitals-hd">
-          <h2>今日体征</h2>
-          <button type="button" class="text-link" @click="router.push('/health')">全部 ›</button>
-        </div>
-        <div class="free-vitals-row">
-          <button
-            v-for="q in quickStrip"
-            :key="q.key"
-            type="button"
-            class="fv-card"
-            :class="[q.tone, { empty: q.empty }]"
-            @click="onQuickTap(q.key)"
-          >
-            <em class="fv-tag" :class="q.alert">{{ q.tag }}</em>
-            <b class="fv-val">
-              <template v-if="q.empty">—</template>
-              <template v-else>{{ q.value }}</template>
-            </b>
-            <span class="fv-unit">{{ q.empty ? '点击记录' : q.unit || q.label }}</span>
-            <span class="fv-label">{{ q.label }}</span>
-          </button>
+      <section class="free-vitals" aria-label="今日健康记录">
+        <div class="free-vitals-card">
+          <div class="free-vitals-hd">
+            <h2>今日健康记录</h2>
+            <button type="button" class="text-link muted" @click="router.push('/health')">全部记录 ›</button>
+          </div>
+          <div class="free-vitals-grid">
+            <button
+              v-for="q in quickStrip"
+              :key="q.key"
+              type="button"
+              class="fv-cell"
+              :class="[q.tone, { empty: q.empty }]"
+              @click="onQuickTap(q.key)"
+            >
+              <span class="fv-ico" aria-hidden="true">
+                <svg class="ico-solid" viewBox="0 0 24 24" v-html="TOOL_ICONS[q.icon]" />
+              </span>
+              <em class="fv-label">{{ q.label }}</em>
+              <b class="fv-val">
+                <template v-if="q.empty">去记录</template>
+                <template v-else>{{ q.value }}<small v-if="q.unit">{{ q.unit }}</small></template>
+              </b>
+            </button>
+          </div>
         </div>
       </section>
 
       <button
         type="button"
-        class="streak-card"
+        class="streak-card free-streak"
         :aria-label="streakDays > 0 ? `连续打卡 ${streakDays} 天` : '开始连续打卡'"
         @click="router.push('/achievements')"
       >
-        <span class="streak-ico" aria-hidden="true">🏆</span>
+        <span class="streak-ico" aria-hidden="true">
+          <svg class="ico" viewBox="0 0 24 24" v-html="ICONS.flame" />
+        </span>
         <div class="streak-tx">
           <b v-if="streakDays > 0">连续打卡 {{ streakDays }} 天</b>
           <b v-else>建立打卡习惯</b>
           <span>{{ streakDays > 0 ? '继续保持，习惯正在养成' : '今天记一笔，开启连续打卡' }}</span>
         </div>
-        <span class="streak-go" aria-hidden="true">›</span>
+        <span class="streak-trophy-art" aria-hidden="true">🏆</span>
       </button>
 
-      <div class="life-quick" aria-label="快捷记录">
-        <button
-          v-for="item in lifestyleQuick"
-          :key="item.key"
-          type="button"
-          class="life-quick-item"
-          @click="router.push(item.path)"
-        >
-          <span class="life-quick-ico" aria-hidden="true">
-            <svg class="ico" viewBox="0 0 24 24" v-html="ICONS[item.icon]" />
-          </span>
-          <em>{{ item.label }}</em>
-        </button>
-      </div>
+      <section class="life-quick" aria-label="快捷记录">
+        <div class="life-quick-hd">
+          <h2>快捷记录</h2>
+          <button type="button" class="text-link muted" @click="router.push('/health')">更多 ›</button>
+        </div>
+        <div class="life-quick-grid">
+          <button
+            v-for="item in lifestyleQuick"
+            :key="item.key"
+            type="button"
+            class="life-quick-item"
+            :class="item.tone"
+            @click="router.push(item.path)"
+          >
+            <span class="life-quick-ico" aria-hidden="true">
+              <svg class="ico-solid" viewBox="0 0 24 24" v-html="LIFE_ICONS[item.icon]" />
+            </span>
+            <em>{{ item.label }}</em>
+          </button>
+        </div>
+      </section>
 
       <section
         class="trend-card"
@@ -2322,13 +2958,52 @@ async function offerScience() {
       >
         <div class="trend-hd">
           <h2>健康趋势</h2>
-          <span v-if="freeTrend.last">近测 {{ freeTrend.last }} kg</span>
+          <span v-if="freeTrend.last" class="trend-meta-right">近测 {{ freeTrend.last }} kg</span>
+          <span v-else class="trend-meta-right muted">更多 ›</span>
         </div>
         <svg v-if="!freeTrend.empty" class="trend-svg" viewBox="0 0 280 88" aria-hidden="true">
           <path class="trend-area" :d="freeTrend.area" />
           <path class="trend-line" :d="freeTrend.line" />
         </svg>
-        <p v-else class="trend-empty">记录体重后，这里会显示近 7 次趋势</p>
+        <div v-else class="trend-placeholder">
+          <div class="trend-placeholder-copy">
+            <span class="trend-chip">体重 · 近7天</span>
+            <p>暂无记录，记一笔开启趋势追踪</p>
+          </div>
+          <div class="trend-placeholder-stage">
+            <svg class="trend-demo-svg" viewBox="0 0 280 88" aria-hidden="true" focusable="false">
+              <defs>
+                <linearGradient id="freeTrendDemoFill" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#7dd3c0" stop-opacity="0.28" />
+                  <stop offset="100%" stop-color="#7dd3c0" stop-opacity="0.02" />
+                </linearGradient>
+              </defs>
+              <path
+                class="trend-demo-area"
+                d="M0 62 C28 54 42 38 70 44 C98 50 112 68 140 58 C168 48 182 30 210 36 C238 42 252 54 280 46 L280 88 L0 88 Z"
+                fill="url(#freeTrendDemoFill)"
+              />
+              <path
+                class="trend-demo-line"
+                d="M0 62 C28 54 42 38 70 44 C98 50 112 68 140 58 C168 48 182 30 210 36 C238 42 252 54 280 46"
+                fill="none"
+                stroke="#7dd3c0"
+                stroke-width="2.4"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-dasharray="5 5"
+                opacity="0.85"
+              />
+            </svg>
+            <button
+              type="button"
+              class="trend-cta"
+              @click.stop="openRecord('bmi')"
+            >
+              立即记录体重
+            </button>
+          </div>
+        </div>
       </section>
 
       <button type="button" class="join-cta" @click="router.push('/join')">
@@ -2345,40 +3020,76 @@ async function offerScience() {
 
     <!-- ========== 服务态 Care ========== -->
     <template v-else>
+      <!-- 顶栏独立透明，不与健管师卡同框 -->
+      <header class="care-topbar">
+        <div class="brand">
+          <span class="mark" aria-hidden="true">H</span>
+          <span class="name">Heal<em>ix</em></span>
+        </div>
+        <div class="l1-brand-actions">
+          <button
+            type="button"
+            class="patient-capsule"
+            :aria-label="`切换家庭成员，当前 ${displayName}`"
+            @click="router.push('/patient-cards')"
+          >
+            <span class="pc-nm">{{ displayName }}</span>
+            <span class="pc-badge">在管</span>
+            <svg class="pc-chev" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M6 9l6 6 6-6" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="l1-iconbtn l1-bell"
+            aria-label="通知"
+            @click="router.push({ path: '/chat', query: { tab: 'notices' } })"
+          >
+            <svg class="ic" viewBox="0 0 24 24" v-html="ICONS.bell" />
+            <span v-if="careUnread > 0" class="dot" />
+          </button>
+        </div>
+      </header>
+
       <section
         class="l1 l1-soft"
         :data-state="careCompanion.state"
         :aria-label="`${careCompanion.title}，${careCompanion.say}`"
       >
-        <div class="l1-brand">
-          <div class="brand">
-            <span class="mark" aria-hidden="true">H</span>
-            <span class="name">Heal<em>ix</em></span>
-          </div>
-          <div class="l1-brand-actions">
-            <button
-              type="button"
-              class="patient-capsule"
-              :aria-label="`切换家庭成员，当前 ${displayName}`"
-              @click="router.push('/patient-cards')"
-            >
-              <span class="pc-nm">{{ displayName }}</span>
-              <span class="pc-badge">在管</span>
-              <svg class="pc-chev" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M6 9l6 6 6-6" />
-              </svg>
-            </button>
-            <button
-              type="button"
-              class="l1-iconbtn l1-bell"
-              aria-label="通知"
-              @click="router.push({ path: '/chat', query: { tab: 'notices' } })"
-            >
-              <svg class="ic" viewBox="0 0 24 24" v-html="ICONS.bell" />
-              <span v-if="careUnread > 0" class="dot" />
-            </button>
-          </div>
-        </div>
+        <!-- 极淡薄荷绿嫩芽与弧形水波底纹 -->
+        <svg class="l1-deco" viewBox="0 0 160 88" aria-hidden="true" focusable="false">
+          <path
+            d="M12 70c18-10 36-14 54-10 16 3.5 30 12 46 14 14 1.8 28-1 36-6"
+            fill="none"
+            stroke="#10B981"
+            stroke-width="5"
+            stroke-linecap="round"
+            opacity="0.55"
+          />
+          <path
+            d="M28 78c14-7 30-9 46-6 14 2.5 26 8 40 9"
+            fill="none"
+            stroke="#10B981"
+            stroke-width="3.5"
+            stroke-linecap="round"
+            opacity="0.4"
+          />
+          <path
+            d="M118 58c2-16 10-28 22-36-2 14-1 26 4 36-10-2-18 0-26 0z"
+            fill="#10B981"
+          />
+          <path
+            d="M132 52c-1-14 5-26 14-34 1 13 3 24 8 34-8-1-15 0-22 0z"
+            fill="#10B981"
+          />
+          <path
+            d="M128 58v18M140 52v20"
+            fill="none"
+            stroke="#10B981"
+            stroke-width="2.2"
+            stroke-linecap="round"
+          />
+        </svg>
 
         <div class="in">
           <div class="avatar is-online" aria-hidden="true">
@@ -2400,115 +3111,165 @@ async function offerScience() {
                 <span class="sep" aria-hidden="true">·</span>
                 <span class="say">{{ careCompanion.say }}</span>
               </template>
-              <span v-else class="say">在线 · 随时咨询</span>
+              <span v-else class="say online">
+                <i class="online-dot" aria-hidden="true" />
+                在线 · {{ careCompanion.say }}
+              </span>
             </div>
           </div>
           <button type="button" class="act" :disabled="careContacting" @click="openCareCompanion">
-            {{ careContacting ? '打开中…' : careCompanion.cta }}
+            <van-icon name="chat-o" size="15" />
+            <span>{{ careContacting ? '打开中…' : careCompanion.cta }}</span>
           </button>
         </div>
       </section>
 
       <section
-        class="care-progress"
+        class="care-progress health-goals"
+        :aria-label="`我的健康目标 ${healthGoalStatus} ${careGoalCard.pctLabel}`"
         role="button"
         tabindex="0"
-        :aria-label="`${careGoalCard.title} ${careGoalCard.remainLabel} ${careGoalCard.remainValue}${careGoalCard.remainUnit}`"
-        @click="careGoalCard.recordKey ? openRecord(careGoalCard.recordKey) : onCheckinGoalTap()"
-        @keydown.enter.prevent="careGoalCard.recordKey ? openRecord(careGoalCard.recordKey) : onCheckinGoalTap()"
+        @click="goHealthGoalsOverview"
+        @keydown.enter.prevent="goHealthGoalsOverview"
       >
-        <div
-          class="care-progress-left"
-          role="progressbar"
-          :aria-valuenow="careGoalCard.pct"
-          aria-valuemin="0"
-          aria-valuemax="100"
-        >
-          <div class="care-ring">
-            <svg
-              class="care-ring-svg"
-              :viewBox="`0 0 ${CARE_RING_SIZE} ${CARE_RING_SIZE}`"
-              aria-hidden="true"
-            >
-              <defs>
-                <linearGradient id="careRingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stop-color="#34D399" />
-                  <stop offset="100%" stop-color="#059669" />
-                </linearGradient>
-              </defs>
-              <!-- 完整灰轨 360° -->
-              <circle
-                class="goal-ring-track"
-                :cx="CARE_RING_CX"
-                :cy="CARE_RING_CY"
-                :r="CARE_RING_R"
-              />
-              <!-- pathLength=100：41 → 恰好 41%；rotate -90 使起点在 12 点，顺时针 -->
-              <circle
-                v-if="careGoalCard.ringPct > 0"
-                class="goal-ring-prog"
-                :cx="CARE_RING_CX"
-                :cy="CARE_RING_CY"
-                :r="CARE_RING_R"
-                pathLength="100"
-                stroke="url(#careRingGrad)"
-                :stroke-dasharray="`${careGoalCard.ringPct} ${100 - careGoalCard.ringPct}`"
-                stroke-dashoffset="0"
-                :transform="`rotate(-90 ${CARE_RING_CX} ${CARE_RING_CY})`"
-              />
-              <!-- 仅终点圆点；0% 不显示起点点 -->
-              <circle
-                v-if="careGoalCard.ringPct > 0"
-                class="goal-ring-tip"
-                :cx="careGoalCard.tipX"
-                :cy="careGoalCard.tipY"
-                r="4"
-              />
-            </svg>
-            <div class="goal-ring-mid">
-              <b class="ring-pct">{{ careGoalCard.pctLabel }}</b>
-              <small class="ring-hint">{{ careGoalCard.ringHint }}</small>
-            </div>
-          </div>
+        <div class="hg-hd">
+          <h3>
+            <span class="hg-hd-ico" aria-hidden="true">
+              <svg class="ico solid" viewBox="0 0 24 24" v-html="hgSolidIcon('target')" />
+            </span>
+            我的健康目标
+          </h3>
+          <em class="hg-status">
+            <svg class="ico solid" viewBox="0 0 24 24" v-html="hgSolidIcon('trend')" aria-hidden="true" />
+            {{ healthGoalStatus }}
+          </em>
         </div>
-        <div class="care-progress-right">
-          <div class="care-progress-head">
-            <div class="care-progress-info">
-              <b class="care-goal-title">{{ careGoalCard.title }}</b>
-              <div class="care-remain-row">
-                <small class="care-remain-label">{{ careGoalCard.remainLabel }}</small>
-                <span class="care-remain-num">
-                  {{ careGoalCard.remainValue }}
-                  <em v-if="careGoalCard.remainUnit">{{ careGoalCard.remainUnit }}</em>
-                </span>
+        <div class="hg-body hg-board">
+          <div class="hg-top">
+            <div
+              class="care-progress-left"
+              role="progressbar"
+              :aria-valuenow="careGoalCard.pct"
+              aria-valuemin="0"
+              aria-valuemax="100"
+            >
+              <div class="care-ring">
+                <svg
+                  class="care-ring-svg"
+                  :viewBox="`0 0 ${CARE_RING_SIZE} ${CARE_RING_SIZE}`"
+                  aria-hidden="true"
+                >
+                  <defs>
+                    <linearGradient id="careRingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                      <stop offset="0%" stop-color="#34D399" />
+                      <stop offset="100%" stop-color="#059669" />
+                    </linearGradient>
+                  </defs>
+                  <circle
+                    class="goal-ring-track"
+                    :cx="CARE_RING_CX"
+                    :cy="CARE_RING_CY"
+                    :r="CARE_RING_R"
+                  />
+                  <circle
+                    v-if="careGoalCard.ringPct > 0"
+                    class="goal-ring-prog"
+                    :class="{ full: careGoalCard.ringPct >= 100 }"
+                    :cx="CARE_RING_CX"
+                    :cy="CARE_RING_CY"
+                    :r="CARE_RING_R"
+                    pathLength="100"
+                    stroke="url(#careRingGrad)"
+                    :stroke-dasharray="`${careGoalCard.ringPct} ${100 - careGoalCard.ringPct}`"
+                    stroke-dashoffset="0"
+                    :transform="`rotate(-90 ${CARE_RING_CX} ${CARE_RING_CY})`"
+                  />
+                  <!-- 100% 时 tip 落在 12 点会露出白圈断点，仅未满环时显示 -->
+                  <circle
+                    v-if="careGoalCard.ringPct > 0 && careGoalCard.ringPct < 100"
+                    class="goal-ring-tip"
+                    :cx="careGoalCard.tipX"
+                    :cy="careGoalCard.tipY"
+                    r="3.5"
+                  />
+                </svg>
+                <div class="goal-ring-mid">
+                  <b class="ring-pct">{{ careGoalCard.pctLabel }}</b>
+                  <small class="ring-hint">目标进度</small>
+                </div>
               </div>
-              <em class="care-goal-detail">{{ careGoalCard.detail }}</em>
             </div>
-            <svg class="care-spark-mini" viewBox="0 0 48 28" aria-hidden="true">
-              <path
-                class="care-spark-line"
-                :d="careGoalCard.sparkLine"
-              />
-              <circle
-                class="care-spark-tip"
-                :cx="careGoalCard.sparkTipX"
-                :cy="careGoalCard.sparkTipY"
-                r="2.4"
-              />
-            </svg>
+
+            <button
+              type="button"
+              class="hg-focus"
+              :class="`tone-${healthGoalBoard.focus.tone}`"
+              @click.stop="goGoalMetricDetail(healthGoalBoard.focus.tone)"
+            >
+              <div class="hg-focus-hd">
+                <span class="hg-focus-ico" aria-hidden="true">
+                  <svg
+                    class="ico solid"
+                    viewBox="0 0 24 24"
+                    v-html="hgSolidIcon(healthGoalBoard.focus.tone === 'glu' ? 'drop' : healthGoalBoard.focus.tone === 'bp' ? 'heart' : healthGoalBoard.focus.tone === 'ex' ? 'walk' : 'balance')"
+                  />
+                </span>
+                <em>{{ healthGoalBoard.focus.label }}</em>
+              </div>
+              <div class="hg-focus-val">
+                <b>{{ healthGoalBoard.focus.primary }}</b>
+                <small v-if="healthGoalBoard.focus.unit">{{ healthGoalBoard.focus.unit }}</small>
+              </div>
+              <div class="hg-focus-ft">
+                <span v-if="healthGoalBoard.focus.detail" class="hg-focus-detail">{{ healthGoalBoard.focus.detail }}</span>
+                <i v-if="healthGoalBoard.focus.badge" class="hg-badge">
+                  <span class="hg-badge-dot" aria-hidden="true">
+                    <svg class="ico solid check" viewBox="0 0 24 24" v-html="hgSolidIcon('check')" />
+                  </span>
+                  {{ healthGoalBoard.focus.badge }}
+                </i>
+              </div>
+            </button>
+          </div>
+
+          <div class="hg-sides" aria-label="方案目标明细">
+            <button
+              v-for="chip in healthGoalBoard.side"
+              :key="chip.key"
+              type="button"
+              class="hg-side"
+              :class="`tone-${chip.tone}`"
+              @click.stop="goGoalMetricDetail(chip.tone)"
+            >
+              <div class="hg-side-hd">
+                <span class="hg-side-ico" aria-hidden="true">
+                  <svg
+                    class="ico solid"
+                    viewBox="0 0 24 24"
+                    v-html="hgSolidIcon(chip.tone === 'bp' ? 'heart' : chip.tone === 'ex' ? 'walk' : chip.tone === 'glu' ? 'drop' : 'balance')"
+                  />
+                </span>
+                <em>{{ chip.label }}</em>
+              </div>
+              <b>{{ chip.primary }}</b>
+              <small v-if="chip.unit">{{ chip.unit }}</small>
+            </button>
           </div>
         </div>
       </section>
 
       <section class="l2" aria-labelledby="t-todo">
         <div class="l2hd">
-          <h3 id="t-todo">
-            今日待办
+          <button type="button" class="l2hd-main" id="t-todo" @click="goTodayTaskList">
+            <span class="l2hd-ico" aria-hidden="true">
+              <svg class="ico" viewBox="0 0 24 24" v-html="ICONS.calendar" />
+            </span>
+            <span class="l2hd-title">今日待办</span>
             <template v-if="(todayPlan?.totalTasks ?? 0) > 0">
               <span class="todo-count">{{ todayPlan?.doneTasks ?? 0 }}/{{ todayPlan?.totalTasks ?? 0 }}</span>
             </template>
-          </h3>
-          <button type="button" class="text-link todo-all-link" @click="router.push('/care-plan')">
+          </button>
+          <button type="button" class="text-link todo-all-link" @click="goTodayTaskList">
             查看全部 ›
           </button>
         </div>
@@ -2517,10 +3278,12 @@ async function offerScience() {
           v-if="planBrief"
           type="button"
           class="plan-chip-line"
-          @click="router.push('/care-plan')"
+          @click="goCarePlanOverview"
         >
-          <span>{{ planBrief.title }}<template v-if="planBrief.day"> · 第 {{ planBrief.day }} 天</template></span>
-          <em>详情 ›</em>
+          <span>
+            {{ planBrief.shortTitle || planBrief.title }}
+            <template v-if="planBrief.day"> · 第{{ planBrief.day }}天</template>
+          </span>
         </button>
 
         <van-loading v-if="planLoading" size="20px" vertical class="block-loading">加载中</van-loading>
@@ -2537,8 +3300,8 @@ async function offerScience() {
             role="button"
             tabindex="0"
             :aria-disabled="!!checkinBusyId && task.checkinStatus !== 'DONE'"
-            @click="onTodoToggle(task)"
-            @keydown.enter.prevent="onTodoToggle(task)"
+            @click="onTodoTitleTap(task)"
+            @keydown.enter.prevent="onTodoTitleTap(task)"
           >
             <span class="ck-wrap" aria-hidden="true">
               <span
@@ -2552,20 +3315,34 @@ async function offerScience() {
                 <svg v-if="task.checkinStatus === 'DONE'" class="ico" viewBox="0 0 24 24" v-html="ICONS.check" />
               </span>
             </span>
+            <span
+              class="todo-cat-ico"
+              :class="`cat-${carePlanCategoryTone(task.category, task.taskCode)}`"
+              aria-hidden="true"
+            >
+              <svg class="ico" viewBox="0 0 24 24" v-html="ICONS[todoCatIcon(task)] || ICONS.plan" />
+            </span>
             <span class="tx">
-              <b>{{ task.title }}</b>
-              <span>{{ taskStatusLine(task) }}</span>
+              <span class="todo-title-row">
+                <b>{{ task.title }}</b>
+                <i
+                  class="todo-cat"
+                  :class="`cat-${carePlanCategoryTone(task.category, task.taskCode)}`"
+                >{{ carePlanTaskCategoryLabel(task) }}</i>
+              </span>
+              <span class="todo-meta">{{ taskStatusLine(task) }}</span>
             </span>
             <button
               v-if="todoCtaLabel(task)"
               type="button"
               class="todo-cta"
+              :class="todoCtaKind(task)"
               :disabled="!!checkinBusyId"
               @click.stop="onTodoToggle(task)"
             >
               {{ todoCtaLabel(task) }}
             </button>
-            <span v-else class="todo-chev" aria-hidden="true">›</span>
+            <span v-else class="todo-done-tag" aria-hidden="true">完成</span>
           </div>
           <button
             v-if="todoHiddenCount > 0"
@@ -2579,124 +3356,102 @@ async function offerScience() {
         </template>
         <div v-else class="todo-empty">
           <p>今天暂无打卡任务，好好休息一下吧</p>
-          <button type="button" class="todo-empty-cta" @click="router.push('/care-plan')">
+          <button type="button" class="todo-empty-cta" @click="goCarePlanOverview">
             查看方案
           </button>
         </div>
       </section>
 
-      <section class="tool-section" aria-label="记录工具">
-        <div class="tool-hd">
-          <h3>记录工具</h3>
-          <button type="button" class="text-link" @click="router.push('/health')">更多 ›</button>
-        </div>
-        <div class="tool-row tool-row-nested">
-          <button
-            v-for="q in quickStrip"
-            :key="q.key"
-            type="button"
-            class="tool-item tool-card"
-            :class="q.tone"
-            @click="onQuickTap(q.key)"
-          >
-            <span class="tool-ico" aria-hidden="true">
-              <svg class="ico ico-solid" viewBox="0 0 24 24" v-html="TOOL_ICONS[q.icon] || ICONS[q.icon]" />
-            </span>
-            <em>{{ q.label }}</em>
-          </button>
-        </div>
+      <section class="plan-duo" aria-label="运动与饮食计划">
+        <button type="button" class="plan-duo-card ex" @click="goExercisePlan">
+          <div class="plan-duo-tx">
+            <div class="plan-duo-title">
+              <span class="plan-duo-ico" aria-hidden="true">
+                <svg class="ico" viewBox="0 0 24 24" v-html="ICONS.walk" />
+              </span>
+              <b>{{ homePlanCards.exercise.title }}</b>
+            </div>
+            <em>{{ homePlanCards.exercise.desc }}</em>
+            <span class="plan-duo-cta">查看计划 ›</span>
+          </div>
+          <img class="plan-duo-art sport" :src="sportRunnerImg" alt="" aria-hidden="true" />
+        </button>
+        <button type="button" class="plan-duo-card diet" @click="goDietPlan">
+          <div class="plan-duo-tx">
+            <div class="plan-duo-title">
+              <span class="plan-duo-ico" aria-hidden="true">
+                <svg class="ico" viewBox="0 0 24 24" v-html="ICONS.food" />
+              </span>
+              <b>{{ homePlanCards.diet.title }}</b>
+            </div>
+            <em>{{ homePlanCards.diet.desc }}</em>
+            <span class="plan-duo-cta">查看方案 ›</span>
+          </div>
+          <img class="plan-duo-art diet" :src="dietSaladImg" alt="" aria-hidden="true" />
+        </button>
       </section>
 
       <button
         type="button"
-        class="streak-card care-streak"
+        class="streak-card care-streak streak-incentive"
         :aria-label="streakDays > 0 ? `连续打卡 ${streakDays} 天` : '开始连续打卡'"
         @click="router.push('/achievements')"
       >
-        <span class="streak-ico streak-trophy" aria-hidden="true">
-          <svg viewBox="0 0 48 48" width="48" height="48">
-            <defs>
-              <linearGradient id="hxTrophyCup" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stop-color="#FDE68A" />
-                <stop offset="45%" stop-color="#FBBF24" />
-                <stop offset="100%" stop-color="#D97706" />
-              </linearGradient>
-              <linearGradient id="hxTrophyShine" x1="0%" y1="0%" x2="0%" y2="100%">
-                <stop offset="0%" stop-color="#fff" stop-opacity="0.7" />
-                <stop offset="100%" stop-color="#fff" stop-opacity="0" />
-              </linearGradient>
-              <linearGradient id="hxTrophyBase" x1="0%" y1="0%" x2="0%" y2="100%">
-                <stop offset="0%" stop-color="#F59E0B" />
-                <stop offset="100%" stop-color="#B45309" />
-              </linearGradient>
-            </defs>
-            <ellipse cx="24" cy="44" rx="12" ry="2.2" fill="#D97706" opacity="0.22" />
-            <path d="M16 8h16v2.5c0 6.2-3.4 11-8 11s-8-4.8-8-11V8z" fill="url(#hxTrophyCup)" />
-            <path d="M17.2 9.2h6.2c0.4 0 0.7 0.4 0.6 0.8l-1.4 8.2c-0.3 1.6-1.6 2.4-2.8 1.5-1-.7-1.4-2.1-1.2-3.6l1.6-6.9c0.1-.4.5-.7.9-.7z" fill="url(#hxTrophyShine)" />
-            <path d="M16 10H11.5C10.1 10 9 11.2 9 12.6c0 3.4 2.2 6.2 5.2 7.1" fill="none" stroke="#F59E0B" stroke-width="2.4" stroke-linecap="round" />
-            <path d="M32 10h4.5c1.4 0 2.5 1.2 2.5 2.6 0 3.4-2.2 6.2-5.2 7.1" fill="none" stroke="#D97706" stroke-width="2.4" stroke-linecap="round" />
-            <rect x="21.5" y="21" width="5" height="6" rx="1" fill="url(#hxTrophyBase)" />
-            <path d="M17 36h14l-1.5-7H18.5L17 36z" fill="url(#hxTrophyBase)" />
-            <rect x="15" y="36" width="18" height="4.5" rx="1.5" fill="#B45309" />
-            <rect x="15" y="36" width="18" height="2" rx="1" fill="#FBBF24" opacity="0.45" />
-          </svg>
-        </span>
-        <div class="streak-tx">
-          <b v-if="streakDays > 0">
-            连续打卡 <em class="streak-num">{{ streakDays }}</em> 天
-          </b>
-          <b v-else>开启连续打卡</b>
-          <span>{{ streakDays > 0 ? '再坚持可获健康勋章！' : '按方案完成待办开始累计' }}</span>
+        <div class="streak-incentive-hd">
+          <div class="streak-title-wrap">
+            <span class="streak-trophy" aria-hidden="true">
+              <svg class="ico" viewBox="0 0 24 24" v-html="ICONS.trophy" />
+            </span>
+            <div class="streak-tx">
+              <b v-if="streakDays > 0">连续打卡 {{ streakDays }} 天</b>
+              <b v-else>开启连续打卡</b>
+              <span>{{ streakWeek.tip }}</span>
+            </div>
+          </div>
         </div>
-        <span class="streak-chev" aria-hidden="true">›</span>
-        <span class="streak-gift" aria-hidden="true">
-          <svg viewBox="0 0 48 48" width="56" height="56">
-            <defs>
-              <linearGradient id="hxGiftBody" x1="0%" y1="0%" x2="0%" y2="100%">
-                <stop offset="0%" stop-color="#FB7185" />
-                <stop offset="100%" stop-color="#E11D48" />
-              </linearGradient>
-              <linearGradient id="hxGiftLid" x1="0%" y1="0%" x2="0%" y2="100%">
-                <stop offset="0%" stop-color="#FDA4AF" />
-                <stop offset="100%" stop-color="#F43F5E" />
-              </linearGradient>
-              <linearGradient id="hxGiftRibbon" x1="0%" y1="0%" x2="0%" y2="100%">
-                <stop offset="0%" stop-color="#FDE68A" />
-                <stop offset="100%" stop-color="#F59E0B" />
-              </linearGradient>
-            </defs>
-            <ellipse cx="24" cy="43.5" rx="13" ry="2" fill="#BE123C" opacity="0.18" />
-            <rect x="10" y="20" width="28" height="20" rx="3" fill="url(#hxGiftBody)" />
-            <rect x="10" y="20" width="28" height="6" fill="#fff" opacity="0.12" />
-            <rect x="21.5" y="20" width="5" height="20" fill="url(#hxGiftRibbon)" />
-            <rect x="8.5" y="13" width="31" height="9" rx="2.5" fill="url(#hxGiftLid)" />
-            <rect x="8.5" y="13" width="31" height="3.5" rx="1.5" fill="#fff" opacity="0.28" />
-            <rect x="21.5" y="13" width="5" height="9" fill="url(#hxGiftRibbon)" />
-            <path d="M24 13c-3.2-4.2-7.5-4.5-7.5-1.6 0 1.8 1.8 2.8 3.6 3.4L24 16l3.9-1.2c1.8-.6 3.6-1.6 3.6-3.4 0-2.9-4.3-2.6-7.5 1.6z" fill="url(#hxGiftRibbon)" />
-            <circle cx="16" cy="28" r="1.4" fill="#fff" opacity="0.35" />
-          </svg>
-        </span>
+        <div class="streak-week" aria-hidden="true">
+          <template v-for="(d, i) in streakWeek.days" :key="d.label">
+            <span class="sw-day" :class="{ on: d.filled, today: d.isToday }">
+              <i v-if="d.filled" class="sw-check">✓</i>
+              <template v-else>{{ d.label }}</template>
+            </span>
+            <i
+              v-if="i < streakWeek.days.length - 1"
+              class="sw-link"
+              :class="{ on: d.filled && streakWeek.days[i + 1]?.filled }"
+            />
+          </template>
+        </div>
       </button>
 
-      <nav class="archive-grid" aria-label="我的健康档案">
-        <button
-          v-for="link in archiveDock"
-          :key="link.key"
-          type="button"
-          class="archive-grid-item"
-          :class="{ warn: link.warn }"
-          @click="router.push(link.to)"
-        >
-          <span class="ag-ico" aria-hidden="true">
-            <svg class="ico" viewBox="0 0 24 24" v-html="ICONS[link.key === 'lab' ? 'report' : link.key === 'assess' ? 'clipboard' : 'plan']" />
-          </span>
-          <em class="ag-title">{{ link.key === 'lab' ? '检验报告' : link.label }}</em>
-          <span
-            v-if="link.key === 'lab' && labAbnormalCount > 0"
-            class="ag-badge"
-          >{{ labAbnormalCount }}异常</span>
-        </button>
-      </nav>
+      <section class="archive-block" aria-label="健康档案">
+        <div class="archive-hd">
+          <button type="button" class="archive-hd-main" @click="goArchiveHub">
+            <span class="archive-hd-ico" aria-hidden="true">
+              <svg class="ico" viewBox="0 0 24 24" v-html="ICONS.folder" />
+            </span>
+            <span>健康档案</span>
+          </button>
+          <button type="button" class="archive-more" @click="goArchiveHub">更多 ›</button>
+        </div>
+        <nav class="archive-grid" aria-label="健康档案入口">
+          <button
+            v-for="link in archiveDock"
+            :key="link.key"
+            type="button"
+            class="archive-grid-item"
+            :class="{ warn: link.warn }"
+            @click="router.push(link.to)"
+          >
+            <span class="ag-ico" aria-hidden="true">
+              <svg class="ico" viewBox="0 0 24 24" v-html="ICONS[link.key === 'lab' ? 'report' : link.key === 'assess' ? 'clipboard' : 'plan']" />
+            </span>
+            <em class="ag-title">{{ link.label }}</em>
+            <small v-if="link.warn" class="ag-pill">{{ link.sub }}</small>
+            <small v-else class="ag-sub">{{ link.sub }}</small>
+          </button>
+        </nav>
+      </section>
 
       <div v-if="intakeNeeded" class="assess">
         <div class="ai"><svg class="ic" viewBox="0 0 24 24" v-html="ICONS.clipboard" /></div>
@@ -2826,20 +3581,55 @@ async function offerScience() {
   --hx-sky: #1677FF;
   --hx-sky-soft: #e8f1ff;
   --hx-card-shadow: 0 4px 20px rgba(149, 157, 165, 0.08);
-  --hx-card-radius: 20px;
+  --hx-card-radius: 16px;
   --hx-ink: #333333;
   --hx-muted: #999999;
   --hx-page-bg: #f8faff;
+  --hx-gap-y: 10px;
   background: linear-gradient(180deg, #f0f5ff 0%, #f8faff 100%);
-  /*
-   * 底栏在 App 文档流中（非叠层 fixed），末卡不会被挡住；
-   * 仍留足尾部空隙，滑到底时「记录工具」与底栏之间有呼吸距。
-   */
-  padding-bottom: calc(28px + env(safe-area-inset-bottom, 0px));
+  /* 横向 12px；卡片不再叠加左右 margin，释放中间内容宽度 */
+  padding: 0 12px;
+  padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px));
 }
 .home.has-assess {
   /* 悬浮「初步评估」条 + 底栏呼吸距，保证档案三卡滑到底完整可见 */
-  padding-bottom: calc(145px + env(safe-area-inset-bottom, 0px));
+  padding-bottom: calc(148px + env(safe-area-inset-bottom, 0px));
+}
+
+/* Care：统一卡片左右贴齐页面 12px 边距，垂直间距 10px */
+.home.mode-care .l1,
+.home.mode-care .care-progress,
+.home.mode-care .l2,
+.home.mode-care .plan-duo,
+.home.mode-care .streak-card,
+.home.mode-care .archive-block,
+.home.mode-care .tool-section,
+.home.mode-care .assess {
+  margin-left: 0;
+  margin-right: 0;
+  width: 100%;
+  max-width: none;
+  box-sizing: border-box;
+}
+.home.mode-care .care-progress,
+.home.mode-care .l2,
+.home.mode-care .streak-card.care-streak,
+.home.mode-care .tool-section {
+  margin-top: var(--hx-gap-y);
+  padding: 12px 14px;
+  border-radius: var(--hx-card-radius);
+}
+.home.mode-care .l1 {
+  margin-top: 2px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: linear-gradient(135deg, #E8F8F2 0%, #F2FBF8 100%);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 4px 16px rgba(16, 185, 129, 0.06);
+}
+.home.mode-care .plan-duo,
+.home.mode-care .archive-block {
+  margin-top: var(--hx-gap-y);
 }
 .home::before {
   content: "";
@@ -2963,58 +3753,127 @@ async function offerScience() {
 }
 
 .free-hero {
-  margin: 4px 16px 0; padding: 8px 4px 4px;
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  position: relative;
+  margin: 4px 16px 0;
+  padding: 18px 16px 16px;
+  overflow: visible;
+  display: block;
+}
+.free-hero-tx {
+  position: relative;
+  z-index: 2;
+  max-width: 68%;
 }
 .free-hero-tx h1 {
   margin: 0 0 6px; font-size: 24px; font-weight: 800; color: var(--hx-ink); letter-spacing: -0.02em;
 }
-.free-hero-tx p { margin: 0; font-size: 13px; font-weight: 500; color: var(--hx-n-600); }
+.free-hero-tx p {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--hx-n-600);
+  white-space: nowrap;
+}
 .free-hero-art {
-  width: 64px; height: 64px; border-radius: 20px; flex: none;
-  background: linear-gradient(145deg, #ecfdf5, #d1fae5);
-  display: grid; place-items: center; font-size: 28px;
+  position: absolute;
+  right: 14px;
+  bottom: -10px;
+  width: 88px;
+  height: auto;
+  pointer-events: none;
+  z-index: 1;
+  display: block;
+  object-fit: contain;
+  user-select: none;
 }
 
-.free-vitals { margin: var(--hx-gap-y) 0 0; }
+.free-vitals {
+  position: relative;
+  z-index: 2;
+  margin: var(--hx-gap-y) 16px 0;
+}
+.free-vitals-card {
+  position: relative;
+  z-index: 2;
+  padding: 14px 14px 12px;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: var(--hx-card-shadow);
+}
 .free-vitals-hd {
   display: flex; align-items: center; justify-content: space-between;
-  padding: 0 16px 10px;
+  padding: 0 2px 12px;
 }
-.free-vitals-hd h2 { margin: 0; font-size: 16px; font-weight: 800; color: var(--hx-ink); }
+.free-vitals-hd h2 { margin: 0; font-size: 15px; font-weight: 800; color: var(--hx-ink); }
 .text-link {
   border: 0; background: none; padding: 0; font-size: 13px; font-weight: 700;
   color: var(--hx-brand); cursor: pointer; font-family: inherit;
 }
-.free-vitals-row {
-  display: flex; gap: 10px; overflow-x: auto; padding: 0 16px 4px;
-  scroll-snap-type: x mandatory; -webkit-overflow-scrolling: touch;
-  scrollbar-width: none;
+.text-link.muted { color: #94a3b8; font-weight: 600; }
+.free-vitals-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
 }
-.free-vitals-row::-webkit-scrollbar { display: none; }
-.fv-card {
-  flex: 0 0 118px; scroll-snap-align: start;
-  padding: 14px; border-radius: var(--hx-card-radius); border: 0;
-  background: #fff; box-shadow: var(--hx-card-shadow);
-  display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
-  text-align: left; cursor: pointer; font-family: inherit; color: inherit;
-  min-height: 118px;
+.fv-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 4px;
+  border: 0;
+  border-radius: 12px;
+  background: #F7F9FC;
+  text-align: center;
+  cursor: pointer;
+  font-family: inherit;
+  color: inherit;
+  -webkit-tap-highlight-color: transparent;
 }
-.fv-tag {
-  font-style: normal; font-size: 10px; font-weight: 700; padding: 2px 7px;
-  border-radius: 999px; margin-bottom: 6px;
+.fv-cell:active { transform: scale(0.96); }
+.fv-ico {
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  flex: none;
 }
-.fv-tag.ok { background: #ecfdf5; color: #059669; }
-.fv-tag.muted { background: #f3f4f6; color: #6b7280; }
-.fv-tag.warn { background: #fff7ed; color: #c2410c; }
-.fv-tag.danger { background: var(--hx-danger-bg); color: var(--hx-danger-text); }
+.fv-cell.w .fv-ico { background: #E8F3FF; }
+.fv-cell.b .fv-ico { background: #FFF2F0; }
+.fv-cell.s .fv-ico { background: #FFF7E8; }
+.fv-cell.m .fv-ico { background: #F5E8FF; }
+.fv-ico .ico-solid {
+  width: 22px;
+  height: 22px;
+  display: block;
+  fill: none;
+  stroke: none;
+  overflow: visible;
+}
+.fv-label {
+  font-style: normal;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--hx-n-700);
+  line-height: 1.2;
+}
 .fv-val {
-  font-size: 22px; font-weight: 900; letter-spacing: -0.03em; color: var(--hx-ink);
-  font-variant-numeric: tabular-nums; line-height: 1.1;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--hx-ink);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  min-height: 1.2em;
 }
-.fv-card.empty .fv-val { color: #9ca3af; }
-.fv-unit { font-size: 11px; font-weight: 600; color: var(--hx-n-500); }
-.fv-label { margin-top: auto; padding-top: 8px; font-size: 12px; font-weight: 700; color: var(--hx-n-700); }
+.fv-val small {
+  margin-left: 1px;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--hx-n-500);
+}
+.fv-cell.empty .fv-val { color: #94a3b8; font-weight: 700; font-size: 12px; }
 
 .streak-card {
   margin: var(--hx-gap-y) 16px 0; padding: 16px;
@@ -3027,11 +3886,36 @@ async function offerScience() {
 .streak-ico {
   width: 44px; height: 44px; border-radius: 14px; flex: none;
   background: rgba(255,255,255,0.7); display: grid; place-items: center; font-size: 22px;
+  color: #ea580c;
+}
+.streak-ico .ico {
+  width: 22px; height: 22px;
+  fill: none; stroke: currentColor; stroke-width: 1.7;
+  stroke-linecap: round; stroke-linejoin: round;
 }
 .streak-tx { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .streak-tx b { font-size: 15px; font-weight: 800; color: #9a3412; }
 .streak-tx span { font-size: 12px; font-weight: 500; color: #c2410c; }
 .streak-go { color: #c2410c; font-size: 18px; font-weight: 700; }
+.streak-card.free-streak {
+  padding: 14px 16px;
+  overflow: hidden;
+}
+.streak-card.free-streak .streak-ico {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.82);
+  color: #f97316;
+}
+.streak-trophy-art {
+  flex: none;
+  font-size: 42px;
+  line-height: 1;
+  filter: drop-shadow(0 4px 8px rgba(180, 83, 9, 0.22));
+  transform: translateY(1px);
+  user-select: none;
+}
 
 .trend-card {
   margin: var(--hx-gap-y) 16px 0; padding: 16px;
@@ -3042,7 +3926,9 @@ async function offerScience() {
   display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 8px;
 }
 .trend-hd h2 { margin: 0; font-size: 16px; font-weight: 800; color: var(--hx-ink); }
-.trend-hd span { font-size: 12px; font-weight: 700; color: var(--hx-brand); }
+.trend-hd span,
+.trend-meta-right { font-size: 12px; font-weight: 700; color: var(--hx-brand); }
+.trend-meta-right.muted { color: #94a3b8; font-weight: 600; }
 .trend-svg { width: 100%; height: auto; display: block; }
 .trend-line {
   fill: none; stroke: var(--hx-brand-accent); stroke-width: 2.5;
@@ -3052,6 +3938,60 @@ async function offerScience() {
 .trend-empty {
   margin: 12px 0 4px; font-size: 13px; font-weight: 500; color: var(--hx-n-500); text-align: center;
 }
+.trend-placeholder {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.trend-placeholder-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.trend-chip {
+  align-self: flex-start;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--hx-n-700);
+}
+.trend-placeholder-copy p {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--hx-n-500);
+}
+.trend-placeholder-stage {
+  position: relative;
+  min-height: 96px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #f3fbf8 0%, #f8fcfb 100%);
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+.trend-demo-svg {
+  position: absolute;
+  inset: 8px 0 0;
+  width: 100%;
+  height: calc(100% - 8px);
+  opacity: 0.95;
+  pointer-events: none;
+}
+.trend-cta {
+  position: relative;
+  z-index: 1;
+  border: 0;
+  border-radius: 999px;
+  padding: 8px 14px;
+  background: #fff;
+  color: var(--hx-brand-deep);
+  font-size: 13px;
+  font-weight: 700;
+  font-family: inherit;
+  box-shadow: 0 4px 14px rgba(15, 118, 110, 0.12);
+  cursor: pointer;
+}
+.trend-cta:active { transform: scale(0.97); }
 
 .join-cta {
   margin: var(--hx-gap-y) 16px 0; padding: 14px 16px; width: calc(100% - 32px);
@@ -3070,18 +4010,276 @@ async function offerScience() {
 
 .care-progress {
   margin: var(--hx-gap-y) 16px 0;
-  padding: 16px 18px;
+  padding: 12px 14px;
   border: 0;
-  border-radius: 24px;
+  border-radius: var(--hx-card-radius);
   background: #FFFFFF;
   box-shadow: 0 8px 24px rgba(149, 157, 165, 0.08);
   display: flex;
-  justify-content: space-between;
-  align-items: center;
+  flex-direction: column;
   gap: 12px;
-  cursor: pointer;
   box-sizing: border-box;
   overflow: visible;
+}
+.care-progress.health-goals {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.hg-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.hg-hd h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: #1A1A1A;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.health-goals .ico.solid {
+  fill: currentColor;
+  stroke: none;
+}
+.health-goals .ico.solid.check {
+  fill: none;
+}
+.hg-hd-ico {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: transparent;
+  color: #10B981;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.hg-hd-ico .ico {
+  width: 20px;
+  height: 20px;
+}
+.hg-status {
+  font-style: normal;
+  font-size: 12px;
+  font-weight: 600;
+  color: #10B981;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #ECFDF5;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.hg-status .ico {
+  width: 12px;
+  height: 12px;
+  color: #10B981;
+}
+.hg-body {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.hg-body.hg-board {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+}
+.hg-top {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin-bottom: 14px;
+}
+.hg-badge {
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 700;
+  color: #059669;
+  background: #ECFDF5;
+  border-radius: 999px;
+  padding: 2px 7px 2px 3px;
+  line-height: 1.3;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.hg-badge-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #10B981;
+  color: #fff;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.hg-badge-dot .ico {
+  width: 10px;
+  height: 10px;
+}
+.hg-focus {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  color: inherit;
+  -webkit-tap-highlight-color: transparent;
+}
+.hg-focus-hd {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.hg-focus-ico {
+  width: 18px;
+  height: 18px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  background: #E0F2FE;
+  color: #0EA5E9;
+  flex: none;
+}
+.hg-focus.tone-glu .hg-focus-ico {
+  background: transparent;
+  color: #0EA5E9;
+}
+.hg-focus.tone-bp .hg-focus-ico {
+  background: #FFF7ED;
+  color: #F97316;
+}
+.hg-focus.tone-weight .hg-focus-ico {
+  background: #ECFDF5;
+  color: #10B981;
+}
+.hg-focus.tone-ex .hg-focus-ico {
+  background: #ECFDF5;
+  color: #10B981;
+}
+.hg-focus-ico .ico {
+  width: 16px;
+  height: 16px;
+}
+.hg-focus-hd em {
+  font-style: normal;
+  font-size: 12px;
+  font-weight: 600;
+  color: #6B7280;
+}
+.hg-focus-val {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+}
+.hg-focus-val b {
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: #111827;
+  line-height: 1;
+}
+.hg-focus-val small {
+  font-size: 12px;
+  font-weight: 600;
+  color: #9CA3AF;
+}
+.hg-focus-ft {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.hg-focus-detail {
+  font-size: 12px;
+  font-weight: 500;
+  color: #86909C;
+  white-space: nowrap;
+}
+.hg-sides {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.hg-side {
+  min-width: 0;
+  background: #F7F9FC;
+  border-radius: 12px;
+  padding: 10px 6px;
+  border: 0;
+  cursor: pointer;
+  font-family: inherit;
+  color: inherit;
+  -webkit-tap-highlight-color: transparent;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 4px;
+}
+.hg-side-hd {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+}
+.hg-side-ico {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.hg-side.tone-weight .hg-side-ico { background: #ECFDF5; color: #10B981; }
+.hg-side.tone-bp .hg-side-ico { background: #FFF7ED; color: #F97316; }
+.hg-side.tone-ex .hg-side-ico { background: #ECFDF5; color: #10B981; }
+.hg-side.tone-glu .hg-side-ico { background: #E0F2FE; color: #0EA5E9; }
+.hg-side-ico .ico {
+  width: 13px;
+  height: 13px;
+}
+.hg-side em {
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 600;
+  color: #86909C;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.hg-side b {
+  font-size: 15px;
+  font-weight: 800;
+  color: #1F2937;
+  line-height: 1.25;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: visible;
+  text-overflow: clip;
+}
+.hg-side small {
+  font-size: 11px;
+  font-weight: 500;
+  color: #9CA3AF;
+  line-height: 1.2;
+  white-space: nowrap;
 }
 .care-progress-left {
   flex: 0 0 auto;
@@ -3094,9 +4292,7 @@ async function offerScience() {
   min-width: 0;
   display: flex;
   align-items: center;
-  justify-content: flex-end; /* 数据区靠右，落到红圈附近 */
-  padding-left: 8px;
-  padding-right: 2px;
+  justify-content: flex-start;
   overflow: visible;
 }
 .care-progress-head {
@@ -3104,21 +4300,20 @@ async function offerScience() {
   max-width: 100%;
   display: flex;
   align-items: flex-start;
-  justify-content: flex-end;
+  justify-content: flex-start;
   gap: 8px;
   position: relative;
-  margin-left: auto;
   overflow: visible;
 }
 .care-ring {
   position: relative;
-  width: 80px;
-  height: 80px;
+  width: 74px;
+  height: 74px;
   flex: none;
 }
 .care-ring-svg {
-  width: 80px;
-  height: 80px;
+  width: 74px;
+  height: 74px;
   display: block;
   overflow: visible;
 }
@@ -3133,6 +4328,10 @@ async function offerScience() {
   /* butt：弧长严格等于 pct；圆头由终点 tip 承担，避免 round 虚增长度 */
   stroke-linecap: butt;
   transition: stroke-dasharray 0.45s var(--hx-ease-std, ease);
+}
+.care-ring .goal-ring-prog.full {
+  /* 满环闭合：圆头衔接更平滑，且不再画 tip，避免 12 点白圈断点 */
+  stroke-linecap: round;
 }
 .care-ring .goal-ring-tip {
   fill: #10B981;
@@ -3150,14 +4349,14 @@ async function offerScience() {
   pointer-events: none;
 }
 .care-ring .ring-pct {
-  font-size: 22px;
-  font-weight: 700;
+  font-size: 18px;
+  font-weight: 800;
   letter-spacing: -0.04em;
   color: #1A1A1A;
   line-height: 1;
 }
 .care-ring .ring-hint {
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 500;
   color: #8C8C8C;
   line-height: 1;
@@ -3173,29 +4372,33 @@ async function offerScience() {
 }
 .care-goal-title {
   font-size: 14px;
-  font-weight: 600;
-  color: #555555;
+  font-weight: 700;
+  color: #1F2937;
   line-height: 1.3;
-  margin-bottom: 6px;
+  margin-bottom: 4px;
 }
 .care-remain-row {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 0;
+  gap: 2px;
   margin-left: 0;
 }
 .care-remain-label {
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 500;
-  color: #666666;
-  line-height: 1.15;
+  color: #8C8C8C;
+  line-height: 1.35;
   margin-bottom: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .care-remain-num {
-  font-size: 32px;
+  font-size: 26px;
   font-weight: 700;
-  letter-spacing: -0.04em;
+  letter-spacing: -0.03em;
   color: #1A1A1A;
   line-height: 1;
   display: inline-flex;
@@ -3217,7 +4420,7 @@ async function offerScience() {
   color: #999999;
   line-height: 1.35;
   max-width: 100%;
-  white-space: nowrap; /* 强制单行，对齐设计稿 */
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: clip;
 }
@@ -3251,6 +4454,73 @@ async function offerScience() {
   font-size: 14px;
   font-weight: 700;
   color: #1677FF;
+}
+.todo-progress-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 4px 0 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #F0FDF4 0%, #F8FAFC 100%);
+}
+.todo-progress-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.todo-progress-num {
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: #10B981;
+  line-height: 1;
+}
+.todo-progress-hint {
+  font-size: 11px;
+  font-weight: 500;
+  color: #6B7280;
+}
+.todo-progress-bar.only-plan {
+  justify-content: flex-start;
+}
+.todo-progress-bar.only-plan .plan-chip-pill {
+  max-width: 100%;
+  align-items: flex-start;
+  text-align: left;
+}
+.plan-chip-pill {
+  flex: none;
+  max-width: 58%;
+  border: 0;
+  border-radius: 999px;
+  padding: 6px 10px;
+  background: #FFFFFF;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.06);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  cursor: pointer;
+  font-family: inherit;
+  text-align: right;
+}
+.plan-chip-pill em {
+  font-style: normal;
+  font-size: 12px;
+  font-weight: 700;
+  color: #1F2937;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.plan-chip-pill span {
+  font-size: 11px;
+  font-weight: 600;
+  color: #10B981;
 }
 .plan-chip-line {
   width: 100%;
@@ -3306,45 +4576,112 @@ async function offerScience() {
 }
 .todo-cta {
   flex: none;
-  height: 32px;
-  padding: 0 14px;
-  border: 0;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid transparent;
   border-radius: 999px;
   background: #1677FF;
   color: #fff;
-  font-size: 14px;
+  font-size: 12px;
   font-weight: 600;
   font-family: inherit;
   cursor: pointer;
   white-space: nowrap;
-  box-shadow: 0 2px 8px rgba(22, 119, 255, 0.25);
-  transition: all 0.2s ease;
+  box-shadow: none;
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+.todo-cta.record {
+  background: #E8F3FF;
+  color: #1677FF;
+  border-color: transparent;
+  box-shadow: none;
+}
+.todo-cta.act {
+  background: #F0FBF7;
+  color: #10B981;
+  border-color: #A7F3D0;
 }
 .todo-cta:disabled { opacity: 0.55; cursor: default; }
-@media (hover: hover) {
-  .todo-cta:not(:disabled):hover {
-    transform: scale(1.02);
-    box-shadow: 0 4px 12px rgba(22, 119, 255, 0.35);
-  }
-}
 .todo-cta:not(:disabled):active { transform: scale(0.98); }
+.todo-done-tag {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: #9CA3AF;
+  padding-left: 4px;
+}
+.todo-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.todo-cat {
+  font-style: normal;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  background: #F3F4F6;
+  color: #6B7280;
+}
+.todo-cat.cat-exercise { background: #ECFDF5; color: #059669; }
+.todo-cat.cat-diet { background: #FFF7ED; color: #C2410C; }
+.todo-cat.cat-water { background: #EFF6FF; color: #2563EB; }
+.todo-cat.cat-med { background: #F5F3FF; color: #7C3AED; }
+.todo-cat.cat-sleep { background: #EEF2FF; color: #4F46E5; }
+.todo-cat.cat-mood { background: #FDF2F8; color: #DB2777; }
+.todo-cat.cat-other { background: #F3F4F6; color: #6B7280; }
 
 .mode-care .l2 {
   border: 0;
-  border-radius: 20px;
-  padding: 16px 16px 8px;
+  border-radius: var(--hx-card-radius);
+  padding: 12px 14px 6px;
   background: #FFFFFF;
   box-shadow: var(--hx-card-shadow);
 }
 .mode-care .l2hd {
   align-items: center;
 }
-.mode-care .l2hd h3 {
-  font-size: 18px;
-  font-weight: 600;
+.mode-care .l2hd h3,
+.mode-care .l2hd-main {
+  font-size: 16px;
+  font-weight: 700;
   color: #1A1A1A;
   display: flex;
-  align-items: baseline;
+  align-items: center;
+  gap: 6px;
+}
+.l2hd-main {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font-family: inherit;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+.l2hd-title {
+  font: inherit;
+  color: inherit;
+}
+.l2hd-ico {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: #ECFDF5;
+  color: #10B981;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.l2hd-ico .ico {
+  width: 13px;
+  height: 13px;
 }
 .mode-care .l2hd .todo-all-link,
 .mode-care .l2hd .text-link {
@@ -3356,20 +4693,69 @@ async function offerScience() {
   border-top: 0;
   border-bottom: 1px solid #F3F4F6;
   margin-top: 0;
-  padding: 12px 0;
-  gap: 12px;
+  padding: 11px 0;
+  gap: 8px;
 }
 .mode-care .todo:last-of-type { border-bottom: 0; }
+.todo-cat-ico {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  background: #F3F4F6;
+  color: #6B7280;
+}
+.todo-cat-ico .ico {
+  width: 14px;
+  height: 14px;
+}
+.todo-cat-ico.cat-exercise { background: #ECFDF5; color: #059669; }
+.todo-cat-ico.cat-diet { background: #FFF7ED; color: #C2410C; }
+.todo-cat-ico.cat-water { background: #EFF6FF; color: #2563EB; }
+.todo-cat-ico.cat-med { background: #F5F3FF; color: #7C3AED; }
+.todo-cat-ico.cat-sleep { background: #EEF2FF; color: #4F46E5; }
+.todo-cat-ico.cat-mood { background: #FDF2F8; color: #DB2777; }
+.todo-cat-ico.cat-other { background: #F3F4F6; color: #6B7280; }
+.todo-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+}
+.todo-title-row b {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.todo-title-row .todo-cat {
+  flex: none;
+}
+.mode-care .todo .tx {
+  flex: 1 1 auto;
+  min-width: 0;
+}
 .mode-care .todo .tx b {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 700;
   color: #1F2937;
+  display: block;
+  -webkit-line-clamp: unset;
+  line-clamp: unset;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.mode-care .todo .tx span {
+.mode-care .todo .tx .todo-meta {
   margin-top: 2px;
   font-size: 12px;
   font-weight: 500;
-  color: #9CA3AF;
+  color: #86909C;
+  display: block;
 }
 .mode-care .todo.done .tx b {
   color: #9CA3AF;
@@ -3383,15 +4769,20 @@ async function offerScience() {
   opacity: 1;
 }
 .mode-care .ck-wrap {
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
 }
 .mode-care .ck {
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   border: 2px solid #D1D5DB;
   box-shadow: none;
   background: #fff;
+}
+.mode-care .todo-cta {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
 }
 .mode-care .ck.on {
   border-color: #1677FF;
@@ -3438,17 +4829,148 @@ async function offerScience() {
   background: #FFFFFF;
   box-shadow: 0 8px 24px rgba(149, 157, 165, 0.08);
 }
+.plan-duo {
+  margin: var(--hx-gap-y) 16px 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.plan-duo-card {
+  position: relative;
+  overflow: hidden;
+  min-height: 128px;
+  height: 100%;
+  border: 0;
+  border-radius: 16px;
+  padding: 12px 14px;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  box-shadow: 0 6px 16px rgba(149, 157, 165, 0.08);
+  box-sizing: border-box;
+}
+.plan-duo-card.ex {
+  background: linear-gradient(135deg, #E8F9F2 0%, #F4FCF9 100%);
+}
+.plan-duo-card.diet {
+  background: linear-gradient(135deg, #EBF4FF 0%, #F5F9FF 100%);
+}
+.plan-duo-tx {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 68%;
+  height: 100%;
+}
+.plan-duo-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.plan-duo-ico {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.plan-duo-card.ex .plan-duo-ico {
+  background: rgba(16, 185, 129, 0.14);
+  color: #059669;
+}
+.plan-duo-card.diet .plan-duo-ico {
+  background: rgba(22, 119, 255, 0.12);
+  color: #1677FF;
+}
+.plan-duo-ico .ico {
+  width: 13px;
+  height: 13px;
+}
+.plan-duo-tx b {
+  font-size: 15px;
+  font-weight: 800;
+  color: #1F2937;
+}
+.plan-duo-tx em {
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 500;
+  color: #6B7280;
+  line-height: 1.4;
+  min-height: calc(11px * 1.4 * 2);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+.plan-duo-cta {
+  margin-top: auto;
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: #fff;
+  background: #10B981;
+}
+.plan-duo-card.diet .plan-duo-cta {
+  background: #1677FF;
+  color: #fff;
+}
+.plan-duo-art {
+  position: absolute;
+  pointer-events: none;
+  z-index: 1;
+  height: auto;
+  display: block;
+  object-fit: contain;
+  user-select: none;
+}
+.plan-duo-art.sport {
+  right: 4px;
+  bottom: 0;
+  width: 72px;
+}
+.plan-duo-art.diet {
+  right: 6px;
+  bottom: 4px;
+  width: 76px;
+}
+.tool-section.tool-compact {
+  padding: 12px 14px 10px;
+  border-radius: 16px;
+  box-shadow: 0 4px 14px rgba(149, 157, 165, 0.06);
+}
 .tool-hd {
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 0 0 14px;
 }
+.tool-compact .tool-hd {
+  padding: 0 0 8px;
+}
 .tool-hd h3 {
   margin: 0;
   font-size: 16px;
   font-weight: 700;
   color: #333333;
+}
+.tool-compact .tool-hd h3 {
+  font-size: 14px;
+  font-weight: 700;
+  color: #4B5563;
 }
 .tool-hd .text-link {
   font-size: 12px;
@@ -3459,6 +4981,31 @@ async function offerScience() {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 12px;
+}
+.tool-compact .tool-row {
+  gap: 6px;
+}
+.tool-compact .tool-item {
+  padding: 6px 0 4px;
+  border-radius: 12px;
+  box-shadow: none;
+  background: transparent;
+}
+.tool-compact .tool-ico {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+}
+.tool-compact .tool-ico .ico,
+.tool-compact .tool-ico .ico-solid {
+  width: 24px;
+  height: 24px;
+}
+.tool-compact .tool-item em {
+  margin-top: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #4B5563;
 }
 .streak-gift {
   flex: none;
@@ -3531,37 +5078,56 @@ async function offerScience() {
   line-height: 1.2;
 }
 
-/* Care：健管师卡 —— 上下分层、紧凑有呼吸感 */
+/* Care：顶栏透明融入页面渐变；健管师卡独立薄荷绿卡片 */
+.care-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0 10px;
+  background: transparent;
+  position: relative;
+  z-index: 1;
+}
+.care-topbar .brand { gap: 6px; }
+.care-topbar .mark {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: linear-gradient(145deg, #40a9ff, #1677FF);
+  font-size: 11px;
+}
+.care-topbar .name {
+  font-size: 15px;
+  font-weight: 800;
+  color: #1A1A1A;
+}
+.care-topbar .name em { color: #1677FF; }
+
 .l1 {
-  margin: 12px 16px 0;
-  padding: 16px 20px;
-  border-radius: 24px;
-  background: linear-gradient(135deg, #e8fbf5 0%, #ffffff 100%);
+  margin: 8px 16px 0;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: linear-gradient(135deg, #E8F8F2 0%, #F2FBF8 100%);
   color: var(--hx-ink);
-  box-shadow: 0 4px 18px rgba(149, 157, 165, 0.06);
+  box-shadow: 0 4px 16px rgba(16, 185, 129, 0.06);
   position: relative;
   overflow: hidden;
-  border: 0;
+  border: 1px solid rgba(255, 255, 255, 0.85);
 }
 .l1-soft::before,
 .l1-soft::after { display: none; }
 
-.l1-brand {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 14px;
+.l1-deco {
+  position: absolute;
+  right: -6px;
+  bottom: -10px;
+  width: 128px;
+  height: 72px;
+  opacity: 0.1;
+  pointer-events: none;
+  z-index: 0;
 }
-.l1-brand .brand { gap: 6px; }
-.l1-brand .mark {
-  width: 26px; height: 26px; border-radius: 8px;
-  background: linear-gradient(145deg, #40a9ff, #1677FF);
-  font-size: 13px;
-}
-.l1-brand .name {
-  font-size: 17px; font-weight: 800; color: #1A1A1A;
-}
-.l1-brand .name em { color: #1677FF; }
 .l1-brand-actions {
   display: flex; align-items: center; gap: 8px; min-width: 0;
 }
@@ -3571,7 +5137,7 @@ async function offerScience() {
   gap: 4px;
   max-width: 148px;
   min-width: 0;
-  height: 32px;
+  height: 28px;
   padding: 0 10px;
   border: 1px solid rgba(255, 255, 255, 0.9);
   border-radius: 999px;
@@ -3610,7 +5176,7 @@ async function offerScience() {
 }
 .l1-iconbtn {
   position: relative;
-  width: 32px; height: 32px;
+  width: 28px; height: 28px;
   border: 0; border-radius: 50%;
   background: rgba(255, 255, 255, 0.88);
   color: #1A1A1A;
@@ -3627,6 +5193,8 @@ async function offerScience() {
 }
 
 .l1-soft .in {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3637,7 +5205,7 @@ async function offerScience() {
   position: relative;
   flex: none;
   align-self: center;
-  width: 56px; height: 56px;
+  width: 44px; height: 44px;
   background: #e6f4ff;
   border: 2px solid #fff;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
@@ -3654,7 +5222,7 @@ async function offerScience() {
   content: "";
   position: absolute;
   right: -1px; bottom: -1px;
-  width: 14px; height: 14px;
+  width: 11px; height: 11px;
   border-radius: 50%;
   background: #10B981;
   border: 2px solid #fff;
@@ -3664,8 +5232,8 @@ async function offerScience() {
 .l1-soft .mid {
   flex: 1;
   min-width: 0;
-  margin-left: 12px;
-  padding-right: 10px;
+  margin-left: 10px;
+  padding-right: 8px;
   text-align: left;
 }
 .l1-soft .nm {
@@ -3679,7 +5247,7 @@ async function offerScience() {
 }
 .l1-soft .nm b {
   color: #1A1A1A;
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 800;
   letter-spacing: -0.02em;
   white-space: nowrap;
@@ -3690,12 +5258,12 @@ async function offerScience() {
   display: inline-flex;
   align-items: center;
   flex: none;
-  height: 20px;
-  padding: 0 8px;
+  height: 18px;
+  padding: 0 7px;
   border-radius: 999px;
   background: #E8FFEA;
   color: #00B42A;
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
@@ -3705,11 +5273,26 @@ async function offerScience() {
 .l1-soft .role-inline { display: none; }
 .l1-soft .l1sub {
   gap: 4px;
-  margin-top: 6px;
+  margin-top: 2px;
   display: flex;
   align-items: center;
   flex-wrap: nowrap;
   min-width: 0;
+}
+.l1-soft .say.online {
+  color: #4E5969;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.l1-soft .online-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #10B981;
+  flex: none;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.16);
 }
 .l1-soft .st {
   font-size: 12px;
@@ -3722,19 +5305,19 @@ async function offerScience() {
 .l1-soft .say {
   font-size: 12px;
   font-weight: 500;
-  color: #86909C;
+  color: #4E5969;
   min-width: 0;
   line-height: 1.3;
 }
 .l1-soft .act {
-  background: #fff;
-  color: #00B578;
-  border: 1px solid #F0F0F0;
-  border-radius: 99px;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.04);
+  background: #FFFFFF;
+  color: #10B981;
+  border: 0;
+  border-radius: 999px;
+  box-shadow: 0 2px 8px rgba(16, 185, 129, 0.12);
   height: auto;
-  min-height: 30px;
-  padding: 5px 12px;
+  min-height: 0;
+  padding: 7px 14px;
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
@@ -3742,6 +5325,12 @@ async function offerScience() {
   align-self: center;
   margin-left: 4px;
   transition: all 0.2s ease;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.l1-soft .act .van-icon {
+  flex: none;
 }
 .l1-soft .act:disabled { opacity: 0.7; }
 @media (hover: hover) {
@@ -3752,37 +5341,120 @@ async function offerScience() {
 }
 .l1-soft .act:not(:disabled):active { transform: scale(0.98); }
 .streak-card.care-streak {
-  padding: 16px 24px;
-  border-radius: 20px;
+  padding: 12px 14px;
+  border-radius: 16px;
   border: 0;
-  background: linear-gradient(90deg, #F0FDF4 0%, #FFFFFF 100%);
-  box-shadow: 0 8px 24px rgba(149, 157, 165, 0.08);
-  gap: 12px;
+  background: #FFFFFF;
+  box-shadow: 0 6px 18px rgba(149, 157, 165, 0.07);
+  gap: 10px;
   justify-content: flex-start;
-  align-items: center;
+  align-items: stretch;
+  flex-direction: column;
 }
-.streak-card.care-streak .streak-ico,
-.streak-card.care-streak .streak-trophy {
-  width: 48px;
-  height: 48px;
-  border-radius: 0;
-  background: transparent;
-  padding: 0;
+.streak-incentive-hd {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+}
+.streak-title-wrap {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.streak-trophy {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: #FFFBEB;
+  color: #D97706;
   display: grid;
   place-items: center;
+  flex: none;
+  margin-top: 1px;
+}
+.streak-trophy .ico {
+  width: 16px;
+  height: 16px;
+}
+.streak-incentive-hd b {
+  font-size: 14px;
+  font-weight: 700;
+  color: #1A1A1A;
+}
+.streak-bubble {
+  flex: none;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #ECFDF5;
+  color: #059669;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+.streak-week {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 0;
+  margin-top: 2px;
+}
+.sw-day {
+  position: relative;
+  z-index: 1;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 50%;
+  background: #F3F4F6;
+  color: #9CA3AF;
+  font-size: 11px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid transparent;
+  box-sizing: border-box;
+}
+.sw-link {
+  flex: 1 1 auto;
+  height: 2px;
+  min-width: 4px;
+  margin: 0 2px;
+  border-radius: 999px;
+  background: #E5E7EB;
+  font-style: normal;
+}
+.sw-link.on {
+  background: #10B981;
+}
+.sw-day.on {
+  background: #10B981;
+  color: #fff;
+  border-color: #10B981;
+}
+.sw-day.today:not(.on) {
+  background: #fff;
+  color: #10B981;
+  border-color: #A7F3D0;
+}
+.sw-check {
+  font-style: normal;
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1;
+}
+.streak-tip {
+  display: none;
+}
+.streak-card.care-streak .streak-ico {
+  display: none;
 }
 .streak-card.care-streak .streak-trophy {
-  animation: streakTrophyFloat 3.2s ease-in-out infinite;
-}
-.streak-card.care-streak .streak-trophy svg {
-  display: block;
-  filter: drop-shadow(0 4px 8px rgba(217, 119, 6, 0.28));
-  transition: transform 0.2s ease;
-}
-@media (hover: hover) {
-  .streak-card.care-streak:hover .streak-trophy {
-    animation: streakTrophyWiggle 0.7s ease-in-out;
-  }
+  display: grid;
 }
 @keyframes streakTrophyFloat {
   0%, 100% { transform: translateY(0); }
@@ -3796,50 +5468,41 @@ async function offerScience() {
 .streak-card.care-streak .streak-tx {
   flex: 1;
   min-width: 0;
-  gap: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 .streak-card.care-streak .streak-tx b {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 700;
   color: #1A1A1A;
   line-height: 1.3;
 }
 .streak-card.care-streak .streak-num {
   font-style: normal;
-  font-size: 20px;
+  font-size: 18px;
   font-weight: 800;
-  color: #F59E0B;
+  color: #10B981;
   letter-spacing: -0.02em;
   margin: 0 1px;
 }
 .streak-card.care-streak .streak-tx span {
   display: block;
-  margin-top: 4px;
+  margin-top: 0;
   font-size: 12px;
   font-weight: 500;
-  color: #9CA3AF;
+  color: #86909C;
   line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.streak-card.care-streak .streak-chev {
-  flex: none;
-  color: #9CA3AF;
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1;
-  padding: 0;
-  margin-right: -2px;
+.streak-incentive-hd .streak-bubble {
+  display: none;
 }
+.streak-card.care-streak .streak-chev,
 .streak-card.care-streak .streak-gift {
-  flex: none;
-  width: 56px;
-  height: 56px;
-  margin-left: 2px;
-  transform: rotate(8deg);
-  animation: streakGiftBob 2.8s ease-in-out infinite;
-}
-.streak-card.care-streak .streak-gift svg {
-  width: 56px;
-  height: 56px;
+  display: none;
 }
 @keyframes streakGiftBob {
   0%, 100% { transform: rotate(8deg) translateY(0); }
@@ -3850,43 +5513,96 @@ async function offerScience() {
   .streak-card.care-streak .streak-trophy { animation: none; }
 }
 
+.archive-block {
+  margin: var(--hx-gap-y) 16px 0;
+}
+.archive-hd {
+  margin: 0 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.archive-hd h3,
+.archive-hd-main {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: #1A1A1A;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.archive-hd-main {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font-family: inherit;
+  -webkit-tap-highlight-color: transparent;
+}
+.archive-hd-ico {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: #ECFDF5;
+  color: #10B981;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.archive-hd-ico .ico {
+  width: 13px;
+  height: 13px;
+}
+.archive-more {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  color: #999999;
+  cursor: pointer;
+}
 .archive-grid {
-  margin: var(--hx-gap-y) 16px 8px;
+  margin: 0;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-  width: calc(100% - 32px);
+  gap: 10px;
+  width: 100%;
   box-sizing: border-box;
 }
 .archive-grid-item {
   position: relative;
   min-width: 0;
   border: 0;
-  border-radius: 20px;
+  border-radius: 14px;
   background: #FFFFFF;
-  box-shadow: var(--hx-card-shadow);
-  min-height: 112px;
-  padding: 14px 8px 12px;
+  box-shadow: 0 4px 14px rgba(149, 157, 165, 0.06);
+  min-height: 0;
+  padding: 12px 8px 12px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 6px;
   cursor: pointer;
   font-family: inherit;
   color: #333333;
   box-sizing: border-box;
-  transition: all 0.2s ease;
+  transition: transform 0.15s ease;
+  text-align: center;
 }
 .archive-grid-item:active {
   background-color: #f9f9f9;
   transform: scale(0.98);
 }
 .archive-grid-item .ag-ico {
-  width: 48px;
-  height: 48px;
-  border-radius: 16px;
-  background: #E6FFFB;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: #E8F8F2;
   color: #00B578;
   display: flex;
   justify-content: center;
@@ -3894,38 +5610,51 @@ async function offerScience() {
   flex: none;
 }
 .archive-grid-item:nth-child(2) .ag-ico {
-  background: #FFF1F0;
-  color: #CF1322;
+  background: #E8F3FF;
+  color: #1677FF;
 }
 .archive-grid-item:nth-child(3) .ag-ico {
   background: #E6FFFB;
   color: #08979C;
 }
-.archive-grid-item .ag-ico .ico { width: 22px; height: 22px; }
+.archive-grid-item .ag-ico .ico { width: 20px; height: 20px; }
 .archive-grid-item.warn .ag-ico { background: #FFF1F0; color: #CF1322; }
 .archive-grid-item .ag-title {
   font-style: normal;
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 700;
   text-align: center;
   line-height: 1.3;
   max-width: 100%;
-  color: #333333;
-  word-break: break-word;
+  color: #1F2937;
+  white-space: nowrap;
 }
-.archive-grid-item .ag-badge {
+.archive-grid-item .ag-sub {
+  font-size: 11px;
+  font-weight: 500;
+  color: #8C8C8C;
+  line-height: 1.3;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.archive-grid-item .ag-pill {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  margin-top: 2px;
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 1;
-  padding: 3px 7px;
+  padding: 2px 7px;
   border-radius: 999px;
-  background: #FEE2E2;
-  color: #DC2626;
+  background: #FFF1F0;
+  color: #CF1322;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.3;
   white-space: nowrap;
+}
+.archive-grid-item .ag-badge {
+  display: none;
 }
 .l1::before,
 .l1::after { display: none; }
@@ -3984,24 +5713,27 @@ async function offerScience() {
 .l1 .act {
   flex: none;
   height: auto;
-  min-height: 32px;
-  padding: 6px 16px;
-  border-radius: 99px;
-  border: 1px solid #F0F0F0;
+  min-height: 0;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 0;
   cursor: pointer;
-  background: #fff;
-  color: #00B578;
-  font-size: 13px;
+  background: #FFFFFF;
+  color: #10B981;
+  font-size: 12px;
   font-weight: 600;
   font-family: inherit;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.04);
+  box-shadow: 0 2px 8px rgba(16, 185, 129, 0.12);
   transition: transform 0.15s ease, box-shadow 0.15s ease;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 .l1.l1-soft .act {
-  background: #fff;
-  color: #00B578;
-  border: 1px solid #F0F0F0;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.04);
+  background: #FFFFFF;
+  color: #10B981;
+  border: 0;
+  box-shadow: 0 2px 8px rgba(16, 185, 129, 0.12);
   transition: all 0.2s ease;
 }
 .l1 .act { transition: all 0.2s ease; }
@@ -4009,7 +5741,7 @@ async function offerScience() {
   .l1.l1-soft .act:not(:disabled):hover,
   .l1 .act:not(:disabled):hover {
     transform: scale(1.02);
-    box-shadow: 0 4px 12px rgba(0, 181, 120, 0.16);
+    box-shadow: 0 4px 12px rgba(16, 185, 129, 0.18);
   }
 }
 .l1 .act:active { transform: scale(0.98); }
@@ -4133,35 +5865,53 @@ async function offerScience() {
 }
 
 .life-quick {
-  margin: var(--hx-gap-y) 16px 0; display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;
-  padding: 16px 10px; border-radius: var(--hx-card-radius); background: #fff;
+  margin: var(--hx-gap-y) 16px 0;
+  padding: 14px 12px 12px;
+  border-radius: var(--hx-card-radius);
+  background: #fff;
   box-shadow: var(--hx-card-shadow);
+}
+.life-quick-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px 12px;
+}
+.life-quick-hd h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--hx-ink);
+}
+.life-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
 }
 .life-quick-item {
   display: flex; flex-direction: column; align-items: center; gap: 8px;
-  padding: 6px 4px; border: 0; border-radius: 14px; background: transparent;
-  cursor: pointer; font-family: inherit; color: #64748b;
+  padding: 4px 2px 2px; border: 0; border-radius: 14px; background: transparent;
+  cursor: pointer; font-family: inherit; color: #475569;
   transition: transform 0.15s var(--hx-ease-std), color 0.15s ease;
   -webkit-tap-highlight-color: transparent;
 }
-.life-quick-item:active { transform: scale(0.94); color: var(--hx-brand); }
+.life-quick-item:active { transform: scale(0.94); }
 .life-quick-ico {
-  width: 44px; height: 44px; border-radius: 14px;
+  width: 46px; height: 46px; border-radius: 12px;
   display: grid; place-items: center;
 }
-.life-quick-item:nth-child(1) .life-quick-ico {
-  background: #ecfdf5; color: #059669;
+.life-quick-item.t-diet .life-quick-ico { background: #FFF4E8; }
+.life-quick-item.t-water .life-quick-ico { background: #EAF2FF; }
+.life-quick-item.t-sleep .life-quick-ico { background: #F3E8FF; }
+.life-quick-item.t-mood .life-quick-ico { background: #FFF7E0; }
+.life-quick-ico .ico-solid {
+  width: 26px;
+  height: 26px;
+  display: block;
+  fill: none;
+  stroke: none;
+  overflow: visible;
 }
-.life-quick-item:nth-child(2) .life-quick-ico {
-  background: #eff6ff; color: #2563eb;
-}
-.life-quick-item:nth-child(3) .life-quick-ico {
-  background: #f5f3ff; color: #7c3aed;
-}
-.life-quick-item:nth-child(4) .life-quick-ico {
-  background: #fff7ed; color: #ea580c;
-}
-.life-quick-ico .ico { width: 22px; height: 22px; stroke-width: 1.7; }
 .life-quick-item em {
   font-style: normal; font-size: 12px; font-weight: 700; letter-spacing: 0.01em;
   color: inherit;

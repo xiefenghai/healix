@@ -3,10 +3,6 @@ import { api } from './http'
 import { fetchAllergySummary, formatAllergyBrief, type AllergyBrief } from './allergy'
 import { palette } from './palette'
 import {
-  PRESENT_ILLNESS_SHORT_LABEL,
-  presentIllnessDisplayLabel,
-} from './intake'
-import {
   formatFamilyHistoryTag,
   type FamilyHistoryEntry,
 } from './family-history-options'
@@ -15,7 +11,6 @@ import {
   formatSurgeryEntry,
   pastHistoryHasContent,
   resolvePastHistoryFromContent,
-  serializePastHistory,
 } from './past-history-options'
 import { normalizeLifestyle } from './lifestyle-options'
 import { parsePlanSummarySections } from './care-plan-summary'
@@ -58,6 +53,8 @@ type LabItem = {
   valueText?: string
   unit?: string
   abnormalFlag?: string
+  refLow?: number | null
+  refHigh?: number | null
 }
 
 type LabReport = {
@@ -102,7 +99,10 @@ export type LabPreviewRow = {
   name: string
   value: string
   flag?: string
+  /** 参考区间文案，如「< 5.20 mmol/L」 */
+  refText?: string
   tone?: 'danger' | 'warn' | 'muted'
+  abnormal?: boolean
 }
 
 export type PlanColumn = {
@@ -317,6 +317,30 @@ function labValueText(item: LabItem) {
     return item.unit ? `${text} ${item.unit}` : text
   }
   return item.valueText?.trim() || '—'
+}
+
+function formatLabRefNum(n: number) {
+  if (Number.isInteger(n)) return String(n)
+  const rounded = Math.round(n * 100) / 100
+  return String(rounded)
+}
+
+/** 与化验页一致：有上下限 / 仅上限 / 仅下限 */
+function labRefText(item: LabItem): string {
+  const low = item.refLow
+  const high = item.refHigh
+  const unit = item.unit?.trim() || ''
+  const unitSuffix = unit ? ` ${unit}` : ''
+  if (low != null && high != null && !Number.isNaN(Number(low)) && !Number.isNaN(Number(high))) {
+    return `${formatLabRefNum(Number(low))} ~ ${formatLabRefNum(Number(high))}${unitSuffix}`
+  }
+  if (high != null && !Number.isNaN(Number(high)) && (low == null || Number.isNaN(Number(low)))) {
+    return `< ${formatLabRefNum(Number(high))}${unitSuffix}`
+  }
+  if (low != null && !Number.isNaN(Number(low)) && (high == null || Number.isNaN(Number(high)))) {
+    return `> ${formatLabRefNum(Number(low))}${unitSuffix}`
+  }
+  return ''
 }
 
 function reportTime(report: LabReport) {
@@ -539,32 +563,41 @@ export function usePersonaHealthSnapshot(peopleId: Ref<string> | ComputedRef<str
       activeMeds.value = activeRows.map(mapMed)
       stoppedMedCount.value = stoppedRows.length
 
-      // —— 病史 ——
+      // —— 病史（摘要卡只展示既往/家族/手术外伤；吸烟饮酒仍写入供生活习惯维度复用）——
       const content = (archive?.contentJson || {}) as Record<string, unknown>
-      const illnessCodes = Array.isArray(content.presentIllness)
-        ? (content.presentIllness as string[]).filter((c) => c && c !== 'NONE')
-        : []
-      const illnessOther =
-        typeof content.presentIllnessOther === 'string' && content.presentIllnessOther !== '已采集'
-          ? content.presentIllnessOther.trim()
-          : ''
-      const illnessChips = illnessCodes.map((code) =>
-        presentIllnessDisplayLabel(code, PRESENT_ILLNESS_SHORT_LABEL[code] || code),
-      )
-      if (illnessOther) illnessChips.push(illnessOther)
 
       const past = resolvePastHistoryFromContent(content)
+      const diseaseChips = past.diseases.map(formatDiseaseEntry).filter(Boolean)
+      const surgeryChips = past.surgeries.map(formatSurgeryEntry).filter(Boolean)
       let pastValue = ''
       let pastChips: string[] | undefined
+      let pastEmpty = true
       if (past.status === 'none') {
-        pastValue = '否认既往史'
-      } else if (pastHistoryHasContent(past)) {
-        const diseaseChips = past.diseases.map(formatDiseaseEntry).filter(Boolean)
-        const surgeryChips = past.surgeries.map(formatSurgeryEntry).filter(Boolean)
-        pastChips = [...diseaseChips, ...surgeryChips].slice(0, 6)
-        pastValue = serializePastHistory(past) || pastChips.join('；')
-      } else if (String(content.pastHistory || '').trim()) {
+        pastValue = '无'
+        pastEmpty = true
+      } else if (diseaseChips.length) {
+        pastChips = diseaseChips.slice(0, 8)
+        pastValue = pastChips.join('；')
+        pastEmpty = false
+      } else if (String(content.pastHistory || '').trim() && !surgeryChips.length) {
+        // 旧版自由文本既往史（未结构化时兜底）
         pastValue = String(content.pastHistory).trim()
+        pastEmpty = false
+      } else if (past.status === 'has' || pastHistoryHasContent(past)) {
+        pastValue = '无'
+        pastEmpty = true
+      } else {
+        pastValue = '无'
+        pastEmpty = true
+      }
+
+      let surgeryValue = '无'
+      let surgeryChipsOut: string[] | undefined
+      let surgeryEmpty = true
+      if (surgeryChips.length) {
+        surgeryChipsOut = surgeryChips.slice(0, 8)
+        surgeryValue = surgeryChipsOut.join('；')
+        surgeryEmpty = false
       }
 
       const familyStatus = String(content.familyHistoryStatus ?? '')
@@ -572,9 +605,20 @@ export function usePersonaHealthSnapshot(peopleId: Ref<string> | ComputedRef<str
         ? (content.familyHistoryItems as FamilyHistoryEntry[])
         : []
       let familyValue = ''
-      if (familyStatus === 'none') familyValue = '否认家族史'
-      else if (familyItems.length) familyValue = familyItems.map(formatFamilyHistoryTag).join('；')
-      else if (String(content.familyHistory || '').trim()) familyValue = String(content.familyHistory).trim()
+      let familyEmpty = true
+      if (familyStatus === 'none') {
+        familyValue = '无'
+        familyEmpty = true
+      } else if (familyItems.length) {
+        familyValue = familyItems.map(formatFamilyHistoryTag).join('；')
+        familyEmpty = false
+      } else if (String(content.familyHistory || '').trim()) {
+        familyValue = String(content.familyHistory).trim()
+        familyEmpty = false
+      } else {
+        familyValue = '无'
+        familyEmpty = true
+      }
 
       const allergenNames =
         allergy?.status === 'HAS'
@@ -593,32 +637,24 @@ export function usePersonaHealthSnapshot(peopleId: Ref<string> | ComputedRef<str
 
       const fields: HistoryField[] = [
         {
-          key: 'present',
-          label: '现病史',
-          value: illnessChips.length ? illnessChips.join('、') : '未采集',
-          chips: illnessChips.length ? illnessChips : undefined,
-          empty: !illnessChips.length,
-        },
-        {
           key: 'past',
           label: '既往史',
-          value: pastValue || '未采集',
+          value: pastValue || '无',
           chips: pastChips,
-          empty: !pastValue,
+          empty: pastEmpty,
         },
         {
           key: 'family',
           label: '家族史',
-          value: familyValue || '未采集',
-          empty: !familyValue,
+          value: familyValue || '无',
+          empty: familyEmpty,
         },
         {
-          key: 'allergy',
-          label: '过敏史',
-          value: allergyView.text,
-          chips: allergyView.hasAllergy && allergenNames.length ? allergenNames.filter(Boolean) as string[] : undefined,
-          tone: allergyView.hasAllergy ? 'danger' : undefined,
-          empty: !allergyView.collected,
+          key: 'surgery',
+          label: '手术/外伤史',
+          value: surgeryValue,
+          chips: surgeryChipsOut,
+          empty: surgeryEmpty,
         },
         {
           key: 'smoking',
@@ -634,7 +670,7 @@ export function usePersonaHealthSnapshot(peopleId: Ref<string> | ComputedRef<str
         },
       ]
       historyFields.value = fields
-      historyHasData.value = fields.some((f) => !f.empty)
+      historyHasData.value = !pastEmpty || !familyEmpty || !surgeryEmpty
 
       // —— 化验 ——
       const sortedLabs = [...labs].sort((a, b) =>
@@ -650,13 +686,21 @@ export function usePersonaHealthSnapshot(peopleId: Ref<string> | ComputedRef<str
           ...abnormal,
           ...items.filter((i) => !isAbnormal(i.abnormalFlag)),
         ].slice(0, 7)
-        labRows.value = ordered.map((item, idx) => ({
-          key: `${item.itemCode || item.itemName || 'item'}-${idx}`,
-          name: item.itemName || item.itemCode,
-          value: labValueText(item),
-          flag: abnormalHint(item.abnormalFlag),
-          tone: abnormalTone(item.abnormalFlag) || (isAbnormal(item.abnormalFlag) ? undefined : 'muted'),
-        }))
+        labRows.value = ordered.map((item, idx) => {
+          const abnormal = isAbnormal(item.abnormalFlag)
+          const ref = labRefText(item)
+          return {
+            key: `${item.itemCode || item.itemName || 'item'}-${idx}`,
+            name: item.itemName || item.itemCode,
+            value: labValueText(item),
+            flag: abnormalHint(item.abnormalFlag),
+            refText: ref || undefined,
+            abnormal,
+            tone:
+              abnormalTone(item.abnormalFlag) ||
+              (abnormal ? undefined : 'muted'),
+          }
+        })
         labHasData.value = true
       } else {
         labTitleDate.value = ''

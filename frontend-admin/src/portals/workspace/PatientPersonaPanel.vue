@@ -47,6 +47,11 @@ const {
   resetHealth,
 } = usePersonaHealthSnapshot(peopleId)
 
+/** 病史摘要卡：仅既往 / 家族 / 手术外伤（吸烟饮酒留给生活习惯维度） */
+const historySummaryFields = computed(() =>
+  historyFields.value.filter((f) => f.key === 'past' || f.key === 'family' || f.key === 'surgery'),
+)
+
 const canWrite = computed(
   () => hasRole(StaffRole.CARE_MANAGER) || hasRole(StaffRole.TENANT_ADMIN),
 )
@@ -1115,7 +1120,18 @@ watch(
                 <span class="med-tag">在用</span>
               </li>
             </ul>
-            <p v-else class="health-empty">暂无在用药物，可前往用药页添加</p>
+            <div v-else class="health-empty health-empty--med">
+              <span class="health-empty-ico" aria-hidden="true">
+                <svg viewBox="0 0 48 48" fill="none">
+                  <rect x="8" y="14" width="32" height="26" rx="6" fill="#EEF4FF" stroke="#B7C9F0" stroke-width="1.5" />
+                  <path d="M16 14V12a4 4 0 014-4h8a4 4 0 014 4v2" stroke="#8AA4D9" stroke-width="1.5" stroke-linecap="round" />
+                  <rect x="18" y="24" width="12" height="6" rx="3" fill="#C7D7F5" />
+                  <circle cx="34" cy="34" r="7" fill="#E8F8F3" stroke="#7BC4AE" stroke-width="1.4" />
+                  <path d="M34 31v6M31 34h6" stroke="#2F9B7F" stroke-width="1.6" stroke-linecap="round" />
+                </svg>
+              </span>
+              <p>暂无在用药物，点击右上角「添加」快速录入</p>
+            </div>
           </div>
         </article>
       </section>
@@ -1131,7 +1147,7 @@ watch(
           </div>
           <div class="health-card-body">
             <dl class="hist-fields">
-              <div v-for="f in historyFields" :key="f.key" class="hist-field">
+              <div v-for="f in historySummaryFields" :key="f.key" class="hist-field">
                 <dt>{{ f.label }}</dt>
                 <dd :class="f.tone ? `tone-${f.tone}` : undefined">
                   <template v-if="f.chips?.length">
@@ -1159,8 +1175,13 @@ watch(
               <div v-for="row in labRows" :key="row.key" class="hist-field">
                 <dt>{{ row.name }}</dt>
                 <dd :class="row.tone ? `tone-${row.tone}` : undefined">
-                  <strong>{{ row.value }}</strong>
-                  <span v-if="row.flag" class="lab-flag">{{ row.flag }}</span>
+                  <div class="lab-value-stack">
+                    <span class="lab-value-line" :class="{ 'is-abnormal': row.abnormal }">
+                      <strong>{{ row.value }}</strong>
+                      <span v-if="row.flag" class="lab-flag">{{ row.flag }}</span>
+                    </span>
+                    <span v-if="row.refText" class="lab-ref">参考范围：{{ row.refText }}</span>
+                  </div>
                 </dd>
               </div>
             </dl>
@@ -1716,14 +1737,19 @@ watch(
   border-top: 0 dashed var(--auto-d7e2ec);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 0;
 }
 
 .core-chip-group {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.core-chip-group:last-child {
+  margin-bottom: 0;
 }
 
 .core-chip-prefix {
@@ -1849,7 +1875,7 @@ watch(
 .core-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
   flex: 1;
 }
@@ -2126,6 +2152,38 @@ watch(
   color: var(--ink-400, #94a3b8);
 }
 
+.health-empty--med {
+  margin: 0;
+  padding: 28px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  text-align: center;
+}
+
+.health-empty--med p {
+  margin: 0;
+  max-width: 240px;
+  line-height: 1.5;
+  font-size: 13px;
+  color: var(--ink-400, #94a3b8);
+}
+
+.health-empty-ico {
+  width: 48px;
+  height: 48px;
+  display: grid;
+  place-items: center;
+}
+
+.health-empty-ico svg {
+  width: 48px;
+  height: 48px;
+  display: block;
+}
+
 .med-list {
   list-style: none;
   margin: 0;
@@ -2215,7 +2273,7 @@ watch(
 }
 
 .hist-field dt {
-  width: 64px;
+  width: 84px;
   flex-shrink: 0;
   font-size: 12.5px;
   color: var(--ink-500, #64748b);
@@ -2264,11 +2322,47 @@ watch(
   color: #6d28d9;
 }
 
+.lab-value-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+
+.lab-value-line {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+  max-width: 100%;
+}
+
+.lab-value-line.is-abnormal {
+  background: #FFF2F0;
+  color: #F53F3F;
+  padding: 2px 8px;
+  border-radius: 6px;
+}
+
+.lab-value-line.is-abnormal strong,
+.lab-value-line.is-abnormal .lab-flag {
+  color: #F53F3F;
+  font-weight: 600;
+}
+
 .lab-flag {
   font-size: 11.5px;
   font-weight: 500;
   color: var(--ink-400, #94a3b8);
   margin-left: 2px;
+}
+
+.lab-ref {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-400, #94a3b8);
+  line-height: 1.35;
 }
 
 .plan-cols {

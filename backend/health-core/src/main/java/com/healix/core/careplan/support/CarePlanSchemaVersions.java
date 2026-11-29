@@ -19,8 +19,9 @@ public final class CarePlanSchemaVersions {
      * <p>V6：块/任务 refs 指南条目引用；context_snapshot.guideline 记录条目库版本与匹配结果。
      * <p>V7：goals 块（mode/items/phase/pace）；首诊高亮进安全校验与生成上下文。
      * <p>V8：phase_goals_json 阶段控制目标（主指标 + 数值/区间，供 C 端圆环）。
+     * <p>V9：healthGoals 一级模块（CORE/AUX/MONITORING、metricSpec/behaviorSpec、医确态、taskCode 关联）。
      */
-    public static final int CURRENT = 8;
+    public static final int CURRENT = 9;
 
     private CarePlanSchemaVersions() {}
 

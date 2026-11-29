@@ -170,6 +170,7 @@ public class BCarePlanController {
     @PutMapping("/patients/{peopleId}/care-plan/draft")
     public ApiResult<CarePlanBundleDto> updateDraft(
             @PathVariable String peopleId, @RequestBody @Validated UpdateDraftRequest request) {
+        JsonNode goals = request.healthGoals() != null ? request.healthGoals() : request.phaseGoals();
         return ApiResult.ok(carePlanService.updateDraft(
                 SecurityUtils.requireTenantId(),
                 SecurityUtils.requireCurrentOrgId(),
@@ -183,7 +184,7 @@ public class BCarePlanController {
                 request.goalSummary(),
                 request.summary(),
                 request.rationaleOverview(),
-                request.phaseGoals()));
+                goals));
     }
 
     @DeleteMapping("/patients/{peopleId}/care-plan/draft")
@@ -420,8 +421,10 @@ public class BCarePlanController {
             String summary,
             /** 整份生成依据（写入 context_snapshot.rationale.overview） */
             String rationaleOverview,
-            /** 阶段控制目标 */
-            JsonNode phaseGoals) {}
+            /** 阶段控制目标（兼容） */
+            JsonNode phaseGoals,
+            /** Schema V9 健康目标；优先于 phaseGoals */
+            JsonNode healthGoals) {}
 
     /** @param syncDietGoal 把方案热量同步为医护设定的饮食目标；不传时仅手改过的热量同步 */
     public record PublishRequest(List<String> ackWarnCodes, String title, Boolean syncDietGoal) {}

@@ -785,7 +785,14 @@ async function openCarePlanPreview() {
         exercise?: CarePlanPreviewData['exercise']
         diet?: CarePlanPreviewData['diet']
         execution?: CarePlanPreviewData['execution']
-        contextSnapshot?: { summary?: string; rationale?: { overview?: string } }
+        healthGoals?: CarePlanPreviewData['healthGoals']
+        phaseGoals?: CarePlanPreviewData['healthGoals']
+        contextSnapshot?: {
+          summary?: string
+          rationale?: { overview?: string }
+          healthGoals?: CarePlanPreviewData['healthGoals']
+          phaseGoals?: CarePlanPreviewData['healthGoals']
+        }
       }
       activeVersion?: {
         source?: string
@@ -793,7 +800,14 @@ async function openCarePlanPreview() {
         exercise?: CarePlanPreviewData['exercise']
         diet?: CarePlanPreviewData['diet']
         execution?: CarePlanPreviewData['execution']
-        contextSnapshot?: { summary?: string; rationale?: { overview?: string } }
+        healthGoals?: CarePlanPreviewData['healthGoals']
+        phaseGoals?: CarePlanPreviewData['healthGoals']
+        contextSnapshot?: {
+          summary?: string
+          rationale?: { overview?: string }
+          healthGoals?: CarePlanPreviewData['healthGoals']
+          phaseGoals?: CarePlanPreviewData['healthGoals']
+        }
         publishedAt?: string
       }
     }
@@ -804,6 +818,8 @@ async function openCarePlanPreview() {
       typeof src?.contextSnapshot?.rationale?.overview === 'string'
         ? src.contextSnapshot.rationale.overview.trim()
         : ''
+    const healthGoals =
+      src?.healthGoals || src?.phaseGoals || src?.contextSnapshot?.healthGoals || src?.contextSnapshot?.phaseGoals || null
     previewData.value = {
       title: b.plan?.title,
       goalSummary: b.plan?.goalSummary,
@@ -812,6 +828,7 @@ async function openCarePlanPreview() {
       source: b.draft?.source || b.activeVersion?.source,
       versionLabel: b.draft ? '草稿' : `v${b.activeVersion?.versionNo || ''}`,
       status: b.draft ? 'DRAFT' : 'ACTIVE',
+      healthGoals,
       exercise: src?.exercise,
       diet: src?.diet,
       execution: src?.execution,

@@ -187,6 +187,9 @@ interface CarePlanCommHistoryItem {
 
 interface PhaseGoalItem {
   metric?: string
+  goalId?: string
+  goalName?: string
+  displayPriority?: string
   display?: string
   unit?: string
   baseline?: number | null
@@ -198,12 +201,16 @@ interface PhaseGoalItem {
   source?: string
   deadline?: string
   horizon?: string
+  pendingDoctorConfirm?: boolean
+  doctorConfirm?: { required?: boolean; status?: string } | null
 }
 
 interface PhaseGoals {
+  schema?: number
   horizonDays?: number
   horizonLabel?: string
   primaryMetric?: string
+  primaryGoalId?: string
   items?: PhaseGoalItem[]
 }
 
@@ -238,6 +245,7 @@ interface CarePlanBundle {
     diet?: any
     execution?: any
     phaseGoals?: PhaseGoals | null
+    healthGoals?: PhaseGoals | null
     safetyFlags?: SafetyFlag[]
     contextSnapshot?: any
   } | null
@@ -252,6 +260,7 @@ interface CarePlanBundle {
     diet?: any
     execution?: any
     phaseGoals?: PhaseGoals | null
+    healthGoals?: PhaseGoals | null
     contextSnapshot?: any
     publishedAt?: string
     signStatus?: string
@@ -1144,6 +1153,7 @@ function buildHistoryPreviewData(
     versionLabel: item.ver,
     versionNo: row.versionNo,
     status: row.status,
+    healthGoals: pickHealthGoalsFromSrc(detail),
     exercise: detail.exercise,
     diet: detail.diet,
     execution: detail.execution,
@@ -2432,6 +2442,9 @@ async function openActiveVersionPreview() {
         exercise?: any
         diet?: any
         execution?: any
+        phaseGoals?: PhaseGoals | null
+        healthGoals?: PhaseGoals | null
+        contextSnapshot?: { healthGoals?: PhaseGoals; phaseGoals?: PhaseGoals } | null
         publishedAt?: string
         signStatus?: string
       }
@@ -2445,6 +2458,7 @@ async function openActiveVersionPreview() {
       source: v.source,
       versionLabel: v.versionLabel || activeSchemaLabel.value,
       status: 'ACTIVE',
+      healthGoals: pickHealthGoalsFromSrc(v),
       exercise: v.exercise,
       diet: v.diet,
       execution: v.execution,
@@ -2766,11 +2780,13 @@ function syncFormFromBundle() {
   editForm.tasks = Array.isArray(src?.execution?.tasks)
     ? (JSON.parse(JSON.stringify(src!.execution!.tasks)) as ExecTask[])
     : []
-  const pg =
-    (src as { phaseGoals?: PhaseGoals | null } | null)?.phaseGoals ||
-    (src?.contextSnapshot as { phaseGoals?: PhaseGoals } | undefined)?.phaseGoals ||
-    null
-  editForm.phaseGoals = pg ? (JSON.parse(JSON.stringify(pg)) as PhaseGoals) : null
+  editForm.phaseGoals = pickHealthGoalsFromSrc(
+    src as {
+      healthGoals?: PhaseGoals | null
+      phaseGoals?: PhaseGoals | null
+      contextSnapshot?: { healthGoals?: PhaseGoals; phaseGoals?: PhaseGoals } | null
+    } | null,
+  )
   scrubDiabetesPorridgeInForm()
   scrubRedundantSampleDaySwapHints()
 }
@@ -3254,6 +3270,17 @@ const composeAllergyLabel = computed(() => {
     .filter(Boolean)
     .slice(0, 4)
   return formatAllergyBrief(s?.status, names).text
+})
+
+/** 侧栏过敏：有具体过敏原则拆成胶囊，便于窄栏折行 */
+const composeAllergyTags = computed(() => {
+  const s = allergySummary.value
+  if (!s || s.status !== 'HAS') return [] as string[]
+  return (s.items || [])
+    .filter((it) => it.effective !== false)
+    .map((it) => String(it.allergenName || '').trim())
+    .filter(Boolean)
+    .slice(0, 6)
 })
 
 /** 有具体过敏原时加强警示 */
@@ -4030,6 +4057,9 @@ async function openComposePrevCompare() {
         exercise?: any
         diet?: any
         execution?: any
+        phaseGoals?: PhaseGoals | null
+        healthGoals?: PhaseGoals | null
+        contextSnapshot?: any
         publishedAt?: string
         signStatus?: string
       }
@@ -4043,6 +4073,7 @@ async function openComposePrevCompare() {
       source: v.source,
       versionLabel: v.versionLabel || activeSchemaLabel.value || '上一版',
       status: 'ACTIVE',
+      healthGoals: pickHealthGoalsFromSrc(v),
       exercise: v.exercise,
       diet: v.diet,
       execution: v.execution,
@@ -4373,6 +4404,7 @@ async function openListDetail(row: CarePlanListItem) {
         versionLabel: shortVersionLabel(row),
         versionNo: row.versionNo,
         status: row.status,
+        healthGoals: pickHealthGoalsFromSrc(d),
         exercise: d.exercise,
         diet: d.diet,
         execution: d.execution,
@@ -4394,6 +4426,7 @@ async function openListDetail(row: CarePlanListItem) {
         versionLabel: shortVersionLabel(row),
         versionNo: row.versionNo,
         status: row.status,
+        healthGoals: pickHealthGoalsFromSrc(v),
         exercise: v.exercise,
         diet: v.diet,
         execution: v.execution,
@@ -4461,6 +4494,8 @@ async function openVersionFromQuery() {
           exercise?: any
           diet?: any
           execution?: any
+          phaseGoals?: PhaseGoals | null
+          healthGoals?: PhaseGoals | null
           contextSnapshot?: any
           publishedAt?: string
           signStatus?: string
@@ -4478,6 +4513,7 @@ async function openVersionFromQuery() {
       source: v.source,
       versionLabel: v.versionLabel,
       status: currentId === versionId ? 'ACTIVE' : 'ARCHIVED',
+      healthGoals: pickHealthGoalsFromSrc(v),
       exercise: v.exercise,
       diet: v.diet,
       execution: v.execution,
@@ -4827,6 +4863,7 @@ function buildPayload() {
     diet,
     execution,
     phaseGoals: buildPhaseGoalsPayload(),
+    healthGoals: buildPhaseGoalsPayload(),
   }
 }
 
@@ -4885,11 +4922,42 @@ function onPhasePrimaryMetricChange(metric: string | number | null | undefined) 
   }
 }
 
+function pickHealthGoalsFromSrc(src: {
+  healthGoals?: PhaseGoals | null
+  phaseGoals?: PhaseGoals | null
+  contextSnapshot?: { healthGoals?: PhaseGoals; phaseGoals?: PhaseGoals } | null
+} | null | undefined): PhaseGoals | null {
+  if (!src) return null
+  const fromField = src.healthGoals || src.phaseGoals
+  if (fromField && Array.isArray(fromField.items) && fromField.items.length) {
+    return JSON.parse(JSON.stringify(fromField)) as PhaseGoals
+  }
+  const snap = src.contextSnapshot
+  const fromSnap = snap?.healthGoals || snap?.phaseGoals
+  if (fromSnap && Array.isArray(fromSnap.items) && fromSnap.items.length) {
+    return JSON.parse(JSON.stringify(fromSnap)) as PhaseGoals
+  }
+  return fromField ? (JSON.parse(JSON.stringify(fromField)) as PhaseGoals) : null
+}
+
 function buildPhaseGoalsPayload(): PhaseGoals | null {
   const pg = editForm.phaseGoals
-  if (!pg || !pg.primaryMetric) return pg
+  if (!pg) return null
+  // V9 以 items 为准；兼容旧稿仅有 primaryMetric
+  if (!Array.isArray(pg.items) || !pg.items.length) {
+    if (!pg.primaryMetric) return null
+  }
   return JSON.parse(JSON.stringify(pg)) as PhaseGoals
 }
+
+const phaseGoalsPendingDoctorCount = computed(() => {
+  const items = editForm.phaseGoals?.items || []
+  return items.filter((i) => {
+    if (i.pendingDoctorConfirm) return true
+    const dc = i.doctorConfirm
+    return !!(dc?.required && String(dc.status || '').toUpperCase() !== 'CONFIRMED')
+  }).length
+})
 
 async function saveDraft(opts?: { quiet?: boolean }) {
   if (!isDraftMode.value) {
@@ -5425,6 +5493,25 @@ const composePublishBlockedByWarn = computed(
   () => composeReviewWarnCount.value > 0 && !composeWarnVerified.value,
 )
 
+/** 预览 Tab 橙色提醒点：未忽略的「指南冲突」等落到对应方案块 */
+const composeConflictSections = computed(() => {
+  const keys = new Set<string>()
+  for (const card of composeSidebarAlerts.value) {
+    const isGuidelineConflict =
+      card.code === 'GUIDELINE_TARGET_CONFLICT' ||
+      card.tag === '指南冲突' ||
+      card.code === 'GUIDELINE_REF_UNKNOWN'
+    if (!isGuidelineConflict) continue
+    if (card.cta.kind === 'domain') keys.add(card.cta.domain)
+    else {
+      const sec = topWarnSections.value.find((s) => s.code === card.code)
+      const domain = sec ? primaryDomainForWarnSection(sec) : null
+      if (domain) keys.add(domain)
+    }
+  }
+  return [...keys]
+})
+
 /** 侧栏「需关注」默认展开；条目多时可收起 */
 const asideWarnExpanded = ref(true)
 
@@ -5484,6 +5571,196 @@ function onComposeEditSampleMeal(payload: { day: string; slot: CarePlanSampleMea
   openWeekMealEdit(payload.day, payload.slot)
 }
 
+function parseDraftNumber(raw: string): number | null {
+  const text = raw.trim()
+  if (!text) return null
+  const value = Number(text)
+  return Number.isFinite(value) ? value : null
+}
+
+function sameExerciseDuration(current: number | null | undefined, expected: number | null) {
+  if (expected == null) return current == null
+  return Number(current) === expected
+}
+
+function applyGoalWorkspacePatch(payload: CarePlanPreviewPatch) {
+  const items = ensurePhaseGoals().items || []
+  if (payload.field === 'goalRemove') {
+    items.splice(payload.index, 1)
+    return
+  }
+  if (payload.field === 'goalMove') {
+    const next = payload.index + payload.direction
+    if (next < 0 || next >= items.length) return
+    const [row] = items.splice(payload.index, 1)
+    if (row) items.splice(next, 0, row)
+    return
+  }
+  if (payload.field === 'goalDoctor') {
+    const item = items[payload.index]
+    if (!item) return
+    item.pendingDoctorConfirm = payload.pending
+    item.doctorConfirm = payload.pending
+      ? { required: true, status: 'PENDING' }
+      : { required: false, status: '' }
+    return
+  }
+  if (payload.field !== 'goalUpsert') return
+  const baseline = parseDraftNumber(payload.baseline)
+  const target = parseDraftNumber(payload.target)
+  const write = (item: PhaseGoalItem) => {
+    const row = item as PhaseGoalItem & {
+      evidence?: string
+      valueStatus?: string
+      uiStatus?: string
+      metricSpec?: { baselineValue?: number | null; targetValue?: number | null } | null
+    }
+    row.goalName = payload.goalName || '新目标'
+    row.baseline = baseline
+    row.target = target
+    row.evidence = payload.evidence
+    row.metricSpec = {
+      ...(row.metricSpec || {}),
+      baselineValue: baseline,
+      targetValue: target,
+    }
+    if (baseline != null && String(row.valueStatus || '').toUpperCase() === 'NEEDS_DATA') {
+      delete row.valueStatus
+    }
+    if (baseline != null && row.uiStatus === 'NEEDS_BASELINE') delete row.uiStatus
+  }
+  if (payload.index == null) {
+    const item: PhaseGoalItem = {
+      metric: pgMetricForNewGoal(),
+      goalName: payload.goalName || '新目标',
+      display: 'TARGET',
+      source: 'STAFF',
+    }
+    items.push(item)
+    write(item)
+    return
+  }
+  const current = items[payload.index]
+  if (current) write(current)
+}
+
+function pgMetricForNewGoal() {
+  return ensurePhaseGoals().primaryMetric || 'WEIGHT'
+}
+
+const EXERCISE_WEEK = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN']
+
+function exerciseDay(code: string, create: boolean) {
+  let day = editForm.weeklyPlan.find((item) => String(item.day || '').toUpperCase() === code)
+  if (!day && create) {
+    day = { day: code, items: [] }
+    editForm.weeklyPlan.push(day)
+  }
+  if (day && !day.items) day.items = []
+  return day
+}
+
+function exerciseItemMatches(
+  item: WeeklyItem,
+  matchType: string,
+  matchIntensity: string,
+  matchDuration: number | null,
+) {
+  return (
+    item.type === matchType &&
+    String(item.intensity || '').toUpperCase() === matchIntensity &&
+    sameExerciseDuration(item.durationMin, matchDuration)
+  )
+}
+
+function placeExerciseProgram(
+  match: { type: string; intensity: string; durationMin: number | null } | null,
+  nextItem: WeeklyItem,
+  sessions: number,
+) {
+  const count = Math.min(7, Math.max(1, sessions || 1))
+  const matches: WeeklyDay[] = []
+  if (match) {
+    for (const code of EXERCISE_WEEK) {
+      const day = exerciseDay(code, false)
+      if (!day?.items) continue
+      if (day.items.some((item) => exerciseItemMatches(item, match.type, match.intensity, match.durationMin))) {
+        matches.push(day)
+      }
+    }
+  }
+  const keepDays = matches.slice(0, count)
+  for (const day of matches.slice(count)) {
+    day.items = (day.items || []).filter(
+      (item) => !match || !exerciseItemMatches(item, match.type, match.intensity, match.durationMin),
+    )
+  }
+  const used = new Set(keepDays.map((day) => String(day.day || '').toUpperCase()))
+  for (const day of keepDays) {
+    if (!match) continue
+    const index = (day.items || []).findIndex((item) =>
+      exerciseItemMatches(item, match.type, match.intensity, match.durationMin),
+    )
+    if (index !== -1) Object.assign(day.items[index], nextItem)
+  }
+  let need = count - keepDays.length
+  for (const code of EXERCISE_WEEK) {
+    if (need <= 0) break
+    if (used.has(code)) continue
+    const day = exerciseDay(code, true)
+    if (!day?.items) continue
+    day.items.push({ ...nextItem })
+    need -= 1
+  }
+}
+
+function applyExerciseWorkspacePatch(payload: CarePlanPreviewPatch) {
+  if (payload.field === 'weekProgramAdd') {
+    placeExerciseProgram(null, {
+      type: payload.type || 'WALKING',
+      durationMin: payload.durationMin || 30,
+      intensity: payload.intensity || 'MODERATE',
+      note: payload.note || '',
+    }, payload.sessions)
+    return
+  }
+  if (payload.field === 'weekProgramRemove') {
+    for (const day of editForm.weeklyPlan) {
+      day.items = (day.items || []).filter(
+        (item) =>
+          !exerciseItemMatches(item, payload.matchType, payload.matchIntensity, payload.matchDuration),
+      )
+    }
+    return
+  }
+  if (payload.field !== 'weekProgram') return
+  placeExerciseProgram(
+    {
+      type: payload.matchType,
+      intensity: payload.matchIntensity,
+      durationMin: payload.matchDuration,
+    },
+    {
+      type: payload.type,
+      intensity: payload.intensity,
+      durationMin: payload.durationMin,
+      note: payload.note,
+    },
+    payload.sessions,
+  )
+}
+
+function onComposeRequestEdit(section: string) {
+  if (!composeCanFineTune.value) return
+  if (!composeFsFineTuning.value) {
+    composeFsFineTuning.value = true
+    ElMessage.info('已进入手动编辑，修改会写入当前草稿')
+  }
+  void nextTick(() => {
+    void composeFsPreviewRef.value?.selectSection?.(section)
+  })
+}
+
 function onComposePreviewPatch(payload: CarePlanPreviewPatch) {
   switch (payload.field) {
     case 'title':
@@ -5540,6 +5817,25 @@ function onComposePreviewPatch(payload: CarePlanPreviewPatch) {
     }
     case 'taskRemove':
       removeTask(payload.index)
+      break
+    case 'taskAdd':
+      addTask()
+      break
+    case 'taskFrequency': {
+      const row = editForm.tasks[payload.index]
+      if (row) row.frequency = payload.value
+      break
+    }
+    case 'goalRemove':
+    case 'goalMove':
+    case 'goalDoctor':
+    case 'goalUpsert':
+      applyGoalWorkspacePatch(payload)
+      break
+    case 'weekProgram':
+    case 'weekProgramAdd':
+    case 'weekProgramRemove':
+      applyExerciseWorkspacePatch(payload)
       break
     case 'weekItemNote': {
       const day = editForm.weeklyPlan.find(
@@ -5688,6 +5984,7 @@ const composeFsLivePreview = computed((): CarePlanPreviewData | null => {
     versionLabel: draftSchemaLabel.value ? `${draftSchemaLabel.value}·草稿` : '草稿',
     status: 'DRAFT',
     peopleName: patientName.value || undefined,
+    healthGoals: editForm.phaseGoals || pickHealthGoalsFromSrc(src),
     exercise: {
       goal: editForm.exerciseGoal,
       rationale: editForm.exerciseRationale || undefined,
@@ -5737,6 +6034,15 @@ function previewClientEffect() {
       : activeSchemaLabel.value,
     status: bundle.value?.draft ? 'DRAFT' : 'ACTIVE',
     peopleName: patientName.value || undefined,
+    healthGoals:
+      editForm.phaseGoals ||
+      pickHealthGoalsFromSrc(
+        src as {
+          healthGoals?: PhaseGoals | null
+          phaseGoals?: PhaseGoals | null
+          contextSnapshot?: { healthGoals?: PhaseGoals; phaseGoals?: PhaseGoals } | null
+        } | null,
+      ),
     exercise: {
       goal: editForm.exerciseGoal,
       weeklyPlan: editForm.weeklyPlan,
@@ -6716,7 +7022,9 @@ watch(
           :editable="composeFsFineTuning"
           :reset-key="bundle?.draft?.id || 'compose-draft-preview'"
           :ai-highlight-sections="reviseAiHighlightSections"
+          :conflict-sections="composeConflictSections"
           @patch="onComposePreviewPatch"
+          @request-edit="onComposeRequestEdit"
           @edit-sample-meal="onComposeEditSampleMeal"
         />
       </div>
@@ -6798,8 +7106,35 @@ watch(
               </button>
             </div>
           </el-form-item>
-          <el-form-item label="控制目标">
+          <el-form-item label="健康目标">
             <div class="phase-goals-box">
+              <div
+                v-if="phaseGoalsPendingDoctorCount > 0"
+                class="phase-goals-doctor-hint"
+              >
+                有 {{ phaseGoalsPendingDoctorCount }} 项临床靶值待医生确认；发布后 C 端不展示拟定靶值
+              </div>
+              <div
+                v-if="(editForm.phaseGoals?.items || []).length"
+                class="phase-goals-v9-list"
+              >
+                <div
+                  v-for="(g, gi) in editForm.phaseGoals?.items || []"
+                  :key="g.goalId || `${g.metric || g.goalName || 'g'}-${gi}`"
+                  class="phase-goals-v9-item"
+                >
+                  <span class="phase-goals-v9-name">{{
+                    g.goalName || g.metric || '目标'
+                  }}</span>
+                  <span
+                    v-if="g.pendingDoctorConfirm || g.doctorConfirm?.required"
+                    class="phase-goals-v9-badge"
+                  >待医确</span>
+                  <span class="phase-goals-v9-pri">{{
+                    g.displayPriority || '—'
+                  }}</span>
+                </div>
+              </div>
               <div class="phase-goals-row">
                 <el-select
                   :model-value="editForm.phaseGoals?.primaryMetric || ''"
@@ -8252,7 +8587,7 @@ watch(
             <div class="compose-aside-kv-row">
               <dt>病种</dt>
               <dd>
-                <div v-if="patientDiseaseTags.length" class="compose-aside-disease-tags">
+                <div v-if="patientDiseaseTags.length" class="compose-aside-tag-list">
                   <span
                     v-for="tag in patientDiseaseTags"
                     :key="tag.label"
@@ -8267,7 +8602,14 @@ watch(
               <dt>过敏</dt>
               <dd :class="{ 'is-alert': composeAllergyAlert }">
                 <span v-if="composeAllergyAlert" class="compose-aside-allergy-warn" aria-hidden="true"></span>
-                <span>{{ composeAllergyLabel }}</span>
+                <div v-if="composeAllergyTags.length" class="compose-aside-tag-list">
+                  <span
+                    v-for="name in composeAllergyTags"
+                    :key="name"
+                    class="compose-aside-allergy-tag"
+                  >{{ name }}</span>
+                </div>
+                <span v-else>{{ composeAllergyLabel }}</span>
               </dd>
             </div>
           </dl>
@@ -8299,8 +8641,8 @@ watch(
                 <span class="compose-metric-label">{{ card.label }}</span>
                 <div class="compose-metric-value-wrap">
                   <strong class="compose-metric-value">{{ card.display }}</strong>
-                  <span v-if="card.latestAt" class="compose-metric-fresh">
-                    最新测量：{{ card.latestAt }}
+                  <span v-if="card.latestAt" class="compose-metric-fresh" :title="`最新测量：${card.latestAt}`">
+                    {{ card.latestAt.split(/\s+/)[0] }}
                   </span>
                 </div>
               </div>
@@ -8566,6 +8908,12 @@ watch(
           >
             保存为草稿
           </el-button>
+          <span
+            v-if="composePublishBlockedByWarn"
+            class="compose-fs-publish-hint"
+          >
+            请先核对右侧指南冲突项
+          </span>
           <el-button
             type="primary"
             class="compose-fs-btn-publish"
@@ -9267,7 +9615,7 @@ watch(
   max-width: none;
   width: 100%;
   margin: 0;
-  padding: 16px 20px 28px;
+  padding: 16px 20px 84px;
   box-sizing: border-box;
 }
 
@@ -10006,7 +10354,10 @@ watch(
 }
 
 .compose-metric-card--tile .compose-metric-label {
+  flex: 0 0 auto;
   font-size: 11px;
+  white-space: nowrap;
+  line-height: 1.3;
 }
 
 .compose-metric-value {
@@ -10138,6 +10489,21 @@ watch(
   font-weight: 500;
   color: var(--compose-text-muted, var(--ink-400));
   letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.compose-fs-publish-hint {
+  display: inline-flex;
+  align-items: center;
+  max-width: 220px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: #d46b08;
+  background: #fff7e6;
+  border: 1px solid #ffd591;
   white-space: nowrap;
 }
 
@@ -10582,9 +10948,9 @@ watch(
   width: 2.5rem;
   margin: 0;
   padding: 0;
-  color: var(--ink-400);
+  color: #4e5969;
   font-size: 13px;
-  font-weight: 400;
+  font-weight: 500;
   line-height: 1.6;
   text-align: right;
   white-space: nowrap;
@@ -10595,7 +10961,8 @@ watch(
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
-  flex: 0 1 auto;
+  flex: 1 1 auto;
+  min-width: 0;
   width: auto;
   max-width: calc(100% - 2.5rem - 10px);
   margin: 0;
@@ -10612,10 +10979,27 @@ watch(
   font-weight: 400;
 }
 
+.compose-aside-tag-list,
 .compose-aside-disease-tags {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.compose-aside-allergy-tag {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: #cf1322;
+  background: #fff1f0;
+  border: 1px solid #ffccc7;
 }
 
 .compose-aside-disease-tag {
@@ -12224,6 +12608,55 @@ watch(
   flex-direction: column;
   gap: 8px;
   width: 100%;
+}
+
+.phase-goals-doctor-hint {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ink-600, #57534e);
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+
+.phase-goals-v9-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.phase-goals-v9-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--admin-border, #e5e7eb);
+  border-radius: 8px;
+  background: #fafafa;
+  font-size: 13px;
+}
+
+.phase-goals-v9-name {
+  flex: 1;
+  min-width: 100px;
+  font-weight: 600;
+  color: var(--ink-800, #1c1917);
+}
+
+.phase-goals-v9-pri {
+  font-size: 12px;
+  color: var(--ink-500, #78716c);
+}
+
+.phase-goals-v9-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #fff7ed;
+  color: #c2410c;
+  border: 1px solid #fed7aa;
 }
 
 .phase-goals-row {
