@@ -573,20 +573,6 @@ function buildCareWeightSpark(raw: number[], preferDescend: boolean) {
   }
 }
 
-function onCheckinGoalTap() {
-  const action = checkinGoal.value.action
-  if (action === 'health') {
-    void router.push('/health')
-    return
-  }
-  if (action === 'plan') {
-    void router.push({ path: '/care-plan', query: { tab: 'overview' } })
-    return
-  }
-  const el = document.getElementById('t-todo')
-  el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-}
-
 /** 健康目标总览：复用综合管理方案概览（含方案目标与达成） */
 function goHealthGoalsOverview() {
   void router.push({ path: '/care-plan', query: { tab: 'overview' } })

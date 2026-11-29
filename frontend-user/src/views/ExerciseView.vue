@@ -86,7 +86,9 @@ const weekSchedule = computed(() => {
     }
   })
   // 工作日 5 列均分，保证周一/周五距卡片左右边距对称
-  const weekdays = mapped.filter((c) => WEEK_DAY_ORDER.slice(0, 5).includes(c.code))
+  const weekdays = mapped.filter((c) =>
+    (WEEK_DAY_ORDER.slice(0, 5) as readonly string[]).includes(c.code),
+  )
   return weekdays.length === 5 ? weekdays : mapped
 })
 
