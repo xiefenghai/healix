@@ -773,6 +773,177 @@ public class SchemaEnsureRunner implements ApplicationRunner {
         ensureMedicationSchema();
         ensureAssessmentSchema();
         ensureFieldSchema();
+        ensureAssistantSchema();
+    }
+
+    /** C 端 AI 健康助手：会话 / 消息 / 洞察 / 今日建议 / 回合审计 / 同意态（与 schema.sql 保持一致）。 */
+    private void ensureAssistantSchema() {
+        ensureTable(
+                "c_ai_session",
+                """
+                CREATE TABLE IF NOT EXISTS c_ai_session (
+                    pk_id BIGINT NOT NULL AUTO_INCREMENT,
+                    id VARCHAR(32) NOT NULL,
+                    account_id VARCHAR(32) NOT NULL,
+                    people_id VARCHAR(32) NOT NULL,
+                    tenant_id VARCHAR(32) NULL,
+                    title VARCHAR(128) NULL,
+                    status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
+                    last_message_at DATETIME NULL,
+                    context_version INT NOT NULL DEFAULT 1,
+                    is_deleted TINYINT NOT NULL DEFAULT 0,
+                    gmt_created DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    gmt_modified DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                    gmt_deleted DATETIME NOT NULL DEFAULT '9999-12-31 23:59:59',
+                    PRIMARY KEY (pk_id),
+                    UNIQUE KEY uk_c_ai_session_id (id),
+                    KEY idx_c_ai_session_people (people_id, status, last_message_at),
+                    KEY idx_c_ai_session_account (account_id, people_id, last_message_at)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='C 端 AI 会话'
+                """);
+        ensureTable(
+                "c_ai_message",
+                """
+                CREATE TABLE IF NOT EXISTS c_ai_message (
+                    pk_id BIGINT NOT NULL AUTO_INCREMENT,
+                    id VARCHAR(32) NOT NULL,
+                    session_id VARCHAR(32) NOT NULL,
+                    people_id VARCHAR(32) NOT NULL,
+                    role VARCHAR(16) NOT NULL,
+                    status VARCHAR(16) NOT NULL,
+                    content TEXT NOT NULL,
+                    client_msg_id VARCHAR(64) NULL,
+                    intent VARCHAR(64) NULL,
+                    reply_to_message_id VARCHAR(32) NULL,
+                    model_used TINYINT NOT NULL DEFAULT 0,
+                    token_in INT NULL,
+                    token_out INT NULL,
+                    error_code VARCHAR(32) NULL,
+                    is_deleted TINYINT NOT NULL DEFAULT 0,
+                    gmt_created DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    gmt_modified DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                    gmt_deleted DATETIME NOT NULL DEFAULT '9999-12-31 23:59:59',
+                    PRIMARY KEY (pk_id),
+                    UNIQUE KEY uk_c_ai_message_id (id),
+                    UNIQUE KEY uk_c_ai_message_client (session_id, client_msg_id, gmt_deleted),
+                    KEY idx_c_ai_message_session (session_id, gmt_created),
+                    KEY idx_c_ai_message_people (people_id, gmt_created)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='C 端 AI 消息'
+                """);
+        ensureTable(
+                "c_ai_insight",
+                """
+                CREATE TABLE IF NOT EXISTS c_ai_insight (
+                    pk_id BIGINT NOT NULL AUTO_INCREMENT,
+                    id VARCHAR(32) NOT NULL,
+                    people_id VARCHAR(32) NOT NULL,
+                    tenant_id VARCHAR(32) NULL,
+                    rule_code VARCHAR(64) NOT NULL,
+                    fingerprint CHAR(64) NOT NULL,
+                    priority VARCHAR(8) NOT NULL,
+                    status VARCHAR(16) NOT NULL,
+                    title VARCHAR(128) NOT NULL,
+                    template_text VARCHAR(500) NOT NULL,
+                    display_text VARCHAR(500) NOT NULL,
+                    narrative_status VARCHAR(16) NOT NULL DEFAULT 'TEMPLATE',
+                    evidence_json JSON NOT NULL,
+                    valid_until DATETIME NOT NULL,
+                    read_at DATETIME NULL,
+                    dismissed_at DATETIME NULL,
+                    exposed_at DATETIME NULL,
+                    is_deleted TINYINT NOT NULL DEFAULT 0,
+                    gmt_created DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    gmt_modified DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                    gmt_deleted DATETIME NOT NULL DEFAULT '9999-12-31 23:59:59',
+                    PRIMARY KEY (pk_id),
+                    UNIQUE KEY uk_c_ai_insight_id (id),
+                    UNIQUE KEY uk_c_ai_insight_fp (people_id, fingerprint, gmt_deleted),
+                    KEY idx_c_ai_insight_feed (people_id, status, valid_until, priority)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='C 端主动健康洞察'
+                """);
+        ensureTable(
+                "c_ai_daily_advice",
+                """
+                CREATE TABLE IF NOT EXISTS c_ai_daily_advice (
+                    pk_id BIGINT NOT NULL AUTO_INCREMENT,
+                    id VARCHAR(32) NOT NULL,
+                    people_id VARCHAR(32) NOT NULL,
+                    tenant_id VARCHAR(32) NULL,
+                    biz_date DATE NOT NULL,
+                    advice_fingerprint CHAR(64) NOT NULL,
+                    origin VARCHAR(16) NOT NULL,
+                    category VARCHAR(16) NOT NULL,
+                    priority VARCHAR(8) NOT NULL,
+                    insight_id VARCHAR(32) NULL,
+                    title VARCHAR(128) NOT NULL,
+                    body VARCHAR(500) NOT NULL,
+                    personalized TINYINT NOT NULL,
+                    source_label VARCHAR(64) NOT NULL,
+                    status VARCHAR(16) NOT NULL,
+                    sort_no INT NOT NULL,
+                    is_deleted TINYINT NOT NULL DEFAULT 0,
+                    gmt_created DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    gmt_modified DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                    gmt_deleted DATETIME NOT NULL DEFAULT '9999-12-31 23:59:59',
+                    PRIMARY KEY (pk_id),
+                    UNIQUE KEY uk_c_ai_advice_id (id),
+                    UNIQUE KEY uk_c_ai_advice_fp (people_id, biz_date, advice_fingerprint, gmt_deleted),
+                    KEY idx_c_ai_advice_day (people_id, biz_date, status)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='C 端今日健康建议'
+                """);
+        ensureTable(
+                "c_ai_turn_audit",
+                """
+                CREATE TABLE IF NOT EXISTS c_ai_turn_audit (
+                    pk_id BIGINT NOT NULL AUTO_INCREMENT,
+                    id VARCHAR(32) NOT NULL,
+                    account_id VARCHAR(32) NOT NULL,
+                    people_id VARCHAR(32) NOT NULL,
+                    tenant_id VARCHAR(32) NULL,
+                    session_id VARCHAR(32) NOT NULL,
+                    user_message_id VARCHAR(32) NOT NULL,
+                    assistant_message_id VARCHAR(32) NULL,
+                    intent VARCHAR(64) NULL,
+                    prompt_version VARCHAR(32) NOT NULL,
+                    context_version INT NOT NULL,
+                    context_json JSON NULL,
+                    prompt_sha256 CHAR(64) NULL,
+                    draft_reply TEXT NULL,
+                    final_reply TEXT NULL,
+                    safety_action VARCHAR(32) NOT NULL,
+                    model_name VARCHAR(64) NULL,
+                    latency_ms INT NULL,
+                    token_in INT NULL,
+                    token_out INT NULL,
+                    is_deleted TINYINT NOT NULL DEFAULT 0,
+                    gmt_created DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    gmt_modified DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                    gmt_deleted DATETIME NOT NULL DEFAULT '9999-12-31 23:59:59',
+                    PRIMARY KEY (pk_id),
+                    UNIQUE KEY uk_c_ai_turn_audit_id (id),
+                    KEY idx_c_ai_audit_people (people_id, gmt_created),
+                    KEY idx_c_ai_audit_session (session_id)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='C 端 AI 回合审计（不对 B 端开放）'
+                """);
+        ensureTable(
+                "c_ai_consent",
+                """
+                CREATE TABLE IF NOT EXISTS c_ai_consent (
+                    pk_id BIGINT NOT NULL AUTO_INCREMENT,
+                    id VARCHAR(32) NOT NULL,
+                    account_id VARCHAR(32) NOT NULL,
+                    people_id VARCHAR(32) NOT NULL,
+                    policy_version VARCHAR(32) NOT NULL,
+                    consented_at DATETIME NOT NULL,
+                    is_deleted TINYINT NOT NULL DEFAULT 0,
+                    gmt_created DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    gmt_modified DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                    gmt_deleted DATETIME NOT NULL DEFAULT '9999-12-31 23:59:59',
+                    PRIMARY KEY (pk_id),
+                    UNIQUE KEY uk_c_ai_consent_id (id),
+                    UNIQUE KEY uk_c_ai_consent_owner (account_id, people_id, gmt_deleted)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='C 端健康助手使用同意态'
+                """);
     }
 
     /** 字段统一与首诊问卷：元数据来源列、资料新列、问卷 / 入组 / 目标 / 授权表。 */

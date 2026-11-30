@@ -1045,6 +1045,15 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </div>
+          <button type="button" class="assistant-banner" @click="router.push('/assistant')">
+            <span class="ab-left">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M5 6h14a2 2 0 012 2v7a2 2 0 01-2 2h-6l-4 3v-3H5a2 2 0 01-2-2V8a2 2 0 012-2z" />
+              </svg>
+              此处为演示回复，基于你记录的解答请用健康助手
+            </span>
+            <span class="ab-cta">去健康助手 ›</span>
+          </button>
           <button type="button" class="join-banner" @click="router.push('/join')">
             <span class="join-left">
               <svg viewBox="0 0 24 24">
@@ -1464,6 +1473,49 @@ onBeforeUnmount(() => {
   font-family: inherit;
   cursor: pointer;
   text-align: left;
+}
+.assistant-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  border: 0;
+  border-radius: 12px;
+  padding: 9px 12px;
+  background: var(--hx-accent-soft, #e8f3ff);
+  color: #1d4ed8;
+  font-size: 12px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.ab-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  line-height: 1.4;
+}
+.ab-left svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ab-cta {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #fff;
+  color: var(--hx-accent, #1677ff);
+  font-size: 11px;
+  font-weight: 700;
 }
 .join-left {
   display: inline-flex;

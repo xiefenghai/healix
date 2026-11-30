@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.healix.core.assistant.mapper.AiInsightMapper">
+
+    <sql id="cols">
+        pk_id, id, people_id, tenant_id, rule_code, fingerprint, priority, status, title, template_text,
+        display_text, narrative_status, evidence_json, valid_until, read_at, dismissed_at, exposed_at,
+        is_deleted, gmt_created, gmt_modified, gmt_deleted
+    </sql>
+
+    <select id="findById" resultType="com.healix.core.assistant.domain.AiInsight">
+        SELECT <include refid="cols"/>
+        FROM c_ai_insight
+        WHERE id = #{id} AND is_deleted = 0
+    </select>
+
+    <select id="findByFingerprint" resultType="com.healix.core.assistant.domain.AiInsight">
+        SELECT <include refid="cols"/>
+        FROM c_ai_insight
+        WHERE people_id = #{peopleId}
+          AND fingerprint = #{fingerprint}
+          AND is_deleted = 0
+        LIMIT 1
+    </select>
+
+    <select id="listFeed" resultType="com.healix.core.assistant.domain.AiInsight">
+        SELECT <include refid="cols"/>
+        FROM c_ai_insight
+        WHERE people_id = #{peopleId}
+          AND is_deleted = 0
+          AND valid_until &gt; #{now}
+          AND status IN
+        <foreach collection="statuses" item="s" open="(" separator="," close=")">
+            #{s}
+        </foreach>
+        ORDER BY priority ASC, gmt_created DESC, pk_id DESC
+        LIMIT #{limit}
+    </select>
+
+    <select id="listByStatuses" resultType="com.healix.core.assistant.domain.AiInsight">
+        SELECT <include refid="cols"/>
+        FROM c_ai_insight
+        WHERE people_id = #{peopleId}
+          AND is_deleted = 0
+          AND status IN
+        <foreach collection="statuses" item="s" open="(" separator="," close=")">
+            #{s}
+        </foreach>
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="pkId">
+        INSERT INTO c_ai_insight(
+            id, people_id, tenant_id, rule_code, fingerprint, priority, status, title, template_text,
+            display_text, narrative_status, evidence_json, valid_until, read_at, dismissed_at, exposed_at,
+            is_deleted, gmt_created, gmt_modified, gmt_deleted
+        ) VALUES (
+            #{id}, #{peopleId}, #{tenantId}, #{ruleCode}, #{fingerprint}, #{priority}, #{status}, #{title}, #{templateText},
+            #{displayText}, #{narrativeStatus}, #{evidenceJson}, #{validUntil}, #{readAt}, #{dismissedAt}, #{exposedAt},
+            #{isDeleted}, #{gmtCreated}, #{gmtModified}, #{gmtDeleted}
+        )
+    </insert>
+
+    <update id="updateContent">
+        UPDATE c_ai_insight
+        SET priority = #{priority},
+            title = #{title},
+            template_text = #{templateText},
+            display_text = #{displayText},
+            evidence_json = #{evidenceJson},
+            valid_until = #{validUntil}
+        WHERE id = #{id} AND is_deleted = 0
+    </update>
+
+    <update id="updateStatus">
+        UPDATE c_ai_insight
+        SET status = #{status},
+            read_at = COALESCE(#{readAt}, read_at),
+            dismissed_at = COALESCE(#{dismissedAt}, dismissed_at)
+        WHERE id = #{id} AND is_deleted = 0
+    </update>
+
+    <update id="markExposed">
+        UPDATE c_ai_insight
+        SET status = 'ACTIVE', exposed_at = COALESCE(exposed_at, #{exposedAt})
+        WHERE status = 'NEW'
+          AND is_deleted = 0
+          AND id IN
+        <foreach collection="ids" item="i" open="(" separator="," close=")">
+            #{i}
+        </foreach>
+    </update>
+
+    <update id="rewriteFingerprint">
+        UPDATE c_ai_insight
+        SET fingerprint = #{fingerprint}
+        WHERE id = #{id}
+    </update>
+
+    <update id="expireDue">
+        UPDATE c_ai_insight
+        SET status = 'EXPIRED'
+        WHERE people_id = #{peopleId}
+          AND is_deleted = 0
+          AND status IN ('NEW', 'ACTIVE')
+          AND valid_until &lt;= #{now}
+    </update>
+</mapper>

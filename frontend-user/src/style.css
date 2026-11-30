@@ -1,6 +1,6 @@
 :root {
   /* 与首页 / 沟通 / 健康对齐：蓝绿品牌 + 冷灰底 */
-  --hx-brand: #10b981;
+  --hx-brand: #239b72;
   --hx-sky: #1677ff;
   --hx-teal: #10b981;
   --hx-teal-soft: #34d399;
@@ -37,11 +37,11 @@
 
   /* Healix semantic design tokens（Phase1 Step1：增量，不删旧变量） */
   --hx-brand-deep: var(--hx-teal-600);
-  --hx-brand-soft: var(--hx-teal-50);
+  --hx-brand-soft: #e8f6f1;
   --hx-accent: var(--hx-sky);
-  --hx-success: #10b981;
-  --hx-health: #10b981;
-  --hx-page-bg: #f6f8fa;
+  --hx-success: #239b72;
+  --hx-health: #239b72;
+  --hx-page-bg: #f7f9fa;
 
   /* v8 令牌 */
   --hx-teal-50: #ecfdf5;
@@ -116,7 +116,7 @@
   --hx-ease-std: cubic-bezier(0.2, 0, 0, 1);
   --hx-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
 
-  --van-primary-color: #10b981;
+  --van-primary-color: #239b72;
   --van-success-color: var(--hx-success);
   --van-warning-color: #e5a100;
   --van-danger-color: #e0435a;
@@ -131,7 +131,7 @@
   --van-nav-bar-icon-color: #0f172a;
   --van-nav-bar-text-color: #1677ff;
   --van-tabbar-background: rgba(255, 255, 255, 0.94);
-  --van-tabbar-item-active-color: #1677ff;
+  --van-tabbar-item-active-color: #239b72;
   --van-tabbar-item-text-color: #94a3b8;
   --van-button-radius: 14px;
   --van-button-default-border-color: #e2e8f0;

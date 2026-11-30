@@ -17,6 +17,9 @@ public final class AgentSseSupport {
     }
 
     public static void prepareSseResponse(HttpServletResponse response) {
+        // 必须在任何 write/flush 之前锁定；openStream 若过早 flush，Spring produces 来不及写头
+        response.setHeader(HttpHeaders.CONTENT_TYPE, MediaType.TEXT_EVENT_STREAM_VALUE);
+        response.setCharacterEncoding("UTF-8");
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-cache, no-store, must-revalidate");
         response.setHeader("X-Accel-Buffering", "no");
         response.setHeader(HttpHeaders.CONNECTION, "keep-alive");
@@ -24,6 +27,11 @@ public final class AgentSseSupport {
 
     public static void openStream(SseEmitter emitter, HttpServletResponse response) {
         try {
+            // 再写一次，防止过滤器/包装响应冲掉类型
+            if (response.getContentType() == null
+                    || !response.getContentType().startsWith(MediaType.TEXT_EVENT_STREAM_VALUE)) {
+                response.setHeader(HttpHeaders.CONTENT_TYPE, MediaType.TEXT_EVENT_STREAM_VALUE);
+            }
             emitter.send(SseEmitter.event().comment("open"));
             response.flushBuffer();
         } catch (Exception ignored) {

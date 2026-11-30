@@ -72,6 +72,53 @@ export interface RecordableTask {
   metricRef?: string | null
 }
 
+/** 与 HealthIcon.type 对齐；只认 category / taskCode / metricRef，不解析标题文案 */
+export type CarePlanHealthIconType =
+  | 'weight'
+  | 'blood-pressure'
+  | 'blood-glucose'
+  | 'exercise'
+  | 'diet'
+  | 'water'
+  | 'sleep'
+  | 'medication'
+  | 'mood'
+  | 'diary'
+
+export function carePlanTaskHealthIconType(task: RecordableTask): CarePlanHealthIconType {
+  const ref = String(task.metricRef || '').toUpperCase()
+  const code = String(task.taskCode || '').toUpperCase()
+  const cat = String(task.category || '').toUpperCase()
+
+  if (ref === 'WEIGHT' || code === 'WEIGHT_LOG' || cat === 'WEIGHT') return 'weight'
+  if (
+    ref === 'BLOOD_PRESSURE' ||
+    ref.startsWith('BLOOD_PRESSURE') ||
+    code === 'BP_HOME' ||
+    cat === 'BLOOD_PRESSURE' ||
+    cat === 'BP'
+  ) {
+    return 'blood-pressure'
+  }
+  if (
+    ref === 'BLOOD_GLUCOSE' ||
+    code === 'GLUCOSE_CHECK' ||
+    cat === 'BLOOD_GLUCOSE' ||
+    cat === 'GLUCOSE'
+  ) {
+    return 'blood-glucose'
+  }
+  if (cat === 'WATER' || code === 'WATER_LOG') return 'water'
+  if (cat === 'SLEEP' || code === 'SLEEP_LOG') return 'sleep'
+  if (cat === 'MOOD' || code === 'MOOD_LOG') return 'mood'
+  if (cat === 'DIARY' || code === 'DIARY_LOG') return 'diary'
+  if (cat === 'DIET' || code === 'DIET_LOG') return 'diet'
+  if (cat === 'MEDICATION' || code === 'MED_REMINDER') return 'medication'
+  if (cat === 'EXERCISE') return 'exercise'
+  if (/SEDENTARY|STANDING|WALK|EXERCISE|SPORT|STRETCH/.test(code)) return 'exercise'
+  return 'exercise'
+}
+
 /** 靠记录数据自动完成的任务跳到对应录入页；返回 null 表示只能手动打卡 */
 export function carePlanTaskRecordPath(task: RecordableTask): string | null {
   if (task.metricRef) return `/health/record?metric=${task.metricRef}`

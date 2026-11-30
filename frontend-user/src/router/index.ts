@@ -2,9 +2,9 @@ import { createRouter, createWebHistory } from 'vue-router'
 
 /**
  * C 端路由。
- * 底栏舵式：首页 · 健康 · ＋ · 沟通 · 我的；「＋」打开快速记录。
- * AI / 发现入口统一进沟通主页（Free 对话流已在 ChatHub）。
- * `/health`：底栏 Tab；`/health-data`：同组件 hideTab 堆叠页。
+ * 底栏：首页 · 沟通 · AI助手 · 健康 · 我的。中间位为 `/assistant`。
+ * 记录聚合页 `/record-hub` 仍可从首页等入口进入。
+ * `/ai`、`/agent`、`/discover` → `/assistant`；人工沟通仍是 `/chat`。
  */
 const router = createRouter({
   history: createWebHistory(),
@@ -25,7 +25,17 @@ const router = createRouter({
     },
     { path: '/patient-cards', component: () => import('../views/PatientCardsView.vue'), meta: { hideTab: true } },
     { path: '/home', component: () => import('../views/HomeView.vue'), meta: { title: '首页' } },
-    { path: '/ai', redirect: '/chat' },
+    { path: '/ai', redirect: '/assistant' },
+    {
+      path: '/assistant',
+      component: () => import('../views/assistant/AssistantHomeView.vue'),
+      meta: { title: 'AI助手' },
+    },
+    {
+      path: '/assistant/chat',
+      component: () => import('../views/assistant/AssistantChatView.vue'),
+      meta: { title: '健康助手', hideTab: true },
+    },
     { path: '/chat', component: () => import('../views/ChatHubView.vue'), meta: { title: '沟通' } },
     { path: '/archive', component: () => import('../views/ArchiveHubView.vue'), meta: { hideTab: true } },
     { path: '/archive/lifestyle', component: () => import('../views/ArchiveLifestyleView.vue'), meta: { hideTab: true } },
@@ -134,12 +144,18 @@ const router = createRouter({
     },
     { path: '/health', component: () => import('../views/HealthDataHubView.vue'), meta: { title: '健康' } },
     { path: '/health/record', component: () => import('../views/VitalsView.vue'), meta: { hideTab: true } },
-    { path: '/discover', redirect: '/chat' },
+    { path: '/health/bmi', component: () => import('../views/BmiRecordView.vue'), meta: { title: '记录 BMI', hideTab: true } },
+    {
+      path: '/record-hub',
+      component: () => import('../views/RecordHubView.vue'),
+      meta: { title: '健康记录', hideTab: true },
+    },
+    { path: '/discover', redirect: '/assistant' },
     { path: '/me', component: () => import('../views/ProfileView.vue'), meta: { title: '我的' } },
     { path: '/join', component: () => import('../views/JoinView.vue'), meta: { hideTab: true } },
     { path: '/profile', redirect: '/me' },
     { path: '/vitals', redirect: '/health/record' },
-    { path: '/agent', redirect: '/chat' },
+    { path: '/agent', redirect: '/assistant' },
   ],
 })
 

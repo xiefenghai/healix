@@ -5,6 +5,8 @@ import { api, getToken } from './api/http'
 import { startCareChatRealtime, stopCareChatRealtime, onCareChatEvent } from './shared/care-chat-realtime'
 import { startAppViewportWatch } from './shared/app-viewport'
 import { debounce } from './shared/debounce'
+import TransparentCutoutImg from './shared/TransparentCutoutImg.vue'
+import aiAssistantAvatar from './assets/images/ai-assistant-avatar.jpg'
 
 const route = useRoute()
 const router = useRouter()
@@ -17,17 +19,18 @@ const plusOpen = ref(false)
 const chatBadge = ref(0)
 let unsubChat: (() => void) | null = null
 
-/** 底栏：首页 · 沟通 · 记录+ · 健康 · 我的（中间 + 单独渲染） */
+/** 底栏：首页 · 沟通 · AI助手 · 健康 · 我的（中间为健康助手，记录从首页/健康进入） */
 const TABS = [
   { key: 'home', label: '首页', to: '/home', match: ['/home'] },
   { key: 'chat', label: '沟通', to: '/chat', match: ['/chat', '/care-chat'] },
+  { key: 'assistant', label: 'AI助手', to: '/assistant', match: ['/assistant'] },
   { key: 'health', label: '健康', to: '/health', match: ['/health'] },
   { key: 'me', label: '我的', to: '/me', match: ['/me'] },
 ] as const
 
 /** v11：记一笔 4×2，顺序对齐原型 */
 const PLUS_ITEMS = [
-  { key: 'bmi', label: '体重', icon: 'balance', path: '/home', query: { record: 'bmi' }, tone: 't-weight' },
+  { key: 'bmi', label: '体重', icon: 'balance', path: '/health/bmi', tone: 't-weight' },
   { key: 'bp', label: '血压', icon: 'activity', path: '/home', query: { record: 'bp' }, tone: 't-bp' },
   { key: 'glucose', label: '血糖', icon: 'drop', path: '/home', query: { record: 'glucose' }, tone: 't-sugar' },
   { key: 'med', label: '用药', icon: 'pill', path: '/medications', tone: 't-med' },
@@ -38,11 +41,14 @@ const PLUS_ITEMS = [
 ] as const
 
 const TAB_ICONS: Record<string, string> = {
-  home: '<path d="M4 10.5L12 4l8 6.5V20a1 1 0 01-1 1h-5v-6H10v6H5a1 1 0 01-1-1z" fill="none" stroke="currentColor"/>',
+  home: '<path d="M4 10.5L12 4l8 6.5V20a1 1 0 01-1 1h-5v-6H10v6H5a1 1 0 01-1-1z"/>',
   health:
-    '<path d="M4 14c2-6 5-9 8-9s6 3 8 9" fill="none" stroke="currentColor"/><path d="M8 14h.01M12 14h.01M16 14h.01" fill="none" stroke="currentColor"/><path d="M6 18h12" fill="none" stroke="currentColor"/>',
-  chat: '<path d="M5 6h14a2 2 0 012 2v7a2 2 0 01-2 2h-6l-4 3v-3H5a2 2 0 01-2-2V8a2 2 0 012-2z" fill="none" stroke="currentColor"/>',
-  me: '<circle cx="12" cy="8" r="3.5" fill="none" stroke="currentColor"/><path d="M5 19c1.5-3.5 4-5 7-5s5.5 1.5 7 5" fill="none" stroke="currentColor"/>',
+    '<path d="M4 14c2-6 5-9 8-9s6 3 8 9"/><path d="M8 14h.01M12 14h.01M16 14h.01"/><path d="M6 18h12"/>',
+  chat: '<path d="M5 6h14a2 2 0 012 2v7a2 2 0 01-2 2h-6l-4 3v-3H5a2 2 0 01-2-2V8a2 2 0 012-2z"/>',
+  /** 双耳机器人线性图标（白描线，用于品牌绿圆钮） */
+  assistant:
+    '<rect x="7" y="8" width="10" height="9" rx="3.2"/><circle cx="6.2" cy="12.2" r="1.5"/><circle cx="17.8" cy="12.2" r="1.5"/><circle cx="10" cy="12.2" r="1.1" fill="currentColor" stroke="none"/><circle cx="14" cy="12.2" r="1.1" fill="currentColor" stroke="none"/><path d="M10.2 15.2h3.6"/>',
+  me: '<circle cx="12" cy="8" r="3.5"/><path d="M5 19c1.5-3.5 4-5 7-5s5.5 1.5 7 5"/>',
 }
 
 /** 与首页日记卡同源的线性图标 */
@@ -62,6 +68,12 @@ const PLUS_ICONS: Record<(typeof PLUS_ITEMS)[number]['icon'], string> = {
 
 const activeTab = computed(() => {
   const p = route.path
+  // 首页优先：避免 `/` 重定向前或异常路径误命中其他 Tab
+  if (p === '/' || p === '/home' || p.startsWith('/home/')) return 'home'
+  if (p === '/assistant' || p.startsWith('/assistant/')) return 'assistant'
+  if (p === '/chat' || p.startsWith('/chat/') || p.startsWith('/care-chat')) return 'chat'
+  if (p === '/health' || p.startsWith('/health/')) return 'health'
+  if (p === '/me' || p.startsWith('/me/')) return 'me'
   return TABS.find((t) => t.match.some((m) => p === m || p.startsWith(m + '/')))?.key || ''
 })
 
@@ -108,8 +120,14 @@ function onPlusItem(item: (typeof PLUS_ITEMS)[number]) {
   void router.push(item.path)
 }
 
+function openRecordHub() {
+  plusOpen.value = false
+  if (route.path === '/record-hub') return
+  void router.push('/record-hub')
+}
+
 function onOpenPlusEvent() {
-  if (showTab.value) plusOpen.value = true
+  openRecordHub()
 }
 
 let stopViewportWatch: (() => void) | null = null
@@ -186,43 +204,22 @@ onBeforeUnmount(() => {
 
     <nav v-if="showTab" class="dock" aria-label="主导航">
       <button
-        v-for="t in TABS.slice(0, 2)"
+        v-for="t in TABS"
         :key="t.key"
         type="button"
         class="dock-tab"
-        :class="{ on: activeTab === t.key }"
+        :class="{ on: activeTab === t.key, ai: t.key === 'assistant' }"
+        :data-key="t.key"
         @click="goTab(t.to)"
       >
-        <svg class="dock-ic" viewBox="0 0 24 24" v-html="TAB_ICONS[t.key]" />
-        <span>{{ t.label }}</span>
-      </button>
-
-      <button
-        type="button"
-        class="dock-plus"
-        :class="{ open: plusOpen }"
-        aria-label="快速记录"
-        :aria-expanded="plusOpen"
-        @click="plusOpen = !plusOpen"
-      >
-        <span class="dock-plus-btn" aria-hidden="true">
-          <svg viewBox="0 0 24 24">
-            <path v-if="plusOpen" d="M6 6l12 12M18 6L6 18" />
-            <path v-else d="M12 5.5v13M5.5 12h13" />
-          </svg>
+        <span v-if="t.key === 'assistant'" class="dock-ai" aria-hidden="true">
+          <TransparentCutoutImg
+            :src="aiAssistantAvatar"
+            mode="avatar"
+            img-class="dock-ai-face"
+          />
         </span>
-        <span>记录</span>
-      </button>
-
-      <button
-        v-for="t in TABS.slice(2)"
-        :key="t.key"
-        type="button"
-        class="dock-tab"
-        :class="{ on: activeTab === t.key }"
-        @click="goTab(t.to)"
-      >
-        <svg class="dock-ic" viewBox="0 0 24 24" v-html="TAB_ICONS[t.key]" />
+        <svg v-else class="dock-ic" viewBox="0 0 24 24" v-html="TAB_ICONS[t.key]" />
         <span>{{ t.label }}</span>
         <em
           v-if="t.key === 'chat' && chatBadge > 0"
@@ -328,7 +325,7 @@ onBeforeUnmount(() => {
   -webkit-tap-highlight-color: transparent;
 }
 .dock-tab.on {
-  color: #1677FF;
+  color: #239B72;
   font-weight: 700;
 }
 .dock-ic {
@@ -348,15 +345,51 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 .dock-tab.on .dock-ic {
-  background: #1677FF;
+  background: #239B72;
   color: #fff;
   stroke: currentColor;
   fill: none;
   stroke-width: 1.5;
 }
+/* 首页选中：实心房子 */
+.dock-tab.on[data-key='home'] .dock-ic {
+  fill: currentColor;
+  stroke: none;
+}
+/* 中间 AI 助手：微凸起圆钮 + 3D 双耳机器人形象 */
+.dock-tab.ai .dock-ai {
+  width: 48px;
+  height: 48px;
+  margin-top: -14px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: #e6f5ef;
+  box-shadow:
+    0 6px 16px rgba(35, 155, 114, 0.28),
+    0 0 0 5px rgba(35, 155, 114, 0.08);
+}
+.dock-tab.ai .dock-ai :deep(.dock-ai-face) {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 28%;
+  display: block;
+  background: transparent;
+}
+.dock-tab.ai.on .dock-ai {
+  box-shadow:
+    0 8px 18px rgba(35, 155, 114, 0.36),
+    0 0 0 5px rgba(35, 155, 114, 0.12);
+}
+.dock-tab.ai.on {
+  color: #239B72;
+}
 .dock-badge {
   position: absolute;
-  top: 0;
+  /* 贴合消息气泡图标右上角：略下移，避免角标「飘」在图标上方 */
+  top: 4px;
   right: calc(50% - 18px);
   min-width: 16px;
   height: 16px;
@@ -398,14 +431,14 @@ onBeforeUnmount(() => {
   height: 54px;
   margin-top: -20px;
   border-radius: 50%;
-  background: linear-gradient(145deg, #40a9ff 0%, #1677FF 55%, #0958D9 100%);
+  background: linear-gradient(145deg, #3cb88a 0%, #239B72 55%, #1a7a58 100%);
   color: #fff;
   display: grid;
   place-items: center;
   box-shadow:
-    0 6px 16px rgba(22, 119, 255, 0.4),
-    0 2px 8px rgba(22, 119, 255, 0.28),
-    0 0 0 6px rgba(22, 119, 255, 0.08);
+    0 6px 16px rgba(35, 155, 114, 0.4),
+    0 2px 8px rgba(35, 155, 114, 0.28),
+    0 0 0 6px rgba(35, 155, 114, 0.08);
   transition: all 0.2s ease;
 }
 .dock-plus svg {
@@ -420,16 +453,16 @@ onBeforeUnmount(() => {
   .dock-plus:not(.open):hover .dock-plus-btn {
     transform: scale(1.02);
     box-shadow:
-      0 8px 20px rgba(22, 119, 255, 0.48),
-      0 2px 8px rgba(22, 119, 255, 0.3),
-      0 0 0 8px rgba(22, 119, 255, 0.1);
+      0 8px 20px rgba(35, 155, 114, 0.48),
+      0 2px 8px rgba(35, 155, 114, 0.3),
+      0 0 0 8px rgba(35, 155, 114, 0.1);
   }
 }
 .dock-plus:not(.open):active .dock-plus-btn {
   transform: scale(0.98);
 }
 .dock-plus.open {
-  color: #1677FF;
+  color: #239B72;
   font-weight: 700;
 }
 .dock-plus.open .dock-plus-btn {

@@ -60,21 +60,35 @@ export type DietPrincipleCard = {
   key: string
   title: string
   body: string
-  tone: 'salt' | 'sugar' | 'oil' | 'veg' | 'protein' | 'water' | 'meal' | 'other'
+  tone:
+    | 'salt'
+    | 'sugar'
+    | 'oil'
+    | 'veg'
+    | 'staple'
+    | 'protein'
+    | 'water'
+    | 'meal'
+    | 'other'
 }
 
+/**
+ * 按内容动态匹配 2 字分类标签（顺序即优先级，首条命中即停）：
+ * 低盐 / 控糖 / 控油 / 多蔬 / 主食 / 要点
+ */
 const PRINCIPLE_RULES: Array<{
   tone: DietPrincipleCard['tone']
   title: string
   re: RegExp
 }> = [
   { tone: 'salt', title: '低盐', re: /盐|钠|腌|酱菜|咸/ },
-  { tone: 'sugar', title: '控糖', re: /糖|甜|升糖|血糖|含糖|精米|白面/ },
-  { tone: 'oil', title: '少油', re: /油|脂|油炸|肥腻|煎炸/ },
-  { tone: 'veg', title: '多蔬', re: /蔬|纤维|粗粮|全谷|绿叶|杂粮/ },
-  { tone: 'protein', title: '优质蛋白', re: /蛋白|鱼|豆|瘦肉|蛋/ },
-  { tone: 'water', title: '足量饮水', re: /饮水|喝水|水分/ },
-  { tone: 'meal', title: '规律进餐', re: /餐|规律|宵夜|零食|少食多餐|细嚼/ },
+  { tone: 'sugar', title: '控糖', re: /精制糖|添加糖|含糖|升糖|控糖|甜食|血糖|蔗糖|果糖/ },
+  { tone: 'oil', title: '控油', re: /烹调油|少油|控油|油炸|肥腻|煎炸|用油|油脂/ },
+  { tone: 'veg', title: '多蔬', re: /蔬菜|水果|绿叶|多蔬|果蔬|蔬果/ },
+  { tone: 'staple', title: '主食', re: /杂粮|主食|粥|粗粮|全谷|精米|白面|米饭|面食/ },
+  { tone: 'protein', title: '要点', re: /蛋白|鱼|豆|瘦肉|蛋/ },
+  { tone: 'water', title: '要点', re: /饮水|喝水|水分/ },
+  { tone: 'meal', title: '要点', re: /规律|宵夜|零食|少食多餐|细嚼/ },
 ]
 
 const PRINCIPLE_PRIORITY: DietPrincipleCard['tone'][] = [
@@ -82,11 +96,16 @@ const PRINCIPLE_PRIORITY: DietPrincipleCard['tone'][] = [
   'sugar',
   'oil',
   'veg',
+  'staple',
   'protein',
   'meal',
   'water',
   'other',
 ]
+
+/** 剥离已有分类前缀，避免「控糖：控糖：…」重复 */
+const PRINCIPLE_PREFIX_RE =
+  /^(低盐|控糖|控油|少油|多蔬|主食|要点|优质蛋白|足量饮水|规律进餐)[：:\s]*/
 
 /** @deprecated 保留兼容；新 UI 用 toDietPrincipleItems */
 export function toDietPrincipleCards(principles: string[]): DietPrincipleCard[] {
@@ -114,21 +133,23 @@ export function toDietPrincipleItems(principles: string[]): DietPrincipleItem[] 
   principles.forEach((raw, i) => {
     const text = String(raw || '').trim()
     if (!text) return
-    const hit = PRINCIPLE_RULES.find((r) => r.re.test(text))
+    // 先剥已知前缀再匹配，严禁用原文前缀词（控糖/多蔬…）污染分类
+    const stripped = text.replace(PRINCIPLE_PREFIX_RE, '').trim() || text
+    const hit = PRINCIPLE_RULES.find((r) => r.re.test(stripped))
     const tone = hit?.tone || 'other'
     const title = hit?.title || '要点'
-    let body = text.replace(new RegExp(`^${title}[：:\\s]*`), '').trim()
-    // 去掉标题前缀后若为空，退回原文
-    if (!body) body = text
-    // 已是「标题：内容」形态则直接用
-    const titled = new RegExp(`^${title}[：:]`).test(text)
-    const label = titled ? text : `${title}：${body}`
+    // 正文若又以同名分类词开头（如「主食以杂粮…」），去掉以免「主食：主食以…」
+    let body = stripped
+    if (body.startsWith(title) && body.length > title.length) {
+      const rest = body.slice(title.length).replace(/^[：:\s]+/, '').trim()
+      if (rest) body = rest
+    }
+    const label = `${title}：${body}`
     const key = `${tone}-${i}`
     if (used.has(label)) return
     used.add(label)
     items.push({ key, title, body, label, tone })
   })
-  // 同主题相邻合并感不强时保持原序；按优先级轻排可扫读
   return items.sort((a, b) => {
     const pa = PRINCIPLE_PRIORITY.indexOf(a.tone)
     const pb = PRINCIPLE_PRIORITY.indexOf(b.tone)

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="sl-moon" x1="14" y1="10" x2="46" y2="54" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#6ED9A8"/>
+      <stop offset="1" stop-color="#239B72"/>
+    </linearGradient>
+  </defs>
+  <path d="M42.5 36.2A16.2 16.2 0 0 1 22.8 14.8c-.95.25-1.85.6-2.7 1.05A16.5 16.5 0 0 0 28.2 49.5a16.5 16.5 0 0 0 14.3-13.3z" fill="url(#sl-moon)"/>
+  <path d="M24.8 22.5c1.8-1.5 3.5-2.3 5.4-2.6" stroke="#fff" stroke-width="2.2" stroke-linecap="round" opacity=".4"/>
+  <!-- Zzz as vector strokes (no font dependency) -->
+  <path d="M40 16h6l-6 7h6" stroke="#1F9D6A" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity=".95"/>
+  <path d="M47 11.5h7l-7 8h7" stroke="#1F9D6A" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity=".85"/>
+  <path d="M53.5 7h8l-8 9h8" stroke="#1F9D6A" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity=".7"/>
+</svg>

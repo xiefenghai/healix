@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.healix.core.assistant.mapper.AiSessionMapper">
+
+    <sql id="cols">
+        pk_id, id, account_id, people_id, tenant_id, title, status, last_message_at, context_version,
+        is_deleted, gmt_created, gmt_modified, gmt_deleted
+    </sql>
+
+    <select id="findById" resultType="com.healix.core.assistant.domain.AiSession">
+        SELECT <include refid="cols"/>
+        FROM c_ai_session
+        WHERE id = #{id} AND is_deleted = 0
+    </select>
+
+    <select id="listByOwner" resultType="com.healix.core.assistant.domain.AiSession">
+        SELECT <include refid="cols"/>
+        FROM c_ai_session
+        WHERE account_id = #{accountId}
+          AND people_id = #{peopleId}
+          AND is_deleted = 0
+        ORDER BY COALESCE(last_message_at, gmt_created) DESC, pk_id DESC
+        LIMIT #{limit}
+    </select>
+
+    <select id="findLatestActive" resultType="com.healix.core.assistant.domain.AiSession">
+        SELECT <include refid="cols"/>
+        FROM c_ai_session
+        WHERE account_id = #{accountId}
+          AND people_id = #{peopleId}
+          AND status = 'ACTIVE'
+          AND is_deleted = 0
+        ORDER BY COALESCE(last_message_at, gmt_created) DESC, pk_id DESC
+        LIMIT 1
+    </select>
+
+    <select id="countActive" resultType="int">
+        SELECT COUNT(1)
+        FROM c_ai_session
+        WHERE account_id = #{accountId}
+          AND people_id = #{peopleId}
+          AND status = 'ACTIVE'
+          AND is_deleted = 0
+    </select>
+
+    <select id="listOldestActive" resultType="com.healix.core.assistant.domain.AiSession">
+        SELECT <include refid="cols"/>
+        FROM c_ai_session
+        WHERE account_id = #{accountId}
+          AND people_id = #{peopleId}
+          AND status = 'ACTIVE'
+          AND is_deleted = 0
+        ORDER BY COALESCE(last_message_at, gmt_created) ASC, pk_id ASC
+        LIMIT #{limit}
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="pkId">
+        INSERT INTO c_ai_session(
+            id, account_id, people_id, tenant_id, title, status, last_message_at, context_version,
+            is_deleted, gmt_created, gmt_modified, gmt_deleted
+        ) VALUES (
+            #{id}, #{accountId}, #{peopleId}, #{tenantId}, #{title}, #{status}, #{lastMessageAt}, #{contextVersion},
+            #{isDeleted}, #{gmtCreated}, #{gmtModified}, #{gmtDeleted}
+        )
+    </insert>
+
+    <update id="touch">
+        UPDATE c_ai_session
+        SET title = CASE WHEN title IS NULL OR title = '' THEN #{title} ELSE title END,
+            last_message_at = #{lastMessageAt},
+            context_version = COALESCE(#{contextVersion}, context_version)
+        WHERE id = #{id} AND is_deleted = 0
+    </update>
+
+    <update id="updateStatus">
+        UPDATE c_ai_session
+        SET status = #{status}
+        WHERE id = #{id} AND is_deleted = 0
+    </update>
+</mapper>

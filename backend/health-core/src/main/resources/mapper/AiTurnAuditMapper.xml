@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.healix.core.assistant.mapper.AiTurnAuditMapper">
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="pkId">
+        INSERT INTO c_ai_turn_audit(
+            id, account_id, people_id, tenant_id, session_id, user_message_id, assistant_message_id, intent,
+            prompt_version, context_version, context_json, prompt_sha256, draft_reply, final_reply, safety_action,
+            model_name, latency_ms, token_in, token_out, is_deleted, gmt_created, gmt_modified, gmt_deleted
+        ) VALUES (
+            #{id}, #{accountId}, #{peopleId}, #{tenantId}, #{sessionId}, #{userMessageId}, #{assistantMessageId}, #{intent},
+            #{promptVersion}, #{contextVersion}, #{contextJson}, #{promptSha256}, #{draftReply}, #{finalReply}, #{safetyAction},
+            #{modelName}, #{latencyMs}, #{tokenIn}, #{tokenOut}, #{isDeleted}, #{gmtCreated}, #{gmtModified}, #{gmtDeleted}
+        )
+    </insert>
+
+    <select id="countModelTurnsSince" resultType="int">
+        SELECT COUNT(1)
+        FROM c_ai_turn_audit
+        WHERE account_id = #{accountId}
+          AND model_name IS NOT NULL
+          AND is_deleted = 0
+          AND gmt_created &gt;= #{since}
+    </select>
+</mapper>

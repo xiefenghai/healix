@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.healix.core.assistant.mapper.AiMessageMapper">
+
+    <sql id="cols">
+        pk_id, id, session_id, people_id, role, status, content, client_msg_id, intent, reply_to_message_id,
+        model_used, token_in, token_out, error_code, is_deleted, gmt_created, gmt_modified, gmt_deleted
+    </sql>
+
+    <select id="findById" resultType="com.healix.core.assistant.domain.AiMessage">
+        SELECT <include refid="cols"/>
+        FROM c_ai_message
+        WHERE id = #{id} AND is_deleted = 0
+    </select>
+
+    <select id="findByClientMsgId" resultType="com.healix.core.assistant.domain.AiMessage">
+        SELECT <include refid="cols"/>
+        FROM c_ai_message
+        WHERE session_id = #{sessionId}
+          AND client_msg_id = #{clientMsgId}
+          AND is_deleted = 0
+        LIMIT 1
+    </select>
+
+    <select id="findReplyTo" resultType="com.healix.core.assistant.domain.AiMessage">
+        SELECT <include refid="cols"/>
+        FROM c_ai_message
+        WHERE session_id = #{sessionId}
+          AND reply_to_message_id = #{userMessageId}
+          AND role = 'ASSISTANT'
+          AND is_deleted = 0
+        ORDER BY pk_id DESC
+        LIMIT 1
+    </select>
+
+    <select id="listHistory" resultType="com.healix.core.assistant.domain.AiMessage">
+        SELECT <include refid="cols"/>
+        FROM c_ai_message
+        WHERE session_id = #{sessionId}
+          AND is_deleted = 0
+          <if test="beforePkId != null">
+              AND pk_id &lt; #{beforePkId}
+          </if>
+        ORDER BY pk_id DESC
+        LIMIT #{limit}
+    </select>
+
+    <select id="findLastVisible" resultType="com.healix.core.assistant.domain.AiMessage">
+        SELECT <include refid="cols"/>
+        FROM c_ai_message
+        WHERE session_id = #{sessionId}
+          AND is_deleted = 0
+          AND (role = 'USER' OR status IN ('COMPLETED', 'BLOCKED'))
+        ORDER BY pk_id DESC
+        LIMIT 1
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="pkId">
+        INSERT INTO c_ai_message(
+            id, session_id, people_id, role, status, content, client_msg_id, intent, reply_to_message_id,
+            model_used, token_in, token_out, error_code, is_deleted, gmt_created, gmt_modified, gmt_deleted
+        ) VALUES (
+            #{id}, #{sessionId}, #{peopleId}, #{role}, #{status}, #{content}, #{clientMsgId}, #{intent}, #{replyToMessageId},
+            #{modelUsed}, #{tokenIn}, #{tokenOut}, #{errorCode}, #{isDeleted}, #{gmtCreated}, #{gmtModified}, #{gmtDeleted}
+        )
+    </insert>
+
+    <update id="resetForRetry">
+        UPDATE c_ai_message
+        SET status = 'PENDING', content = '', error_code = NULL, intent = NULL,
+            model_used = 0, token_in = NULL, token_out = NULL
+        WHERE id = #{id} AND status = #{expectedStatus} AND is_deleted = 0
+    </update>
+
+    <update id="updateStatus">
+        UPDATE c_ai_message
+        SET status = #{status}
+        WHERE id = #{id} AND is_deleted = 0
+    </update>
+
+    <update id="updateAssistantResult">
+        UPDATE c_ai_message
+        SET status = #{status},
+            content = #{content},
+            intent = #{intent},
+            model_used = #{modelUsed},
+            token_in = #{tokenIn},
+            token_out = #{tokenOut},
+            error_code = #{errorCode}
+        WHERE id = #{id} AND is_deleted = 0
+    </update>
+</mapper>

@@ -11,35 +11,47 @@ import {
   CARE_PLAN_TIME_SLOT_LABELS,
   formatCarePlanLabel,
   formatCarePlanSource,
-  isAiGeneratedCarePlanSource,
 } from '../shared/care-plan-labels'
 import { printCarePlan } from '../shared/care-plan-print'
 import { patientDietNoteLines } from '../shared/care-plan-diet-notes'
 import ScienceSheet from '../shared/ScienceSheet.vue'
 import { claimScienceOffer, type ScienceToday } from '../shared/science'
 import CarePlanOverviewCard from './care-plan/CarePlanOverviewCard.vue'
+import CarePlanGoalsPanel from './care-plan/CarePlanGoalsPanel.vue'
+import CarePlanCheckinsPanel from './care-plan/CarePlanCheckinsPanel.vue'
 import CarePlanTodayPanel from './care-plan/CarePlanTodayPanel.vue'
 import CarePlanExecutionPanel from './care-plan/CarePlanExecutionPanel.vue'
 import CarePlanExercisePanel from './care-plan/CarePlanExercisePanel.vue'
 import CarePlanDietPanel from './care-plan/CarePlanDietPanel.vue'
-import { buildWeekCalCells, statusLabel } from './care-plan/carePlanDisplay'
+import { statusLabel } from './care-plan/carePlanDisplay'
+import { patientStore } from '../shared/patient-store'
+import { currentPatientIdFromToken } from '../shared/patient-context'
 
 const router = useRouter()
 const route = useRoute()
-type ModuleTab = 'overview' | 'today' | 'exercise' | 'diet' | 'execution'
-const MODULE_TABS: ModuleTab[] = ['overview', 'today', 'exercise', 'diet', 'execution']
+type ModuleTab = 'overview' | 'goals' | 'exercise' | 'diet' | 'execution' | 'checkins' | 'today'
+const MODULE_TABS: ModuleTab[] = [
+  'overview',
+  'goals',
+  'exercise',
+  'diet',
+  'execution',
+  'checkins',
+]
 
 function parseModuleTab(raw: unknown): ModuleTab {
   const t = String(raw || '').toLowerCase()
   if (t === 'today' || t === 'tasks') return 'today'
+  if (t === 'goals' || t === 'goal' || t === 'health-goals') return 'goals'
   if (t === 'exercise' || t === 'sport') return 'exercise'
   if (t === 'diet' || t === 'food') return 'diet'
   if (t === 'execution' || t === 'exec') return 'execution'
-  if (t === 'overview' || t === 'plan' || t === 'goals') return 'overview'
+  if (t === 'checkins' || t === 'checkin' || t === 'punch') return 'checkins'
+  if (t === 'overview' || t === 'plan') return 'overview'
   return 'overview'
 }
 
-/** overview 为首屏；history 为次要入口全屏态；支持 ?tab=today|exercise|diet|overview 深链 */
+/** overview 为首屏；history 为次要入口全屏态；支持 ?tab= 深链 */
 const moduleTab = ref<ModuleTab>(parseModuleTab(route.query.tab))
 const viewMode = ref<'main' | 'historyList' | 'historyDetail'>('main')
 const dayOffset = ref<0 | 1>(route.query.day === 'yesterday' ? 1 : 0)
@@ -56,12 +68,16 @@ const historyCheckins = ref<any[]>([])
 const historyCheckinsLoading = ref(false)
 const exporting = ref(false)
 const showCheckins = ref(false)
+const mainCheckins = ref<any[]>([])
+const mainCheckinsLoading = ref(false)
 
 const moduleTabs = [
-  { name: 'overview' as const, title: '概览' },
-  { name: 'today' as const, title: '今日任务' },
+  { name: 'overview' as const, title: '方案总览' },
+  { name: 'goals' as const, title: '方案目标' },
   { name: 'exercise' as const, title: '运动计划' },
   { name: 'diet' as const, title: '饮食计划' },
+  { name: 'execution' as const, title: '执行计划' },
+  { name: 'checkins' as const, title: '打卡详情' },
 ]
 
 const viewingHistoryDetail = computed(() => viewMode.value === 'historyDetail' && !!historyDetail.value)
@@ -79,27 +95,16 @@ const overviewTitle = computed(() => {
 })
 const navTitle = computed(() => {
   if (viewMode.value === 'historyList') return '历史方案'
-  if (moduleTab.value === 'overview') return '健康管理方案'
-  if (moduleTab.value === 'today') return '今日任务'
-  if (moduleTab.value === 'exercise') return '运动计划'
-  if (moduleTab.value === 'diet') return '饮食计划'
-  if (moduleTab.value === 'execution') return '执行计划'
-  return planTitle.value
+  if (viewMode.value === 'historyDetail') return planTitle.value
+  return '健康管理方案详情'
 })
-const staffName = computed(
-  () =>
-    version.value?.staffName ||
-    overview.value?.activeVersion?.staffName ||
-    overview.value?.plan?.staffName ||
-    '',
-)
 /** 当前家庭成员姓名（副标题归属） */
 const memberName = ref('')
-const insightText = computed(() => {
-  const ex = String(exercise.value.goal || '').trim()
-  if (ex) return ex
-  return goalText.value
-})
+/** 就诊人性别，用于总览头图男女插画 */
+const memberGender = ref('')
+/** 专属健管师（真实姓名，无则总览隐藏） */
+const staffName = ref('')
+const staffAvatarUrl = ref('')
 
 const version = computed(() => {
   if (viewingHistoryDetail.value) return historyDetail.value
@@ -139,10 +144,23 @@ const todayDone = computed(() => {
   return todayTasks.value.filter((t: any) => t.checkinStatus === 'DONE').length
 })
 
-const showAiDisclaimer = computed(() => isAiGeneratedCarePlanSource(version.value?.source as string))
+/** B 端目标摘要 goalSummary */
 const goalText = computed(() => {
-  if (viewingHistoryDetail.value) return (exercise.value.goal as string) || ''
+  if (viewingHistoryDetail.value) {
+    return (
+      historyDetail.value?.goalSummary ||
+      (exercise.value.goal as string) ||
+      ''
+    )
+  }
   return overview.value?.plan?.goalSummary || (exercise.value.goal as string) || ''
+})
+
+/** B 端方案总结 contextSnapshot.summary */
+const planSummaryText = computed(() => {
+  const snap = version.value?.contextSnapshot
+  const raw = snap && typeof snap === 'object' ? (snap as { summary?: unknown }).summary : null
+  return typeof raw === 'string' ? raw.trim() : ''
 })
 
 const hasOverview = computed(() => !!(overview.value?.plan || overview.value?.activeVersion))
@@ -153,40 +171,41 @@ const canExport = computed(() => {
   return !!(version.value || overview.value?.plan)
 })
 
-const exerciseSummary = computed(() => {
-  const cells = buildWeekCalCells(Array.isArray(exercise.value.weeklyPlan) ? exercise.value.weeklyPlan : [])
-  const active = cells.filter((c) => c.tone !== 'off')
-  const intensity = String(exercise.value.intensity || exercise.value.defaultIntensity || '').trim()
-  const intensityLabel =
-    intensity === 'MODERATE' || /中等/.test(intensity)
-      ? '中等强度'
-      : intensity === 'LOW' || /低/.test(intensity)
-        ? '低强度'
-        : intensity === 'HIGH' || /高/.test(intensity)
-          ? '较高强度'
-          : ''
-  if (active.length && intensityLabel) return `每周约 ${active.length} 次 · ${intensityLabel}`
-  if (active.length) return `每周约 ${active.length} 次有氧与力量`
-  const goal = String(exercise.value.goal || '').trim()
-  if (goal) return goal.split(/[，,。；;]/)[0]?.trim() || goal
-  return '查看每周安排与注意事项'
-})
-
-const dietSummary = computed(() => {
-  if (dietEnergy.value) return `每日约 ${dietEnergy.value.energyKcal} 千卡 · 按方案配比`
-  if (dietCalorieHint.value) {
-    const clause = dietCalorieHint.value.split(/[，,。；;]/)[0]?.trim()
-    return clause || '查看热量与饮食原则'
-  }
-  const p = dietPrinciples.value[0]
-  if (!p) return '查看原则、食谱与推荐'
-  return p.split(/[，,。；;]/)[0]?.trim() || p
-})
-
 const planStatus = computed(() => {
   if (viewingHistoryDetail.value) return historyDetail.value?.status || 'ARCHIVED'
   return overview.value?.activeVersion ? 'ACTIVE' : overview.value?.plan?.status
 })
+
+/** phaseGoals / healthGoals 统一取出 */
+function pickGoalsBlob(src: any): { items?: any[]; primaryGoalId?: string; primaryMetric?: string } | null {
+  const hg = src?.healthGoals
+  if (hg && typeof hg === 'object') return hg
+  const pg = src?.phaseGoals
+  if (pg && typeof pg === 'object') return pg
+  return null
+}
+
+const phaseGoals = computed(() => {
+  return (
+    pickGoalsBlob(version.value) ||
+    pickGoalsBlob(overview.value?.activeVersion) ||
+    pickGoalsBlob(overview.value?.plan) ||
+    null
+  )
+})
+
+const phaseGoalItems = computed(() => {
+  const items = phaseGoals.value?.items
+  return Array.isArray(items) ? items.filter((i) => i && typeof i === 'object') : []
+})
+
+const checkinRows = computed(() =>
+  viewingHistoryDetail.value ? historyCheckins.value : mainCheckins.value,
+)
+const checkinsLoading = computed(() =>
+  viewingHistoryDetail.value ? historyCheckinsLoading.value : mainCheckinsLoading.value,
+)
+const checkinRangeDays = ref<7 | 30 | 90>(7)
 
 interface FoodAllergyItem {
   allergenName: string
@@ -267,6 +286,7 @@ async function openHistory(item: any) {
       ...res.data,
       title: res.data?.title || item.title,
       status: item.status,
+      goalSummary: item.goalSummary || res.data?.goalSummary || '',
     }
     viewMode.value = 'historyDetail'
     moduleTab.value = 'overview'
@@ -324,12 +344,91 @@ function onNavBack() {
   }
   if (moduleTab.value !== 'overview') {
     moduleTab.value = 'overview'
+    void router.replace({ query: { ...route.query, tab: undefined } })
     return
   }
-  router.back()
+  // 无历史栈时兜底回首页
+  if (typeof window !== 'undefined' && window.history.length > 1) {
+    router.back()
+    return
+  }
+  void router.replace('/')
 }
 
-function goModule(name: ModuleTab) {
+/** 与首页一致：先跳沟通页，会话预热放后台 */
+function goChat() {
+  void api<{ data: { thread?: { id?: string } } }>('/api/c/v1/care-chat/contact', {
+    method: 'POST',
+  }).catch(() => null)
+  void router.push('/chat')
+}
+
+async function resolveStaffNameFromThread(threadId: string): Promise<string> {
+  try {
+    const res = await api<{
+      data: { messages?: Array<{ senderType?: string; senderName?: string }> }
+    }>(`/api/c/v1/care-chat/threads/${threadId}`)
+    const msgs = res.data?.messages || []
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const m = msgs[i]
+      if ((m.senderType || '').toUpperCase() === 'STAFF' && m.senderName?.trim()) {
+        return m.senderName.trim()
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return ''
+}
+
+function rangeFromDate(days: 7 | 30 | 90) {
+  const d = new Date()
+  d.setHours(0, 0, 0, 0)
+  d.setDate(d.getDate() - (days - 1))
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+async function loadMainCheckins(days: 7 | 30 | 90 = checkinRangeDays.value) {
+  const versionId = overview.value?.activeVersion?.id || version.value?.id
+  if (!versionId || viewingHistoryDetail.value) return
+  checkinRangeDays.value = days
+  mainCheckinsLoading.value = true
+  try {
+    const params = new URLSearchParams()
+    let from = rangeFromDate(days)
+    const publishedAt = version.value?.publishedAt
+    if (publishedAt) {
+      const pub = String(publishedAt).slice(0, 10)
+      if (/^\d{4}-\d{2}-\d{2}$/.test(pub) && pub > from) from = pub
+    }
+    params.set('from', from)
+    params.set('to', new Date().toISOString().slice(0, 10))
+    const qs = params.toString()
+    const res = await api<{ data: any[] }>(
+      `/api/c/v1/me/care-plan/versions/${versionId}/checkins?${qs}`,
+    )
+    mainCheckins.value = res.data || []
+  } catch {
+    mainCheckins.value = []
+  } finally {
+    mainCheckinsLoading.value = false
+  }
+}
+
+function ensureMainCheckins() {
+  void loadMainCheckins(checkinRangeDays.value)
+}
+
+function onCheckinRangeChange(days: 7 | 30 | 90) {
+  if (viewingHistoryDetail.value) {
+    checkinRangeDays.value = days
+    return
+  }
+  void loadMainCheckins(days)
+}
+
+function goModule(name: ModuleTab, ev?: Event) {
   moduleTab.value = name
   showCheckins.value = false
   const nextQuery: Record<string, string | string[]> = { ...route.query } as Record<
@@ -339,6 +438,11 @@ function goModule(name: ModuleTab) {
   if (name === 'overview') delete nextQuery.tab
   else nextQuery.tab = name
   void router.replace({ query: nextQuery })
+  if (name === 'checkins' && !viewingHistoryDetail.value) void ensureMainCheckins()
+  const tabEl = ev?.currentTarget
+  if (tabEl instanceof HTMLElement) {
+    tabEl.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' })
+  }
   if (typeof window !== 'undefined') {
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
@@ -349,9 +453,12 @@ watch(
   (tab) => {
     if (viewMode.value !== 'main') return
     const next = parseModuleTab(tab)
-    if (MODULE_TABS.includes(next) && moduleTab.value !== next) {
-      moduleTab.value = next
-      showCheckins.value = false
+    if ((MODULE_TABS as string[]).includes(next) || next === 'today') {
+      if (moduleTab.value !== next) {
+        moduleTab.value = next
+        showCheckins.value = false
+      }
+      if (next === 'checkins') void ensureMainCheckins()
     }
   },
 )
@@ -397,16 +504,48 @@ async function exportPdf() {
 
 onMounted(async () => {
   try {
-    const [t, o, a, p] = await Promise.all([
+    const [t, o, a, p, versions] = await Promise.all([
       fetchDay(),
       api<{ data: any }>('/api/c/v1/me/care-plan'),
       api<{ data: { items: FoodAllergyItem[] } }>('/api/c/v1/me/allergies').catch(() => null),
-      api<{ data: { displayName?: string } }>('/api/c/v1/profile').catch(() => null),
+      api<{ data: { displayName?: string; gender?: string } }>('/api/c/v1/profile').catch(() => null),
+      api<{ data: Array<{ staffName?: string | null; staffAvatarUrl?: string | null }> }>(
+        '/api/c/v1/me/care-plan/versions',
+      ).catch(() => null),
     ])
     today.value = t.data
     overview.value = o.data
     allergyItems.value = a?.data?.items || []
     memberName.value = String(p?.data?.displayName || '').trim()
+    memberGender.value = String(p?.data?.gender || patientStore.state.gender || '').trim()
+    const fromVer = (versions?.data || [])
+      .map((v) => ({
+        name: String(v.staffName || '').trim(),
+        avatar: String(v.staffAvatarUrl || '').trim(),
+      }))
+      .find((v) => v.name)
+    let name =
+      fromVer?.name ||
+      String(o.data?.activeVersion?.staffName || o.data?.plan?.staffName || '').trim()
+    // 与首页一致：方案无姓名时从当前就诊人会话补档
+    if (!name) {
+      try {
+        const patientId = currentPatientIdFromToken()
+        const threadsRes = await api<{
+          data: Array<{ id?: string; peopleId?: string }>
+        }>('/api/c/v1/care-chat/threads').catch(() => null)
+        const list = threadsRes?.data || []
+        const mine = patientId ? list.filter((t) => t.peopleId === patientId) : list
+        const threadId = mine.map((t) => t.id).find(Boolean)
+        if (threadId) name = await resolveStaffNameFromThread(threadId)
+      } catch {
+        /* ignore */
+      }
+    }
+    staffName.value = name
+    staffAvatarUrl.value =
+      fromVer?.avatar ||
+      String(o.data?.activeVersion?.staffAvatarUrl || o.data?.plan?.staffAvatarUrl || '').trim()
     if (!dayOffset.value) await offerScience()
   } catch (e) {
     showToast(e instanceof Error ? e.message : '加载失败')
@@ -456,13 +595,16 @@ watch(viewMode, (m) => {
     <ScienceSheet v-if="scienceOffer" :offer="scienceOffer" @close="scienceOffer = null" />
     <van-nav-bar
       :title="navTitle"
-      left-arrow
       fixed
       placeholder
       :border="false"
       :class="{ 'nav-clear': viewMode === 'main' && moduleTab === 'overview' }"
-      @click-left="onNavBack"
     >
+      <template #left>
+        <button type="button" class="nav-back" aria-label="返回" @click="onNavBack">
+          <span class="nav-back-ico" aria-hidden="true">‹</span>
+        </button>
+      </template>
       <template #right>
         <div v-if="viewMode === 'main'" class="nav-right">
           <button
@@ -598,40 +740,45 @@ watch(viewMode, (m) => {
           </template>
 
           <template v-else>
-            <!-- 概览为独立首屏；子模块才显示分段导航 -->
-            <div v-if="moduleTab !== 'overview' && moduleTab !== 'execution'" class="seg">
-              <button
-                v-for="t in moduleTabs.filter((x) => x.name !== 'overview')"
-                :key="t.name"
-                type="button"
-                class="seg-item"
-                :class="{ active: moduleTab === t.name }"
-                @click="goModule(t.name)"
-              >
-                {{ t.title }}
-              </button>
-            </div>
+            <!-- 设计稿顶栏 6 Tab（横向滑动 + 右侧渐隐暗示） -->
+            <nav class="plan-tabs" aria-label="方案模块">
+              <div class="plan-tabs-track">
+                <button
+                  v-for="t in moduleTabs"
+                  :key="t.name"
+                  type="button"
+                  class="plan-tab"
+                  :class="{ active: moduleTab === t.name }"
+                  @click="goModule(t.name, $event)"
+                >
+                  <span class="plan-tab-label">{{ t.title }}</span>
+                </button>
+              </div>
+              <div class="plan-tabs-fade" aria-hidden="true" />
+            </nav>
 
             <CarePlanOverviewCard
               v-if="moduleTab === 'overview' && (hasOverview || viewingHistoryDetail)"
               :title="overviewTitle"
               :status="planStatus"
-              :sign-status="version?.signStatus"
-              :ai-assisted="showAiDisclaimer"
               :published-at="version?.publishedAt"
               :horizon-days="typeof execution.horizonDays === 'number' ? execution.horizonDays : null"
-              :member-name="memberName"
+              :goal-summary="goalText"
+              :plan-summary="planSummaryText"
+              :goal-items="phaseGoalItems"
+              :goal-total="phaseGoalItems.length"
+              :gender="memberGender"
               :staff-name="staffName"
-              :version-label="version?.versionLabel"
-              :goal-text="goalText"
-              :insight-text="insightText"
-              :today-done="todayDone"
-              :today-total="todayTotal"
-              :today-tasks="todayTasks"
-              :exercise-summary="exerciseSummary"
-              :diet-summary="dietSummary"
+              :staff-avatar-url="staffAvatarUrl"
               :history-mode="viewingHistoryDetail"
-              @go-module="goModule"
+              @go-goals="goModule('goals')"
+              @go-chat="goChat"
+            />
+
+            <CarePlanGoalsPanel
+              v-else-if="moduleTab === 'goals'"
+              :items="phaseGoalItems"
+              :tip-text="goalText"
             />
 
             <CarePlanExecutionPanel
@@ -657,6 +804,7 @@ watch(viewMode, (m) => {
               :exercise="exercise"
               :precautions="exercisePrecautions"
               :contraindications="exerciseContraindications"
+              :gender="memberGender"
             />
 
             <CarePlanDietPanel
@@ -672,6 +820,13 @@ watch(viewMode, (m) => {
               @go-diet="router.push('/diet')"
               @prefill="router.push({ path: '/diet/add', query: { prefill: '1' } })"
             />
+
+            <CarePlanCheckinsPanel
+              v-else-if="moduleTab === 'checkins'"
+              :rows="checkinRows"
+              :loading="checkinsLoading"
+              @change-range="onCheckinRangeChange"
+            />
           </template>
         </template>
       </template>
@@ -682,18 +837,18 @@ watch(viewMode, (m) => {
 <style scoped>
 .page {
   min-height: 100dvh;
-  background: #f6f8fa;
+  background: #f8fafc;
   padding-bottom: calc(32px + env(safe-area-inset-bottom, 0px));
   box-sizing: border-box;
 }
 .page-overview {
-  background: linear-gradient(180deg, #e8f4ff 0%, #ecf9f4 25%, #f6f8fa 55%);
+  background: #f8fafc;
 }
 .loading {
   padding: 48px 0;
 }
 :deep(.van-nav-bar) {
-  background: rgba(255, 255, 255, 0.9);
+  background: rgba(255, 255, 255, 0.92);
   backdrop-filter: blur(10px);
 }
 :deep(.van-nav-bar.nav-clear) {
@@ -707,7 +862,35 @@ watch(viewMode, (m) => {
   max-width: 200px;
 }
 :deep(.van-nav-bar .van-icon) {
-  color: #1d2129;
+  color: #102a43;
+}
+:deep(.van-nav-bar__left) {
+  padding: 0;
+  margin: 0;
+}
+.nav-back {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  margin-left: -6px;
+  border: 0;
+  background: transparent;
+  color: #102a43;
+  padding: 0;
+  font-family: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.nav-back:active {
+  opacity: 0.72;
+}
+.nav-back-ico {
+  display: block;
+  font-size: 28px;
+  font-weight: 400;
+  line-height: 1;
+  transform: translateY(-1px);
 }
 .nav-right {
   display: flex;
@@ -730,32 +913,86 @@ watch(viewMode, (m) => {
 .nav-icon:active {
   opacity: 0.72;
 }
-.seg {
-  display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
-  gap: 4px;
-  margin: 12px 16px 0;
-  padding: 4px;
-  border-radius: 12px;
-  background: #fff;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.03);
+.plan-tabs {
+  position: sticky;
+  top: 46px;
+  z-index: 8;
+  height: 46px;
+  background: #ffffff;
+  border-bottom: 1px solid #eef2f6;
+  box-sizing: border-box;
 }
-.seg-item {
+.plan-tabs-track {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 2px;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  /* 右侧多留空间，末项可滑出渐隐遮罩 */
+  padding: 0 28px 0 8px;
+  box-sizing: border-box;
+}
+.plan-tabs-track::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+  background: transparent;
+}
+/* 右侧渐隐：暗示还可横向滑动 */
+.plan-tabs-fade {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 1px;
+  width: 30px;
+  pointer-events: none;
+  background: linear-gradient(to right, rgba(255, 255, 255, 0), #ffffff 72%, #f8fafc);
+  z-index: 1;
+}
+.plan-tab {
+  flex: 0 0 auto;
+  flex-shrink: 0;
   border: 0;
   background: transparent;
-  color: #94a3b8;
-  font-size: 13px;
+  color: #64748b;
+  font-size: 14px;
   font-weight: 600;
   line-height: 1;
-  padding: 11px 0;
-  border-radius: 10px;
+  height: 100%;
+  padding: 0 12px;
   font-family: inherit;
+  position: relative;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
-.seg-item.active {
-  background: #e8f3ff;
-  color: #1677ff;
-  box-shadow: none;
-  font-weight: 700;
+.plan-tab-label {
+  display: inline-block;
+  white-space: nowrap;
+}
+.plan-tab.active {
+  color: #239b72;
+  font-weight: 800;
+}
+/* 下划线贴合文字：左右各留 10px padding 内缩，略宽于字但不越界 */
+.plan-tab.active::after {
+  content: '';
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 0;
+  height: 2.5px;
+  border-radius: 999px;
+  background: #239b72;
 }
 .history-actions {
   display: flex;

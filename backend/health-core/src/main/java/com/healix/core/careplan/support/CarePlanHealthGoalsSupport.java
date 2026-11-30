@@ -289,6 +289,97 @@ public final class CarePlanHealthGoalsSupport {
         }
     }
 
+    /**
+     * 发布时冻结「方案时点基线」：结果型目标若尚无 baseline，用发布时刻最近有效体征写入；
+     * 仍无则标 {@code valueStatus=NEEDS_DATA}（C 端映射 NEEDS_BASELINE，禁止假进度）。
+     * 已有 baseline 不覆盖（人工确认的方案基线优先）。
+     *
+     * @param latestByMetric 体征类型 → 数值，如 WEIGHT / BLOOD_PRESSURE_SYS / BLOOD_GLUCOSE
+     */
+    public static ObjectNode freezeBaselinesAtPublish(JsonNode goals, Map<String, Double> latestByMetric) {
+        ObjectNode v9 = toV9View(goals);
+        Map<String, Double> metrics = latestByMetric == null ? Map.of() : latestByMetric;
+        for (ObjectNode item : listItems(v9)) {
+            if (!TYPE_OUTCOME.equalsIgnoreCase(item.path("goalType").asText())) {
+                continue;
+            }
+            String category = upper(item.path("goalCategory").asText(), "");
+            String metric = upper(item.path("metric").asText(), category);
+            Double existing = CarePlanPhaseGoalsSupport.asDouble(item.get("baseline"));
+            if (existing == null && item.path("metricSpec").isObject()) {
+                existing = CarePlanPhaseGoalsSupport.asDouble(item.path("metricSpec").get("baselineValue"));
+            }
+            if (existing != null && Double.isFinite(existing)) {
+                ensureBaselineMirrored(item, round1(existing), item.path("metricSpec").path("baselineSource").asText(null));
+                // 已有基线则从 NEEDS_DATA 恢复为可推进
+                if ("NEEDS_DATA".equalsIgnoreCase(item.path("valueStatus").asText())) {
+                    item.put("valueStatus", "OK");
+                }
+                continue;
+            }
+            Double fromVital = resolvePublishBaseline(metric, category, metrics);
+            if (fromVital != null && Double.isFinite(fromVital)) {
+                ensureBaselineMirrored(item, round1(fromVital), "VITAL_AT_PUBLISH");
+                if ("NEEDS_DATA".equalsIgnoreCase(item.path("valueStatus").asText())) {
+                    item.put("valueStatus", "OK");
+                }
+            } else if (needsBaselineForProgress(metric, category, item)) {
+                item.put("valueStatus", "NEEDS_DATA");
+                item.put("uiStatus", "NEEDS_BASELINE");
+            }
+        }
+        return v9;
+    }
+
+    private static boolean needsBaselineForProgress(String metric, String category, ObjectNode item) {
+        // 体重靶值型进度必须有基线；区间维持可仅有 min/max
+        if ("WEIGHT".equals(metric) || "WEIGHT".equals(category) || "BMI".equals(category)) {
+            Double target = CarePlanPhaseGoalsSupport.asDouble(item.get("target"));
+            if (target == null && item.path("metricSpec").isObject()) {
+                target = CarePlanPhaseGoalsSupport.asDouble(item.path("metricSpec").get("targetValue"));
+            }
+            String display = upper(item.path("display").asText(item.path("metricSpec").path("display").asText("")), "TARGET");
+            return target != null && !"RANGE".equals(display);
+        }
+        return false;
+    }
+
+    private static Double resolvePublishBaseline(String metric, String category, Map<String, Double> metrics) {
+        if ("WEIGHT".equals(metric) || "WEIGHT".equals(category) || "BMI".equals(category)) {
+            return metrics.get("WEIGHT");
+        }
+        if ("BP".equals(metric) || "BLOOD_PRESSURE".equals(category)) {
+            return metrics.get("BLOOD_PRESSURE_SYS");
+        }
+        if ("FPG".equals(metric)
+                || "HBA1C".equals(metric)
+                || "BLOOD_GLUCOSE".equals(category)
+                || "HBA1C".equals(category)) {
+            return metrics.get("BLOOD_GLUCOSE");
+        }
+        if ("WAIST".equals(metric) || "WAIST".equals(category)) {
+            return metrics.get("WAIST");
+        }
+        return null;
+    }
+
+    private static void ensureBaselineMirrored(ObjectNode item, double baseline, String source) {
+        item.put("baseline", baseline);
+        ObjectNode spec = item.path("metricSpec").isObject()
+                ? (ObjectNode) item.get("metricSpec")
+                : item.putObject("metricSpec");
+        spec.put("baselineValue", baseline);
+        if (StringUtils.hasText(source)) {
+            spec.put("baselineSource", source.trim().toUpperCase(Locale.ROOT));
+        } else if (!spec.hasNonNull("baselineSource")) {
+            spec.put("baselineSource", "UNKNOWN");
+        }
+    }
+
+    private static double round1(double v) {
+        return Math.round(v * 10.0) / 10.0;
+    }
+
     /** C 端可见：剥离未确认临床靶，写入 pendingDoctorConfirm。 */
     public static ObjectNode stripForPatient(JsonNode goals) {
         ObjectNode view = toV9View(goals);

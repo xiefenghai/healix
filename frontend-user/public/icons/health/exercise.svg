@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="ex-body" x1="18" y1="8" x2="48" y2="56" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFB968"/>
+      <stop offset="1" stop-color="#E8831A"/>
+    </linearGradient>
+    <linearGradient id="ex-limb" x1="12" y1="20" x2="52" y2="52" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFC984"/>
+      <stop offset="1" stop-color="#F09A2E"/>
+    </linearGradient>
+  </defs>
+  <!-- 头 -->
+  <circle cx="34.5" cy="13.2" r="6.2" fill="url(#ex-body)"/>
+  <circle cx="32.2" cy="11.4" r="1.6" fill="#fff" opacity=".35"/>
+  <!-- 躯干（前倾跑步姿态） -->
+  <path
+    d="M29.2 20.2c3.2-.6 6.4.2 8.6 2.4 1.8 1.8 2.6 4.2 2.2 6.6l-1.4 8.2c-.4 2.2-2.2 3.8-4.4 4.1-2.4.3-4.6-1-5.4-3.2l-2.8-8c-.9-2.6.2-5.5 3.2-9.1z"
+    fill="url(#ex-body)"
+  />
+  <!-- 后摆手臂 -->
+  <path
+    d="M28.6 24.5c-2.2-2.8-5.2-4.4-8.4-4.2-1.4.1-2.4 1.3-2.2 2.7.3 2.2 2.2 3.6 4.6 5.1 2 .9 3.8 2.2 5.2 3.8l.8-7.4z"
+    fill="url(#ex-limb)"
+  />
+  <!-- 前伸手臂 -->
+  <path
+    d="M38.8 25.2c2.6 1.4 5.4 1.8 8.2.8 1.3-.5 1.8-1.9 1.2-3.1-.9-1.9-3.1-2.6-5.8-2.8-2.2-.2-4.2.4-6 1.6l2.4 3.5z"
+    fill="url(#ex-limb)"
+  />
+  <!-- 后蹬腿 -->
+  <path
+    d="M30.2 39.6c-1.8 2.6-4.6 4.4-7.8 5.2-2.2.6-3.2 2.8-2 4.6 1.1 1.6 3.3 1.8 5.4 1.1 3.2-1.1 6-3.3 8.2-6.2l-3.8-4.7z"
+    fill="url(#ex-limb)"
+  />
+  <!-- 前迈腿 -->
+  <path
+    d="M35.6 40.2c2.4 1.8 4.2 4.4 5 7.4.6 2.3 2.8 3.4 4.8 2.6 1.7-.7 2.3-2.7 1.4-4.5-1.4-3.1-3.8-5.8-6.8-7.8l-4.4 2.3z"
+    fill="url(#ex-body)"
+  />
+  <!-- 动感轨迹（轻量） -->
+  <path d="M12 22.5h5.5M11 28h4.5M13 33.5h3.5" stroke="#E8831A" stroke-width="2" stroke-linecap="round" opacity=".28"/>
+</svg>

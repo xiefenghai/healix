@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.healix.core.assistant.mapper.AiDailyAdviceMapper">
+
+    <sql id="cols">
+        pk_id, id, people_id, tenant_id, biz_date, advice_fingerprint, origin, category, priority, insight_id,
+        title, body, personalized, source_label, status, sort_no,
+        is_deleted, gmt_created, gmt_modified, gmt_deleted
+    </sql>
+
+    <select id="findById" resultType="com.healix.core.assistant.domain.AiDailyAdvice">
+        SELECT <include refid="cols"/>
+        FROM c_ai_daily_advice
+        WHERE id = #{id} AND is_deleted = 0
+    </select>
+
+    <select id="listByDate" resultType="com.healix.core.assistant.domain.AiDailyAdvice">
+        SELECT <include refid="cols"/>
+        FROM c_ai_daily_advice
+        WHERE people_id = #{peopleId}
+          AND biz_date = #{bizDate}
+          AND is_deleted = 0
+        ORDER BY sort_no ASC, pk_id ASC
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="pkId">
+        INSERT INTO c_ai_daily_advice(
+            id, people_id, tenant_id, biz_date, advice_fingerprint, origin, category, priority, insight_id,
+            title, body, personalized, source_label, status, sort_no,
+            is_deleted, gmt_created, gmt_modified, gmt_deleted
+        ) VALUES (
+            #{id}, #{peopleId}, #{tenantId}, #{bizDate}, #{adviceFingerprint}, #{origin}, #{category}, #{priority}, #{insightId},
+            #{title}, #{body}, #{personalized}, #{sourceLabel}, #{status}, #{sortNo},
+            #{isDeleted}, #{gmtCreated}, #{gmtModified}, #{gmtDeleted}
+        )
+    </insert>
+
+    <update id="updateContent">
+        UPDATE c_ai_daily_advice
+        SET priority = #{priority},
+            category = #{category},
+            title = #{title},
+            body = #{body},
+            source_label = #{sourceLabel},
+            insight_id = #{insightId},
+            sort_no = #{sortNo},
+            status = #{status}
+        WHERE id = #{id} AND is_deleted = 0
+    </update>
+
+    <update id="updateStatus">
+        UPDATE c_ai_daily_advice
+        SET status = #{status}
+        WHERE id = #{id} AND is_deleted = 0
+    </update>
+
+    <update id="readByInsight">
+        UPDATE c_ai_daily_advice
+        SET status = 'READ'
+        WHERE people_id = #{peopleId}
+          AND insight_id = #{insightId}
+          AND is_deleted = 0
+          AND status = 'ACTIVE'
+    </update>
+
+    <update id="dismissByInsight">
+        UPDATE c_ai_daily_advice
+        SET status = 'DISMISSED'
+        WHERE people_id = #{peopleId}
+          AND insight_id = #{insightId}
+          AND is_deleted = 0
+          AND status IN ('ACTIVE', 'READ')
+    </update>
+</mapper>

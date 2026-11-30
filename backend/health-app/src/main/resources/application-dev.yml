@@ -20,6 +20,8 @@ healix:
     log-code: true
   agent:
     enabled: true
+    # 开发联调先不限日次数（<=0 关闭）；生产仍走 application.yml 默认 20
+    patient-daily-cap: 0
     llm:
       # 开发环境默认打印 system/user 请求体与模型返回全文
       log-request: ${AGENT_LLM_LOG_REQUEST:true}

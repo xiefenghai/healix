@@ -86,6 +86,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
@@ -1063,6 +1064,9 @@ public class CarePlanService {
             publishPhaseGoals = CarePlanHealthGoalsSupport.fromResolverV8(
                     phaseGoalsResolver.resolve(publishKey, ctx));
         }
+        // 冻结方案时点基线：有体征则写入，无则 NEEDS_BASELINE；已有 baseline 不覆盖
+        publishPhaseGoals = CarePlanHealthGoalsSupport.freezeBaselinesAtPublish(
+                publishPhaseGoals, latestMetricMap(ctx));
         CarePlanHealthGoalsIdSupport.putRegistry(publishSnapshot, publishRegistry);
         if (publishSnapshot != null) {
             publishSnapshot.set("phaseGoals", publishPhaseGoals);
@@ -1631,6 +1635,28 @@ public class CarePlanService {
             case "NEED_REGENERATE" -> "需重做";
             default -> result;
         };
+    }
+
+    /** 发布时刻最近有效体征，供冻结方案基线。 */
+    private static java.util.Map<String, Double> latestMetricMap(CarePlanContext ctx) {
+        java.util.Map<String, Double> map = new LinkedHashMap<>();
+        if (ctx == null || ctx.latestMetrics() == null) {
+            return map;
+        }
+        for (CarePlanContextService.MetricBrief m : ctx.latestMetrics()) {
+            if (m == null || !StringUtils.hasText(m.metricType()) || !StringUtils.hasText(m.value())) {
+                continue;
+            }
+            try {
+                double v = Double.parseDouble(m.value().trim());
+                if (Double.isFinite(v)) {
+                    map.putIfAbsent(m.metricType().trim().toUpperCase(Locale.ROOT), v);
+                }
+            } catch (NumberFormatException ignored) {
+                // 非数值读数忽略
+            }
+        }
+        return map;
     }
 
     /** 草稿快照与最新上下文合并首诊高亮（含答卷摘要）。 */

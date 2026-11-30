@@ -2188,3 +2188,156 @@ CREATE TABLE IF NOT EXISTS people_persona (
     UNIQUE KEY uk_people_persona_id (id),
     UNIQUE KEY uk_people_persona_people (tenant_id, people_id, gmt_deleted)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='患者用户画像（案头）';
+
+-- ============================================================
+-- C 端 AI 健康助手（技术方案 v0.1.1 §11）：会话 / 消息 / 洞察 / 今日建议 / 回合审计 / 同意态
+-- people_id → people_profile.id；account_id → people_account.id；不建物理外键，由服务校验
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS c_ai_session (
+    pk_id                   BIGINT       NOT NULL AUTO_INCREMENT COMMENT '物理主键自增',
+    id                      VARCHAR(32)  NOT NULL COMMENT '业务主键（雪花）',
+    account_id              VARCHAR(32)  NOT NULL COMMENT '创建时的 C 端账号 people_account.id',
+    people_id               VARCHAR(32)  NOT NULL COMMENT '绑定就诊人 people_profile.id，创建后不可改',
+    tenant_id               VARCHAR(32)  NULL COMMENT '家庭租户快照，可空',
+    title                   VARCHAR(128) NULL COMMENT '首条用户消息截断',
+    status                  VARCHAR(16)  NOT NULL DEFAULT 'ACTIVE' COMMENT 'ACTIVE/ARCHIVED（同人 ACTIVE 超 50 自动归档最旧）',
+    last_message_at         DATETIME     NULL COMMENT '最近消息时间',
+    context_version         INT          NOT NULL DEFAULT 1 COMMENT '最近一次事实表版本',
+    is_deleted              TINYINT      NOT NULL DEFAULT 0 COMMENT '是否删除：0未删除 1已删除',
+    gmt_created             DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '记录创建时间',
+    gmt_modified            DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '记录修改时间',
+    gmt_deleted             DATETIME     NOT NULL DEFAULT '9999-12-31 23:59:59' COMMENT '记录删除时间',
+    PRIMARY KEY (pk_id),
+    UNIQUE KEY uk_c_ai_session_id (id),
+    KEY idx_c_ai_session_people (people_id, status, last_message_at),
+    KEY idx_c_ai_session_account (account_id, people_id, last_message_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='C 端 AI 会话';
+
+CREATE TABLE IF NOT EXISTS c_ai_message (
+    pk_id                   BIGINT       NOT NULL AUTO_INCREMENT COMMENT '物理主键自增',
+    id                      VARCHAR(32)  NOT NULL COMMENT '业务主键（雪花）',
+    session_id              VARCHAR(32)  NOT NULL COMMENT '所属会话 c_ai_session.id',
+    people_id               VARCHAR(32)  NOT NULL COMMENT '冗余就诊人',
+    role                    VARCHAR(16)  NOT NULL COMMENT 'USER/ASSISTANT/SYSTEM',
+    status                  VARCHAR(16)  NOT NULL COMMENT 'PENDING/STREAMING/COMPLETED/FAILED/BLOCKED',
+    content                 TEXT         NOT NULL COMMENT '最终可见正文；流式过程中可为空串',
+    client_msg_id           VARCHAR(64)  NULL COMMENT '用户消息防重；助手消息为空',
+    intent                  VARCHAR(64)  NULL COMMENT '助手消息意图',
+    reply_to_message_id     VARCHAR(32)  NULL COMMENT '助手消息指向的用户消息',
+    model_used              TINYINT      NOT NULL DEFAULT 0 COMMENT '1 表示正文来自模型',
+    token_in                INT          NULL,
+    token_out               INT          NULL,
+    error_code              VARCHAR(32)  NULL COMMENT '失败或拦截码',
+    is_deleted              TINYINT      NOT NULL DEFAULT 0 COMMENT '是否删除：0未删除 1已删除',
+    gmt_created             DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '记录创建时间',
+    gmt_modified            DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '记录修改时间',
+    gmt_deleted             DATETIME     NOT NULL DEFAULT '9999-12-31 23:59:59' COMMENT '记录删除时间',
+    PRIMARY KEY (pk_id),
+    UNIQUE KEY uk_c_ai_message_id (id),
+    UNIQUE KEY uk_c_ai_message_client (session_id, client_msg_id, gmt_deleted),
+    KEY idx_c_ai_message_session (session_id, gmt_created),
+    KEY idx_c_ai_message_people (people_id, gmt_created)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='C 端 AI 消息';
+
+CREATE TABLE IF NOT EXISTS c_ai_insight (
+    pk_id                   BIGINT       NOT NULL AUTO_INCREMENT COMMENT '物理主键自增',
+    id                      VARCHAR(32)  NOT NULL COMMENT '业务主键（雪花）',
+    people_id               VARCHAR(32)  NOT NULL COMMENT '就诊人',
+    tenant_id               VARCHAR(32)  NULL,
+    rule_code               VARCHAR(64)  NOT NULL COMMENT '如 METRIC_VS_REF',
+    fingerprint             CHAR(64)     NOT NULL COMMENT '去重指纹 sha256；过期行改写为另一哈希以让位新周期',
+    priority                VARCHAR(8)   NOT NULL COMMENT 'P1-P5；P0 预留给已确认的急症',
+    status                  VARCHAR(16)  NOT NULL COMMENT 'NEW/ACTIVE/READ/DISMISSED/EXPIRED',
+    title                   VARCHAR(128) NOT NULL COMMENT '规则模板标题',
+    template_text           VARCHAR(500) NOT NULL COMMENT '含已代入数字，数字来自 evidence',
+    display_text            VARCHAR(500) NOT NULL COMMENT '展示文案，默认等于模板',
+    narrative_status        VARCHAR(16)  NOT NULL DEFAULT 'TEMPLATE' COMMENT 'TEMPLATE/LLM/FALLBACK',
+    evidence_json           JSON         NOT NULL COMMENT '事实数组 factId/value/unit/observedAt/sourceTable/sourceId',
+    valid_until             DATETIME     NOT NULL,
+    read_at                 DATETIME     NULL,
+    dismissed_at            DATETIME     NULL,
+    exposed_at              DATETIME     NULL COMMENT '首次被首页返回',
+    is_deleted              TINYINT      NOT NULL DEFAULT 0 COMMENT '是否删除：0未删除 1已删除',
+    gmt_created             DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '记录创建时间',
+    gmt_modified            DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '记录修改时间',
+    gmt_deleted             DATETIME     NOT NULL DEFAULT '9999-12-31 23:59:59' COMMENT '记录删除时间',
+    PRIMARY KEY (pk_id),
+    UNIQUE KEY uk_c_ai_insight_id (id),
+    UNIQUE KEY uk_c_ai_insight_fp (people_id, fingerprint, gmt_deleted),
+    KEY idx_c_ai_insight_feed (people_id, status, valid_until, priority)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='C 端主动健康洞察';
+
+CREATE TABLE IF NOT EXISTS c_ai_daily_advice (
+    pk_id                   BIGINT       NOT NULL AUTO_INCREMENT COMMENT '物理主键自增',
+    id                      VARCHAR(32)  NOT NULL COMMENT '业务主键（雪花）',
+    people_id               VARCHAR(32)  NOT NULL,
+    tenant_id               VARCHAR(32)  NULL,
+    biz_date                DATE         NOT NULL COMMENT '上海日历',
+    advice_fingerprint      CHAR(64)     NOT NULL,
+    origin                  VARCHAR(16)  NOT NULL COMMENT 'PERSONAL/GENERIC',
+    category                VARCHAR(16)  NOT NULL COMMENT 'METRIC/GOAL/PLAN/EXERCISE/DIET/SLEEP/TASK/GENERAL',
+    priority                VARCHAR(8)   NOT NULL,
+    insight_id              VARCHAR(32)  NULL COMMENT '个人建议指向洞察；通用建议为空',
+    title                   VARCHAR(128) NOT NULL,
+    body                    VARCHAR(500) NOT NULL,
+    personalized            TINYINT      NOT NULL COMMENT '1 个人 / 0 通用',
+    source_label            VARCHAR(64)  NOT NULL COMMENT '如「近 7 天体重」',
+    status                  VARCHAR(16)  NOT NULL COMMENT 'ACTIVE/READ/DISMISSED/REPLACED',
+    sort_no                 INT          NOT NULL COMMENT '1-3',
+    is_deleted              TINYINT      NOT NULL DEFAULT 0 COMMENT '是否删除：0未删除 1已删除',
+    gmt_created             DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '记录创建时间',
+    gmt_modified            DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '记录修改时间',
+    gmt_deleted             DATETIME     NOT NULL DEFAULT '9999-12-31 23:59:59' COMMENT '记录删除时间',
+    PRIMARY KEY (pk_id),
+    UNIQUE KEY uk_c_ai_advice_id (id),
+    UNIQUE KEY uk_c_ai_advice_fp (people_id, biz_date, advice_fingerprint, gmt_deleted),
+    KEY idx_c_ai_advice_day (people_id, biz_date, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='C 端今日健康建议';
+
+CREATE TABLE IF NOT EXISTS c_ai_turn_audit (
+    pk_id                   BIGINT       NOT NULL AUTO_INCREMENT COMMENT '物理主键自增',
+    id                      VARCHAR(32)  NOT NULL COMMENT '业务主键（雪花）',
+    account_id              VARCHAR(32)  NOT NULL,
+    people_id               VARCHAR(32)  NOT NULL,
+    tenant_id               VARCHAR(32)  NULL,
+    session_id              VARCHAR(32)  NOT NULL,
+    user_message_id         VARCHAR(32)  NOT NULL,
+    assistant_message_id    VARCHAR(32)  NULL COMMENT '短路拒绝时可能没有助手气泡',
+    intent                  VARCHAR(64)  NULL,
+    prompt_version          VARCHAR(32)  NOT NULL COMMENT 'Skill 文件版本',
+    context_version         INT          NOT NULL,
+    context_json            JSON         NULL COMMENT '事实表，可截断，截断标记写在 JSON 内',
+    prompt_sha256           CHAR(64)     NULL,
+    draft_reply             TEXT         NULL COMMENT '模型原稿；仅内部审计，不对 C/B 接口返回',
+    final_reply             TEXT         NULL COMMENT '用户可见最终文本',
+    safety_action           VARCHAR(32)  NOT NULL COMMENT 'NONE/INPUT_BLOCK/OUTPUT_REPLACE/GROUNDING_FAIL/EMERGENCY',
+    model_name              VARCHAR(64)  NULL,
+    latency_ms              INT          NULL,
+    token_in                INT          NULL,
+    token_out               INT          NULL,
+    is_deleted              TINYINT      NOT NULL DEFAULT 0 COMMENT '是否删除：0未删除 1已删除',
+    gmt_created             DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '记录创建时间',
+    gmt_modified            DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '记录修改时间',
+    gmt_deleted             DATETIME     NOT NULL DEFAULT '9999-12-31 23:59:59' COMMENT '记录删除时间',
+    PRIMARY KEY (pk_id),
+    UNIQUE KEY uk_c_ai_turn_audit_id (id),
+    KEY idx_c_ai_audit_people (people_id, gmt_created),
+    KEY idx_c_ai_audit_session (session_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='C 端 AI 回合审计（不对 B 端开放）';
+
+CREATE TABLE IF NOT EXISTS c_ai_consent (
+    pk_id                   BIGINT       NOT NULL AUTO_INCREMENT COMMENT '物理主键自增',
+    id                      VARCHAR(32)  NOT NULL COMMENT '业务主键（雪花）',
+    account_id              VARCHAR(32)  NOT NULL COMMENT 'C 端账号',
+    people_id               VARCHAR(32)  NOT NULL COMMENT '就诊人',
+    policy_version          VARCHAR(32)  NOT NULL COMMENT '同意时的说明版本',
+    consented_at            DATETIME     NOT NULL COMMENT '同意时间',
+    is_deleted              TINYINT      NOT NULL DEFAULT 0 COMMENT '是否删除：0未删除 1已删除',
+    gmt_created             DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '记录创建时间',
+    gmt_modified            DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '记录修改时间',
+    gmt_deleted             DATETIME     NOT NULL DEFAULT '9999-12-31 23:59:59' COMMENT '记录删除时间',
+    PRIMARY KEY (pk_id),
+    UNIQUE KEY uk_c_ai_consent_id (id),
+    UNIQUE KEY uk_c_ai_consent_owner (account_id, people_id, gmt_deleted)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='C 端健康助手使用同意态';

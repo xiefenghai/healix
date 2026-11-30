@@ -435,6 +435,18 @@ const patientDiseaseTags = computed(() => {
   }))
 })
 
+/** 方案编辑区：最新体重，与「方案基线」对照 */
+const phaseCurrentWeightKg = computed(() => {
+  const snap = (bundle.value?.draft?.contextSnapshot ||
+    bundle.value?.activeVersion?.contextSnapshot ||
+    null) as { latestMetrics?: Array<{ metricType?: string; value?: string | number }> } | null
+  const metrics = snap?.latestMetrics || []
+  const hit = metrics.find((m) => String(m?.metricType || '').toUpperCase() === 'WEIGHT')
+  if (!hit || hit.value == null || hit.value === '') return null
+  const n = Number(hit.value)
+  return Number.isFinite(n) ? Math.round(n * 10) / 10 : null
+})
+
 const loading = ref(false)
 const saving = ref(false)
 const bundle = ref<CarePlanBundle | null>(null)
@@ -7164,7 +7176,7 @@ watch(
                 v-if="(editForm.phaseGoals?.primaryMetric || 'WEIGHT') === 'WEIGHT'"
                 class="phase-goals-row"
               >
-                <span class="phase-goals-label">基线</span>
+                <span class="phase-goals-label" title="本版方案发布/生效时的起点，用于算本阶段进度">方案基线</span>
                 <el-input-number
                   v-model="phasePrimaryItem().baseline"
                   :min="30"
@@ -7173,6 +7185,7 @@ watch(
                   :precision="1"
                   controls-position="right"
                   :disabled="!composeCanFineTune"
+                  placeholder="发布时体征"
                 />
                 <span class="phase-goals-label">目标</span>
                 <el-input-number
@@ -7185,6 +7198,9 @@ watch(
                   :disabled="!composeCanFineTune"
                 />
                 <span class="phase-goals-unit">kg</span>
+                <span v-if="phaseCurrentWeightKg != null" class="phase-goals-current">
+                  当前 {{ phaseCurrentWeightKg }} kg
+                </span>
               </div>
               <div
                 v-else-if="editForm.phaseGoals?.primaryMetric === 'BP'"
@@ -12674,6 +12690,14 @@ watch(
 .phase-goals-unit {
   font-size: 12px;
   color: var(--ink-500);
+}
+
+.phase-goals-current {
+  margin-left: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-600, #475569);
+  white-space: nowrap;
 }
 
 .phase-goals-hint {

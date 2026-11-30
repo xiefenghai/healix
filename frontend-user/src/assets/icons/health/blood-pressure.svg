@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="bp-body" x1="14" y1="12" x2="50" y2="52" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#6BB4FF"/>
+      <stop offset="1" stop-color="#2F7CE5"/>
+    </linearGradient>
+    <linearGradient id="bp-dial" x1="34" y1="18" x2="50" y2="38" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#EAF4FF"/>
+      <stop offset="1" stop-color="#FFFFFF"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="16" width="28" height="34" rx="7" fill="url(#bp-body)"/>
+  <rect x="16" y="21" width="20" height="8" rx="2.5" fill="#DCEEFF" opacity=".95"/>
+  <path d="M16 34h20M16 39.5h14M16 45h10" stroke="#DCEEFF" stroke-width="2.2" stroke-linecap="round" opacity=".9"/>
+  <circle cx="44" cy="30" r="12" fill="url(#bp-dial)" stroke="#2F7CE5" stroke-width="2.4"/>
+  <circle cx="44" cy="30" r="1.8" fill="#2F7CE5"/>
+  <path d="M44 30l5.2-6.2" stroke="#1E5FBF" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M40.2 22.4l.8 1.4M47.8 22.4l-.8 1.4M50.8 28.2h-1.6M37.2 28.2h1.6" stroke="#7AAEF0" stroke-width="1.4" stroke-linecap="round"/>
+</svg>

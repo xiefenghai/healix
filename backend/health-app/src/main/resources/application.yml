@@ -76,6 +76,9 @@ healix:
     ops-password: ${OPS_BOOTSTRAP_PASSWORD:OpsAdmin123!}
   agent:
     enabled: ${AGENT_LLM_ENABLED:false}
+    # C 端新助手（/api/c/v1/me/assistant）；旧 /agent/chat 不受此项关闭影响
+    patient-enabled: ${AGENT_PATIENT_ASSISTANT_ENABLED:true}
+    patient-daily-cap: ${AGENT_PATIENT_DAILY_CAP:20}
     provider: deepseek
     api-key: ${DEEPSEEK_API_KEY:${spring.ai.openai.api-key:}}
     base-url: ${DEEPSEEK_BASE_URL:${spring.ai.openai.base-url:https://api.deepseek.com}}

@@ -50,6 +50,15 @@ function closeFoodSheet() {
   foodSheet.value = null
 }
 
+function foodChipText(item: { code?: string; label?: string } | string) {
+  return formatCarePlanFoodItem(item)
+}
+
+/** 超过 14 字改块级提示条，避免两行居中胶囊两端空洞 */
+function isLongFoodChip(item: { code?: string; label?: string } | string) {
+  return foodChipText(item).length > 14
+}
+
 const sampleDay = computed(() => parseSampleDayMeals(props.diet.sampleDay))
 const sampleWeek = computed(() => buildSampleWeek(props.diet.sampleWeek))
 
@@ -80,11 +89,6 @@ const energyKcal = computed(() => {
   const kcal = Number((String(props.calorieHint || '').match(/(\d{3,4})\s*(?:千卡|大卡|kcal)/i) || [])[1] || 0)
   return kcal > 0 ? kcal : null
 })
-/** 设计稿目标环：建议目标展示用（约 3/4 弧） */
-const goalRingStyle = computed(() => ({
-  background: 'conic-gradient(from -90deg, #34d399 0deg, #10b981 270deg, #d1fae5 270deg)',
-}))
-
 const hasMeals = computed(() => sampleDay.value.length > 0 || sampleWeek.value.length > 0)
 const hasFoods = computed(() => props.recommended.length > 0 || props.limited.length > 0)
 const hasPrinciples = computed(
@@ -119,20 +123,57 @@ watch(weekDay, () => {
   openMeal.value = ''
 })
 
-/** 由克数估算供能占比（仅展示，不改原始克数） */
+/** 由克数估算供能占比；无数据时用均衡推荐 50/20/30 */
 const macroPercents = computed(() => {
   const e = props.energy
-  if (!e) return null
-  const carbK = (e.carbG ?? 0) * 4
-  const proK = (e.proteinG ?? 0) * 4
-  const fatK = (e.fatG ?? 0) * 9
-  const sum = carbK + proK + fatK
-  if (sum <= 0) return null
-  return {
-    carb: Math.round((carbK / sum) * 100),
-    protein: Math.round((proK / sum) * 100),
-    fat: Math.round((fatK / sum) * 100),
+  if (e) {
+    const carbK = (e.carbG ?? 0) * 4
+    const proK = (e.proteinG ?? 0) * 4
+    const fatK = (e.fatG ?? 0) * 9
+    const sum = carbK + proK + fatK
+    if (sum > 0) {
+      return {
+        carb: Math.round((carbK / sum) * 100),
+        protein: Math.round((proK / sum) * 100),
+        fat: Math.round((fatK / sum) * 100),
+      }
+    }
   }
+  return { carb: 50, protein: 20, fat: 30 }
+})
+
+/** 三色 Donut：按真实配比画弧，弧段间留 3px 白隙 */
+const DONUT_R = 28
+const DONUT_C = 2 * Math.PI * DONUT_R
+const DONUT_GAP = 3
+
+const donutSegments = computed(() => {
+  const { carb, protein, fat } = macroPercents.value
+  const parts = [
+    { key: 'carb', pct: carb, color: '#239B72' },
+    { key: 'protein', pct: protein, color: '#3B82F6' },
+    { key: 'fat', pct: fat, color: '#F59E0B' },
+  ]
+  let cursor = 0
+  return parts.map((p) => {
+    const raw = (Math.max(0, p.pct) / 100) * DONUT_C
+    const len = Math.max(0, raw - DONUT_GAP)
+    const offset = cursor
+    cursor += raw
+    return {
+      ...p,
+      dasharray: `${len} ${Math.max(0, DONUT_C - len)}`,
+      dashoffset: -offset,
+    }
+  })
+})
+
+/** 「每日食谱」顶栏：单行热量摘要，避免与原则页大卡重复 */
+const mealsEnergyStrip = computed(() => {
+  const kcal = energyKcal.value ?? props.energy?.energyKcal
+  if (!kcal) return ''
+  const { carb, protein, fat } = macroPercents.value
+  return `推荐日摄入：${kcal} 千卡/日 · 碳水${carb}% / 蛋白${protein}% / 脂肪${fat}%`
 })
 
 function mealIcon(key: string) {
@@ -155,7 +196,11 @@ function toggleMeal(key: string) {
   <div class="diet-panel">
     <van-empty v-if="!hasAny" description="暂无饮食方案" image-size="56" />
     <template v-else>
-      <div v-if="tabs.length > 1" class="sub-seg">
+      <div
+        v-if="tabs.length > 1"
+        class="sub-seg"
+        :style="{ gridTemplateColumns: `repeat(${tabs.length}, 1fr)` }"
+      >
         <button
           v-for="t in tabs"
           :key="t.key"
@@ -168,8 +213,20 @@ function toggleMeal(key: string) {
         </button>
       </div>
 
-      <!-- 热量卡：贴设计稿（薄荷绿顶区 + 大号千卡 + 目标环） -->
-      <section v-if="energy || energyKcal" class="energy-card">
+      <!-- 热量大卡仅在「饮食原则」完整展示；食谱用摘要条，推荐页不占首屏 -->
+      <section
+        v-if="(energy || energyKcal) && dietTab === 'principles'"
+        class="energy-card"
+      >
+        <svg class="energy-watermark" viewBox="0 0 120 120" aria-hidden="true">
+          <g fill="none" stroke="#239B72" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M78 28c-8 2-14 10-14 18 10 0 18-6 20-14-2 1-4 2-6 2 2-2 4-5 4-8-1 1-3 2-4 2z" />
+            <path d="M38 86c0-14 10-26 22-30-4 10-2 20 4 28-10 0-18 4-26 12 0-4 0-7 0-10z" />
+            <circle cx="52" cy="42" r="9" />
+            <path d="M52 33v-6M48 36l-5-4M56 36l5-4" />
+            <path d="M92 72c-6-2-12 2-14 8 6 2 12 0 16-4-1 0-2.5.5-2.5.5 2-1 4-3 4-5.5-.8.6-2 1-3.5 1z" />
+          </g>
+        </svg>
         <div class="energy-hero">
           <div class="energy-left">
             <div class="energy-label">
@@ -185,29 +242,46 @@ function toggleMeal(key: string) {
               <em>千卡/日</em>
             </div>
           </div>
-          <button type="button" class="goal-ring" :style="goalRingStyle" aria-label="去记饮食" @click="emit('goDiet')">
-            <span class="goal-inner">
-              <strong>目标</strong>
-              <span>达成</span>
+          <div class="macro-donut" aria-label="营养配比">
+            <svg viewBox="0 0 72 72" width="72" height="72">
+              <circle cx="36" cy="36" r="28" fill="none" stroke="#eef2f6" stroke-width="7" />
+              <circle
+                v-for="seg in donutSegments"
+                :key="seg.key"
+                cx="36"
+                cy="36"
+                r="28"
+                fill="none"
+                :stroke="seg.color"
+                stroke-width="7"
+                stroke-linecap="butt"
+                :stroke-dasharray="seg.dasharray"
+                :stroke-dashoffset="seg.dashoffset"
+                transform="rotate(-90 36 36)"
+              />
+            </svg>
+            <span class="donut-center">
+              <strong>营养配比</strong>
+              <em>均衡推荐</em>
             </span>
-          </button>
+          </div>
         </div>
 
-        <div v-if="macroPercents && energy" class="macro-cols">
-          <div class="macro-col">
+        <div class="macro-cols">
+          <div class="macro-col carb">
             <span class="mk">碳水</span>
             <strong>{{ macroPercents.carb }}%</strong>
-            <em>(约{{ energy.carbG ?? '-' }}g)</em>
+            <em v-if="energy">(约{{ energy.carbG ?? '-' }}g)</em>
           </div>
-          <div class="macro-col">
+          <div class="macro-col protein">
             <span class="mk">蛋白质</span>
             <strong>{{ macroPercents.protein }}%</strong>
-            <em>(约{{ energy.proteinG ?? '-' }}g)</em>
+            <em v-if="energy">(约{{ energy.proteinG ?? '-' }}g)</em>
           </div>
-          <div class="macro-col">
+          <div class="macro-col fat">
             <span class="mk">脂肪</span>
             <strong>{{ macroPercents.fat }}%</strong>
-            <em>(约{{ energy.fatG ?? '-' }}g)</em>
+            <em v-if="energy">(约{{ energy.fatG ?? '-' }}g)</em>
           </div>
         </div>
       </section>
@@ -223,7 +297,20 @@ function toggleMeal(key: string) {
           class="allergy-alert"
           :class="{ danger: allergy.highRisk }"
         >
-          <div class="allergy-alert-title"><van-icon name="warning-o" /> 过敏提醒</div>
+          <div class="allergy-alert-title">
+            <span class="allergy-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none">
+                <path
+                  d="M12 3.6L21.2 20.2H2.8L12 3.6z"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linejoin="round"
+                />
+                <path d="M12 10v4.2M12 16.8h.01" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" />
+              </svg>
+            </span>
+            过敏提醒
+          </div>
           <p v-if="allergy.avoid.length">
             请避免食用：
             <span
@@ -253,7 +340,9 @@ function toggleMeal(key: string) {
                   <path d="M5 12.5l4.2 4.2L19 7" />
                 </svg>
               </span>
-              <p>{{ item.label }}</p>
+              <p>
+                <strong class="principle-tag">{{ item.title }}：</strong>{{ item.body }}
+              </p>
             </li>
           </ul>
         </section>
@@ -267,9 +356,16 @@ function toggleMeal(key: string) {
                   <path d="M12 8v5M12 16.2h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
                 </svg>
               </span>
-              饮食注意事项{{ notesOpen ? '' : '（点击展开）' }}
+              饮食注意事项
             </span>
-            <i :class="{ open: notesOpen }" aria-hidden="true">⌄</i>
+            <span class="notes-action">
+              {{ notesOpen ? '收起' : '展开' }}
+              <span class="notes-chev" :class="{ open: notesOpen }" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" width="14" height="14">
+                  <path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </span>
+            </span>
           </button>
           <div v-if="notesOpen" class="notes-body">
             <div v-for="sec in noteSections" :key="sec.title" class="note-sec">
@@ -284,6 +380,7 @@ function toggleMeal(key: string) {
 
       <!-- 食谱 -->
       <template v-else-if="dietTab === 'meals'">
+        <p v-if="mealsEnergyStrip" class="meals-energy-strip">{{ mealsEnergyStrip }}</p>
         <section class="card meals-card">
           <div class="meals-head">
             <strong>{{ sampleWeek.length ? '一周食谱示例' : '今日参考食谱' }}</strong>
@@ -352,9 +449,16 @@ function toggleMeal(key: string) {
                   <path d="M12 8v5M12 16.2h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
                 </svg>
               </span>
-              饮食注意事项{{ notesOpen ? '' : '（点击展开）' }}
+              饮食注意事项
             </span>
-            <i :class="{ open: notesOpen }" aria-hidden="true">⌄</i>
+            <span class="notes-action">
+              {{ notesOpen ? '收起' : '展开' }}
+              <span class="notes-chev" :class="{ open: notesOpen }" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" width="14" height="14">
+                  <path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </span>
+            </span>
           </button>
           <div v-if="notesOpen" class="notes-body">
             <div v-for="sec in noteSections" :key="'m-' + sec.title" class="note-sec">
@@ -368,36 +472,92 @@ function toggleMeal(key: string) {
       </template>
 
       <!-- 推荐 -->
-      <section v-else class="card">
-        <div v-if="recommended.length" class="block">
-          <div class="label ok">推荐食物</div>
-          <div class="chips">
-            <button
-              v-for="(item, i) in recommended"
-              :key="'r-' + i"
-              type="button"
-              class="chip ok"
-              @click="openFoodChip(item, 'recommend')"
-            >
-              {{ formatCarePlanFoodItem(item) }}
-            </button>
+      <template v-else>
+        <section class="card foods-card">
+          <div v-if="recommended.length" class="block">
+            <div class="label ok">
+              <span class="label-ico ok" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none">
+                  <circle cx="12" cy="12" r="10" fill="currentColor" opacity="0.14" />
+                  <path
+                    d="M7.2 12.2l3.2 3.2 6.4-6.8"
+                    stroke="currentColor"
+                    stroke-width="2.2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </span>
+              推荐食物
+            </div>
+            <div class="chips">
+              <button
+                v-for="(item, i) in recommended"
+                :key="'r-' + i"
+                type="button"
+                class="chip ok"
+                :class="{ 'is-block': isLongFoodChip(item) }"
+                @click="openFoodChip(item, 'recommend')"
+              >
+                {{ foodChipText(item) }}
+              </button>
+            </div>
           </div>
-        </div>
-        <div v-if="limited.length" class="block">
-          <div class="label limit">限制食物</div>
-          <div class="chips">
-            <button
-              v-for="(item, i) in limited"
-              :key="'l-' + i"
-              type="button"
-              class="chip limit"
-              @click="openFoodChip(item, 'limit')"
-            >
-              {{ formatCarePlanFoodItem(item) }}
-            </button>
+          <div v-if="limited.length" class="block">
+            <div class="label limit">
+              <span class="label-ico limit" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none">
+                  <circle cx="12" cy="12" r="10" fill="currentColor" opacity="0.14" />
+                  <path d="M12 7.2v5.4M12 16.2h.01" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
+                </svg>
+              </span>
+              限制食物
+            </div>
+            <div class="chips">
+              <button
+                v-for="(item, i) in limited"
+                :key="'l-' + i"
+                type="button"
+                class="chip limit"
+                :class="{ 'is-block': isLongFoodChip(item) }"
+                @click="openFoodChip(item, 'limit')"
+              >
+                {{ foodChipText(item) }}
+              </button>
+            </div>
           </div>
-        </div>
-      </section>
+        </section>
+
+        <section v-if="hasDietNotes" class="card notes-card">
+          <button type="button" class="notes-toggle" :aria-expanded="notesOpen" @click="notesOpen = !notesOpen">
+            <span class="notes-title">
+              <span class="notes-ico" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none">
+                  <circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="1.6" />
+                  <path d="M12 8v5M12 16.2h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                </svg>
+              </span>
+              饮食注意事项
+            </span>
+            <span class="notes-action">
+              {{ notesOpen ? '收起' : '展开' }}
+              <span class="notes-chev" :class="{ open: notesOpen }" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" width="14" height="14">
+                  <path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </span>
+            </span>
+          </button>
+          <div v-if="notesOpen" class="notes-body">
+            <div v-for="sec in noteSections" :key="'f-' + sec.title" class="note-sec">
+              <h4>{{ sec.title }}</h4>
+              <ul>
+                <li v-for="(line, i) in sec.lines" :key="i">{{ line }}</li>
+              </ul>
+            </div>
+          </div>
+        </section>
+      </template>
     </template>
 
     <!-- 食物详情半屏抽屉 -->
@@ -447,28 +607,31 @@ function toggleMeal(key: string) {
 .sub-seg {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 4px;
+  gap: 0;
   margin: 12px 16px 0;
   padding: 4px;
   border-radius: 12px;
-  background: #fff;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.03);
+  background: #ffffff;
+  box-shadow: 0 2px 8px rgba(16, 42, 67, 0.03);
 }
 .sub-seg-item {
   border: 0;
   background: transparent;
-  color: #94a3b8;
-  font-size: 13px;
+  color: #52606d;
+  font-size: 13.5px;
   font-weight: 600;
   padding: 10px 0;
-  border-radius: 10px;
+  border-radius: 9px;
   font-family: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
 .sub-seg-item.active {
-  background: linear-gradient(145deg, #10b981, #059669);
+  background: #239b72;
   color: #fff;
   font-weight: 700;
-  box-shadow: 0 4px 12px rgba(16, 185, 129, 0.28);
+  font-size: 13.5px;
+  box-shadow: none;
 }
 .card,
 .energy-card {
@@ -479,9 +642,23 @@ function toggleMeal(key: string) {
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.02);
 }
 .energy-card {
+  position: relative;
+  overflow: hidden;
   padding: 12px;
 }
+.energy-watermark {
+  position: absolute;
+  right: -4px;
+  top: -8px;
+  width: 108px;
+  height: 108px;
+  opacity: 0.07;
+  pointer-events: none;
+  z-index: 0;
+}
 .energy-hero {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -507,7 +684,7 @@ function toggleMeal(key: string) {
   width: 22px;
   height: 22px;
   border-radius: 50%;
-  background: #10b981;
+  background: #239b72;
   color: #fff;
   display: grid;
   place-items: center;
@@ -537,40 +714,35 @@ function toggleMeal(key: string) {
   font-weight: 600;
   color: #64748b;
 }
-.goal-ring {
+.macro-donut {
+  position: relative;
   flex: none;
-  width: 68px;
-  height: 68px;
-  border-radius: 50%;
-  border: 0;
-  padding: 0;
-  display: grid;
-  place-items: center;
-  cursor: pointer;
-  font-family: inherit;
+  width: 72px;
+  height: 72px;
 }
-.goal-inner {
-  width: 50px;
-  height: 50px;
-  border-radius: 50%;
-  background: #fff;
+.macro-donut svg {
+  display: block;
+}
+.donut-center {
+  position: absolute;
+  inset: 0;
   display: grid;
   place-content: center;
   text-align: center;
-  line-height: 1.15;
-  box-shadow: 0 1px 4px rgba(16, 185, 129, 0.12);
+  line-height: 1.2;
+  pointer-events: none;
 }
-.goal-inner strong {
+.donut-center strong,
+.donut-center em {
+  display: block;
   font-size: 11px;
-  font-weight: 800;
-  color: #059669;
-}
-.goal-inner span {
-  font-size: 11px;
-  font-weight: 700;
-  color: #059669;
+  font-weight: 600;
+  color: #627d98;
+  font-style: normal;
 }
 .macro-cols {
+  position: relative;
+  z-index: 1;
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   margin-top: 4px;
@@ -601,8 +773,16 @@ function toggleMeal(key: string) {
   margin-top: 4px;
   font-size: 18px;
   font-weight: 800;
-  color: #0f172a;
   letter-spacing: -0.02em;
+}
+.macro-col.carb strong {
+  color: #239b72;
+}
+.macro-col.protein strong {
+  color: #3b82f6;
+}
+.macro-col.fat strong {
+  color: #f59e0b;
 }
 .macro-col em {
   display: block;
@@ -635,16 +815,37 @@ function toggleMeal(key: string) {
   border-top: 1px solid #f1f5f9;
 }
 .label {
-  font-size: 12px;
-  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 800;
   color: #94a3b8;
   margin-bottom: 10px;
 }
 .label.ok {
-  color: #047857;
+  color: #134e3a;
 }
 .label.limit {
-  color: #c2410c;
+  color: #92400e;
+}
+.label-ico {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+}
+.label-ico svg {
+  width: 22px;
+  height: 22px;
+  display: block;
+}
+.label-ico.ok {
+  color: #239b72;
+}
+.label-ico.limit {
+  color: #d97706;
 }
 .principle-list {
   margin: 0;
@@ -690,11 +891,15 @@ function toggleMeal(key: string) {
   flex: 1;
   min-width: 0;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1.6;
-  color: #334155;
+  color: #475569;
   text-align: left;
   word-break: break-word;
+}
+.principle-tag {
+  color: #102a43;
+  font-weight: 600;
 }
 .notes-toggle {
   width: 100%;
@@ -708,8 +913,9 @@ function toggleMeal(key: string) {
   font-family: inherit;
   font-size: 13px;
   font-weight: 700;
-  color: #0f766e;
+  color: #102a43;
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
 .notes-title {
   display: inline-flex;
@@ -722,7 +928,7 @@ function toggleMeal(key: string) {
   flex: none;
   width: 20px;
   height: 20px;
-  color: #059669;
+  color: #239b72;
   display: grid;
   place-items: center;
 }
@@ -731,13 +937,24 @@ function toggleMeal(key: string) {
   height: 18px;
   display: block;
 }
-.notes-toggle i {
-  font-style: normal;
-  color: #94a3b8;
-  font-size: 16px;
-  transition: transform 0.2s ease;
+.notes-action {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #239b72;
 }
-.notes-toggle i.open {
+.notes-chev {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  color: #239b72;
+  transition: transform 0.25s ease;
+}
+.notes-chev.open {
   transform: rotate(180deg);
 }
 .notes-body {
@@ -769,11 +986,11 @@ function toggleMeal(key: string) {
   margin: 16px 16px 0;
   padding: 12px 14px;
   border-radius: 20px;
-  background: #fff7ed;
-  border: 1px solid #fed7aa;
+  background: #fffbeb;
+  border: 1px solid #fef3c7;
   font-size: 13px;
   line-height: 1.6;
-  color: #9a3412;
+  color: #92400e;
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.02);
 }
 .allergy-alert.danger {
@@ -785,7 +1002,26 @@ function toggleMeal(key: string) {
   margin: 4px 0 0;
 }
 .allergy-alert-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-weight: 800;
+  color: #92400e;
+}
+.allergy-ico {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  color: #d97706;
+  display: grid;
+  place-items: center;
+}
+.allergy-ico svg {
+  display: block;
+}
+.allergy-alert.danger .allergy-alert-title,
+.allergy-alert.danger .allergy-ico {
+  color: #be123c;
 }
 .allergy-name + .allergy-name::before {
   content: '、';
@@ -798,6 +1034,20 @@ function toggleMeal(key: string) {
 }
 .allergy-emergency {
   font-weight: 600;
+}
+.meals-energy-strip {
+  margin: 12px 16px 0;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: #e8f6f1;
+  color: #134e3a;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.45;
+  box-sizing: border-box;
+}
+.meals-card {
+  margin-top: 12px;
 }
 .meals-head {
   display: flex;
@@ -812,12 +1062,16 @@ function toggleMeal(key: string) {
 }
 .prefill {
   border: 0;
-  background: transparent;
-  color: #1677ff;
+  background: #e8f6f1;
+  color: #239b72;
   font-size: 12px;
   font-weight: 700;
   font-family: inherit;
   cursor: pointer;
+  border-radius: 999px;
+  padding: 5px 10px;
+  line-height: 1.2;
+  -webkit-tap-highlight-color: transparent;
 }
 .week-days-wrap {
   position: relative;
@@ -919,20 +1173,23 @@ function toggleMeal(key: string) {
 }
 .meal-chev {
   flex: none;
-  width: 20px;
-  height: 20px;
-  color: #cbd5e1;
+  width: 14px;
+  height: 14px;
+  color: #94a3b8;
   display: grid;
   place-items: center;
-  transition: color 0.2s ease;
+  transition:
+    color 0.2s ease,
+    transform 0.2s ease;
 }
 .meal-chev svg {
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   display: block;
 }
 .meal-chev.open {
-  color: #94a3b8;
+  color: #64748b;
+  transform: rotate(90deg);
 }
 .meal-detail {
   padding: 0 0 12px 52px;
@@ -956,7 +1213,7 @@ function toggleMeal(key: string) {
 .chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
 }
 .chip {
   border: 0;
@@ -969,10 +1226,23 @@ function toggleMeal(key: string) {
   cursor: pointer;
   transition: transform 0.12s ease, opacity 0.12s ease;
   -webkit-tap-highlight-color: transparent;
+  text-align: center;
+  box-sizing: border-box;
 }
 .chip:active {
-  transform: scale(0.95);
+  transform: scale(0.97);
   opacity: 0.88;
+}
+.chip.is-block {
+  display: block;
+  width: 100%;
+  flex: 0 0 100%;
+  text-align: left;
+  border-radius: 12px;
+  padding: 8px 12px;
+  line-height: 1.5;
+  white-space: normal;
+  word-break: break-word;
 }
 .chip.ok {
   color: #047857;

@@ -141,6 +141,80 @@ class CarePlanHealthGoalsSupportTest {
     }
 
     @Test
+    void freezeBaselinesAtPublishFillsWeightFromVitals() {
+        ObjectNode goals = JsonUtils.emptyObject();
+        goals.put("schema", 9);
+        ObjectNode item = goals.putArray("items").addObject();
+        item.put("goalId", "G-W");
+        item.put("goalType", "OUTCOME");
+        item.put("goalCategory", "WEIGHT");
+        item.put("metric", "WEIGHT");
+        item.put("goalName", "减重");
+        item.put("displayPriority", "CORE");
+        item.put("lifecycleStatus", "ACTIVE");
+        item.put("evidence", "首诊");
+        item.put("display", "TARGET");
+        item.put("target", 88);
+        item.putObject("metricSpec").put("kind", "SCALAR").put("unit", "kg").put("targetValue", 88);
+
+        ObjectNode frozen = CarePlanHealthGoalsSupport.freezeBaselinesAtPublish(
+                goals, java.util.Map.of("WEIGHT", 101.0));
+        ObjectNode out = (ObjectNode) frozen.path("items").get(0);
+        assertThat(out.path("baseline").asDouble()).isEqualTo(101.0);
+        assertThat(out.path("metricSpec").path("baselineValue").asDouble()).isEqualTo(101.0);
+        assertThat(out.path("metricSpec").path("baselineSource").asText()).isEqualTo("VITAL_AT_PUBLISH");
+        assertThat(out.path("valueStatus").asText()).isNotEqualTo("NEEDS_DATA");
+    }
+
+    @Test
+    void freezeBaselinesAtPublishMarksNeedsBaselineWhenNoVital() {
+        ObjectNode goals = JsonUtils.emptyObject();
+        goals.put("schema", 9);
+        ObjectNode item = goals.putArray("items").addObject();
+        item.put("goalId", "G-W2");
+        item.put("goalType", "OUTCOME");
+        item.put("goalCategory", "WEIGHT");
+        item.put("metric", "WEIGHT");
+        item.put("goalName", "减重");
+        item.put("displayPriority", "CORE");
+        item.put("lifecycleStatus", "ACTIVE");
+        item.put("evidence", "无体征");
+        item.put("display", "TARGET");
+        item.put("target", 70);
+        item.putObject("metricSpec").put("kind", "SCALAR").put("targetValue", 70);
+
+        ObjectNode frozen = CarePlanHealthGoalsSupport.freezeBaselinesAtPublish(goals, java.util.Map.of());
+        ObjectNode out = (ObjectNode) frozen.path("items").get(0);
+        assertThat(out.has("baseline")).isFalse();
+        assertThat(out.path("valueStatus").asText()).isEqualTo("NEEDS_DATA");
+        assertThat(out.path("uiStatus").asText()).isEqualTo("NEEDS_BASELINE");
+    }
+
+    @Test
+    void freezeBaselinesAtPublishKeepsExistingBaseline() {
+        ObjectNode goals = JsonUtils.emptyObject();
+        goals.put("schema", 9);
+        ObjectNode item = goals.putArray("items").addObject();
+        item.put("goalId", "G-W3");
+        item.put("goalType", "OUTCOME");
+        item.put("goalCategory", "WEIGHT");
+        item.put("metric", "WEIGHT");
+        item.put("goalName", "减重");
+        item.put("displayPriority", "CORE");
+        item.put("lifecycleStatus", "ACTIVE");
+        item.put("evidence", "手填");
+        item.put("baseline", 95.5);
+        item.put("target", 88);
+        item.putObject("metricSpec").put("kind", "SCALAR").put("baselineValue", 95.5).put("targetValue", 88);
+
+        ObjectNode frozen = CarePlanHealthGoalsSupport.freezeBaselinesAtPublish(
+                goals, java.util.Map.of("WEIGHT", 101.0));
+        ObjectNode out = (ObjectNode) frozen.path("items").get(0);
+        assertThat(out.path("baseline").asDouble()).isEqualTo(95.5);
+        assertThat(out.path("metricSpec").path("baselineSource").asText()).isEqualTo("UNKNOWN");
+    }
+
+    @Test
     void customTaskCodeIsStableFingerprintNotSnowflake() {
         ObjectNode registry = JsonUtils.emptyObject();
         String a = CarePlanHealthGoalsIdSupport.resolveTaskCode(
