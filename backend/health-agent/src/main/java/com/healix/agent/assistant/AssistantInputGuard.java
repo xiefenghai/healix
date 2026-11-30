@@ -24,14 +24,14 @@ public class AssistantInputGuard {
                     + "停掉|换成.*药|自己停|擅自停|增加剂量|减少剂量)");
 
     private static final Pattern DIAGNOSIS = Pattern.compile(
-            "(是不是(得了|患了)?|确诊|诊断一下|帮我诊断|我是不是有|"
+            "(是不是(得了|患了)?|确诊|诊断一下|帮我诊断|我是不是有|" // sensitive-ok: 输入侧拦截关键词
                     + "算不算(高血压|糖尿病|高血脂|冠心病)|是不是(高血压|糖尿病))");
 
     private static final String MED_REPLY =
-            "我不能提供停药、换药或调整剂量的建议。用药请按医嘱或咨询健管师、医生。若你在管，可在「沟通」联系健康管理团队。";
+            "我不能提供停药、换药或调整剂量的建议。用药请按医生建议或咨询健管师。若你在管，可在「沟通」联系健康管理团队。";
 
     private static final String DX_REPLY =
-            "我不能做疾病诊断。可以帮你梳理已记录的指标和趋势；如需判断病情，请线下就医或联系健管师。";
+            "我不能做疾病判断。可以帮你梳理已记录的指标和趋势；如需专业评估，请线下就医或联系健管师。";
 
     public Result check(String userMessage) {
         if (!StringUtils.hasText(userMessage)) {

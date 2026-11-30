@@ -33,7 +33,7 @@ public class AssistantReplyGuard {
 
     private static final Pattern BP_PAIR = Pattern.compile("(\\d{2,3})\\s*/\\s*(\\d{2,3})");
 
-    private static final Pattern BAD_DX = Pattern.compile("(确诊|诊断为|你得了|患上了|判定为)");
+    private static final Pattern BAD_DX = Pattern.compile("(确诊|诊断为|你得了|患上了|判定为)"); // sensitive-ok: 输出拦截
     private static final Pattern BAD_MED = Pattern.compile("(停药|停服|换药|把剂量|加量|减量|改成每天)");
 
     /** 允许出现、不必落在事实表里的数字（天数窗、完成比等由调用方再补白名单）。 */
