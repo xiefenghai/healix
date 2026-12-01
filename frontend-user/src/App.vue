@@ -113,10 +113,6 @@ const scheduleBadge = debounce(() => {
 
 function onPlusItem(item: (typeof PLUS_ITEMS)[number]) {
   plusOpen.value = false
-  if ('query' in item && item.query) {
-    void router.push({ path: item.path, query: item.query })
-    return
-  }
   void router.push(item.path)
 }
 
