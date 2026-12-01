@@ -19,7 +19,10 @@ import {
   type AssistantBubbleMessage,
   type AssistantHistoryMessage,
 } from '../../shared/assistant/assistant-api'
-import { ensureAssistantConsent } from '../../shared/assistant/assistant-consent'
+import {
+  clearAssistantConsent,
+  ensureAssistantConsent,
+} from '../../shared/assistant/assistant-consent'
 import {
   clearAssistantSession,
   clearPendingSend,
@@ -199,7 +202,20 @@ async function ensureSession(pid: string): Promise<string> {
   return created.sessionId
 }
 
-async function send(content: string, topic?: AssistantTopic, retryTarget?: ChatMsg) {
+function isConsentRequiredError(e: unknown): boolean {
+  return (
+    e instanceof AssistantStreamHttpError &&
+    e.status === 403 &&
+    /健康数据作答/.test(e.message || '')
+  )
+}
+
+async function send(
+  content: string,
+  topic?: AssistantTopic,
+  retryTarget?: ChatMsg,
+  consentRetried = false,
+) {
   const text = content.trim()
   if (!text || sending.value) return
   // 先占位，避免同意弹窗期间重复触发
@@ -286,6 +302,18 @@ async function send(content: string, topic?: AssistantTopic, retryTarget?: ChatM
     if (my !== epoch) return
     if (e instanceof DOMException && e.name === 'AbortError') return
     if (isNoPatientError(e)) noPatient.value = true
+    // 本地误标同意、后端仍未授权：清闸门后弹窗，再沿原气泡重发一次
+    if (!consentRetried && isConsentRequiredError(e)) {
+      clearAssistantConsent()
+      sending.value = false
+      abort = null
+      if (my === epoch && (await ensureAssistantConsent())) {
+        await send(text, topic, asst, true)
+      } else if (my === epoch) {
+        failMsg(asst, '请先确认将使用你的健康数据作答')
+      }
+      return
+    }
     // 会话不属于当前人 / 已失效：下次发送新建会话
     if (e instanceof AssistantStreamHttpError && (e.status === 403 || e.status === 404)) clearAssistantSession()
     failMsg(asst, e instanceof Error && e.message ? e.message : '网络不太稳定')

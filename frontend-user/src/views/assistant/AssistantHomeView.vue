@@ -21,7 +21,11 @@ import {
   type AssistantServiceEntry,
   type AssistantTrendCard,
 } from '../../shared/assistant/assistant-api'
-import { ensureAssistantConsent, markAssistantConsented } from '../../shared/assistant/assistant-consent'
+import {
+  clearAssistantConsent,
+  ensureAssistantConsent,
+  markAssistantConsented,
+} from '../../shared/assistant/assistant-consent'
 import {
   clearAssistantSession,
   clearPendingSend,
@@ -79,6 +83,7 @@ function applyHome(d: AssistantHomeData) {
   serviceInCare.value = d.service.data ? d.service.data.inCare : (d.patient?.inCare ?? null)
   serviceState.value = d.service.status === 'ready' ? 'ready' : 'error'
   if (d.consentAccepted) markAssistantConsented()
+  else clearAssistantConsent()
 }
 
 async function load() {

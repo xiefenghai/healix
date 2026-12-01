@@ -121,7 +121,14 @@ export function carePlanTaskHealthIconType(task: RecordableTask): CarePlanHealth
 
 /** 靠记录数据自动完成的任务跳到对应录入页；返回 null 表示只能手动打卡 */
 export function carePlanTaskRecordPath(task: RecordableTask): string | null {
-  if (task.metricRef) return `/health/record?metric=${task.metricRef}`
+  if (task.metricRef) {
+    const ref = String(task.metricRef).toUpperCase()
+    if (ref === 'WEIGHT') return '/health/bmi'
+    if (ref === 'BLOOD_PRESSURE' || ref.startsWith('BLOOD_PRESSURE')) return '/health/bp'
+    if (ref === 'BLOOD_GLUCOSE') return '/health/glucose'
+    if (ref === 'HEART_RATE') return '/health/heart'
+    return `/health/record?metric=${task.metricRef}`
+  }
   if (task.taskCode === 'DIET_LOG' || task.category === 'DIET') return '/diet'
   if (task.taskCode === 'WATER_LOG' || task.category === 'WATER') return '/water'
   if (task.taskCode === 'SLEEP_LOG' || task.category === 'SLEEP') return '/sleep'

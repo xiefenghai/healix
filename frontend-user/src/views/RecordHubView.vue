@@ -266,17 +266,17 @@ function closeHub() {
 }
 
 function openWeight() {
-  weightPopup.value = true
+  void router.push('/health/bmi')
 }
 
 function goBp() {
-  void router.push({ path: '/home', query: { record: 'bp' } })
+  void router.push('/health/bp')
 }
 function goGlucose() {
-  void router.push({ path: '/home', query: { record: 'glucose' } })
+  void router.push('/health/glucose')
 }
 function goHeart() {
-  void router.push({ path: '/health/record', query: { metric: 'HEART_RATE' } })
+  void router.push('/health/heart')
 }
 function goDiet() {
   void router.push('/diet')

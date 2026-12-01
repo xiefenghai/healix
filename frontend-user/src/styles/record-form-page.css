@@ -1,0 +1,255 @@
+/* 体重 / 血压 / 血糖 / 心率等「记录二级页」共用壳层 */
+
+.rfp-page {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  height: var(--hx-app-height, 100dvh);
+  min-height: var(--hx-app-height, 100dvh);
+  overflow: hidden;
+  background: var(--hx-page-bg);
+  color: var(--hx-ink);
+}
+
+.rfp-nav {
+  flex: none;
+  background: #fff;
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.rfp-page .van-nav-bar {
+  background: #fff;
+  box-shadow: none;
+}
+
+.rfp-page .van-nav-bar__title {
+  font-weight: 700;
+  color: var(--hx-ink);
+}
+
+.rfp-page .van-nav-bar .van-icon {
+  color: var(--hx-ink);
+}
+
+.rfp-main {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 10px 16px 24px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.rfp-field {
+  display: block;
+  margin: 0 0 12px;
+  padding: 10px 14px 8px;
+  border-radius: 16px;
+  background: var(--hx-card, #fff);
+  box-shadow: var(--hx-elev-1);
+}
+
+.rfp-field-label {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--hx-muted);
+}
+
+.rfp-field-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 4px 12px;
+  border: 1.5px solid var(--hx-n-200);
+  border-radius: 12px;
+  background: var(--hx-page-bg);
+}
+
+.rfp-field-box:focus-within {
+  border-color: var(--hx-brand);
+  background: #fff;
+  box-shadow: 0 0 0 3px var(--hx-brand-soft);
+}
+
+.rfp-field-input {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--hx-ink);
+  font: 700 30px/1.1 inherit;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+  caret-color: var(--hx-brand);
+}
+
+.rfp-field-input::placeholder {
+  color: var(--hx-n-400);
+  font-weight: 600;
+  font-size: 20px;
+  letter-spacing: 0;
+}
+
+.rfp-field-unit {
+  flex: none;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--hx-brand-deep);
+}
+
+.rfp-field-help,
+.rfp-field-error {
+  display: block;
+  margin-top: 5px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.rfp-field-help {
+  color: var(--hx-muted);
+}
+
+.rfp-field-error {
+  color: var(--hx-warn-text);
+}
+
+.rfp-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+
+.rfp-chip {
+  min-height: 34px;
+  padding: 0 14px;
+  border: 1.5px solid var(--hx-n-200);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--hx-ink);
+  font: 600 13px/1 inherit;
+  cursor: pointer;
+}
+
+.rfp-chip.on {
+  border-color: var(--hx-brand);
+  background: var(--hx-brand-soft);
+  color: var(--hx-brand-deep);
+}
+
+.rfp-hint {
+  margin: -4px 0 12px;
+  padding: 0 4px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--hx-muted);
+}
+
+.rfp-result {
+  margin: 0 0 12px;
+  padding: 12px 14px 10px;
+  border-radius: 16px;
+  background: var(--hx-brand-soft);
+  text-align: center;
+}
+
+.rfp-result h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--hx-brand-deep);
+}
+
+.rfp-result-value {
+  margin: 4px 0 6px;
+  font-size: 36px;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  color: var(--hx-ink);
+}
+
+.rfp-result-note {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--hx-brand-deep);
+}
+
+.rfp-time {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  margin: 0;
+  padding: 12px 14px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--hx-card, #fff);
+  box-shadow: var(--hx-elev-1);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+
+.rfp-time-label {
+  flex: none;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--hx-ink);
+}
+
+.rfp-time-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  color: var(--hx-muted);
+  text-align: right;
+}
+
+.rfp-time-arrow {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-top: 1.5px solid var(--hx-n-500);
+  border-right: 1.5px solid var(--hx-n-500);
+  transform: rotate(45deg);
+}
+
+.rfp-footer {
+  flex: none;
+  padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px));
+  background: #fff;
+  border-top: 1px solid var(--hx-n-200);
+}
+
+.rfp-footer .van-button--primary {
+  height: 48px;
+  background: var(--hx-brand);
+  border: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.rfp-footer .van-button--primary:active {
+  background: var(--hx-brand-deep);
+}
+
+.van-popup.rfp-time-popup {
+  width: 100% !important;
+  max-width: 375px !important;
+  left: 0 !important;
+  right: 0 !important;
+  margin-left: auto !important;
+  margin-right: auto !important;
+}

@@ -31,8 +31,8 @@ const TABS = [
 /** v11：记一笔 4×2，顺序对齐原型 */
 const PLUS_ITEMS = [
   { key: 'bmi', label: '体重', icon: 'balance', path: '/health/bmi', tone: 't-weight' },
-  { key: 'bp', label: '血压', icon: 'activity', path: '/home', query: { record: 'bp' }, tone: 't-bp' },
-  { key: 'glucose', label: '血糖', icon: 'drop', path: '/home', query: { record: 'glucose' }, tone: 't-sugar' },
+  { key: 'bp', label: '血压', icon: 'activity', path: '/health/bp', tone: 't-bp' },
+  { key: 'glucose', label: '血糖', icon: 'drop', path: '/health/glucose', tone: 't-sugar' },
   { key: 'med', label: '用药', icon: 'pill', path: '/medications', tone: 't-med' },
   { key: 'diet', label: '饮食', icon: 'food', path: '/diet', tone: 't-diet' },
   { key: 'exercise', label: '运动', icon: 'walk', path: '/exercise', tone: 't-move' },
@@ -297,10 +297,10 @@ onBeforeUnmount(() => {
   grid-template-columns: repeat(5, 1fr);
   align-items: end;
   gap: 0;
-  padding: 8px 4px calc(12px + env(safe-area-inset-bottom, 0px));
+  padding: 6px 4px calc(10px + env(safe-area-inset-bottom, 0px));
   background: #ffffff;
   border-top: 0;
-  box-shadow: 0 -8px 28px rgba(149, 157, 165, 0.1);
+  box-shadow: 0 -4px 16px rgba(149, 157, 165, 0.08);
   box-sizing: border-box;
   touch-action: manipulation;
 }
@@ -310,12 +310,12 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
-  min-height: 48px;
+  gap: 2px;
+  min-height: 46px;
   padding: 4px 0 2px;
   border: 0;
   background: transparent;
-  color: #999999;
+  color: #94a3b8;
   font-size: 11px;
   font-weight: 500;
   font-family: inherit;
@@ -331,11 +331,11 @@ onBeforeUnmount(() => {
 .dock-ic {
   width: 20px;
   height: 20px;
-  padding: 6px;
+  padding: 5px;
   box-sizing: content-box;
   border-radius: 50%;
   background: transparent;
-  color: #999999;
+  color: #94a3b8;
   stroke: currentColor;
   fill: none;
   stroke-width: 1.5;
@@ -356,19 +356,19 @@ onBeforeUnmount(() => {
   fill: currentColor;
   stroke: none;
 }
-/* 中间 AI 助手：微凸起圆钮 + 3D 双耳机器人形象 */
+/* 中间 AI 助手：略缩小凸起，减弱光晕，与其他 Tab 更协调（Step 3） */
 .dock-tab.ai .dock-ai {
-  width: 48px;
-  height: 48px;
-  margin-top: -14px;
+  width: 42px;
+  height: 42px;
+  margin-top: -10px;
   border-radius: 50%;
   display: grid;
   place-items: center;
   overflow: hidden;
-  background: #e6f5ef;
+  background: #e8f6f1;
   box-shadow:
-    0 6px 16px rgba(35, 155, 114, 0.28),
-    0 0 0 5px rgba(35, 155, 114, 0.08);
+    0 3px 10px rgba(35, 155, 114, 0.18),
+    0 0 0 3px rgba(35, 155, 114, 0.06);
 }
 .dock-tab.ai .dock-ai :deep(.dock-ai-face) {
   width: 100%;
@@ -380,8 +380,8 @@ onBeforeUnmount(() => {
 }
 .dock-tab.ai.on .dock-ai {
   box-shadow:
-    0 8px 18px rgba(35, 155, 114, 0.36),
-    0 0 0 5px rgba(35, 155, 114, 0.12);
+    0 4px 12px rgba(35, 155, 114, 0.22),
+    0 0 0 3px rgba(35, 155, 114, 0.1);
 }
 .dock-tab.ai.on {
   color: #239B72;

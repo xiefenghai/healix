@@ -9,8 +9,8 @@ import {
   formatCarePlanLabel,
 } from '../../shared/care-plan-labels'
 import { parseGoalMetrics } from '../../shared/care-plan-goal-metrics'
-import RecordEntryLineIcon from '../../shared/RecordEntryLineIcon.vue'
-import type { RecordEntryLineKind } from '../../shared/RecordEntryLineIcon.vue'
+import RecordIcon from '../../shared/RecordIcon.vue'
+import type { RecordIconName } from '../../shared/RecordIcon.vue'
 
 const props = defineProps<{
   goalText?: string
@@ -51,8 +51,8 @@ const goalFallback = computed(() => {
 })
 
 /** 与首页「记录入口 / 今日待办」同一套切图 */
-function recordIconOf(task: any): RecordEntryLineKind {
-  return carePlanTaskHealthIconType(task) as RecordEntryLineKind
+function recordIconOf(task: any): RecordIconName {
+  return carePlanTaskHealthIconType(task) as RecordIconName
 }
 
 /** 筛选桶：监测含血压/血糖/体重；运动含久坐起身；其余进「其它」 */
@@ -159,7 +159,7 @@ watch(filterTabs, (tabs) => {
       />
       <ul v-else class="task-list">
         <li v-for="(task, i) in filteredTasks" :key="task.id || i" class="task-row">
-          <RecordEntryLineIcon :type="recordIconOf(task)" :size="40" />
+          <RecordIcon :name="recordIconOf(task)" :size="40" />
           <div class="tcopy">
             <strong>{{ task.title }}</strong>
             <p v-if="subOf(task)">{{ subOf(task) }}</p>

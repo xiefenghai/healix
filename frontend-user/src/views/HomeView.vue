@@ -46,8 +46,6 @@ import {
 import { loadRewardSummary, type RewardBadge, type RewardSummary } from '../shared/rewards'
 import { ymd } from '../shared/diet'
 import doctorAvatarImg from '../assets/images/doctor.png'
-import freeRunnerMaleImg from '../assets/images/free-runner-male.png'
-import freeRunnerFemaleImg from '../assets/images/free-runner-female.png'
 /** 全年龄段晨练角色（现网资源为 jpg；去白底由 TransparentCutoutImg 处理） */
 import heroGirlImg from '../assets/images/hero-girl.jpg'
 import heroBoyImg from '../assets/images/hero-boy.jpg'
@@ -55,9 +53,8 @@ import heroSeniorFemaleImg from '../assets/images/hero-senior-female.jpg'
 import heroSeniorMaleImg from '../assets/images/hero-senior-male.jpg'
 import heroBgImg from '../assets/images/hero-bg.png'
 import TransparentCutoutImg from '../shared/TransparentCutoutImg.vue'
-import type { HealthIconType } from '../shared/HealthIcon.vue'
-import RecordEntryLineIcon from '../shared/RecordEntryLineIcon.vue'
-import type { RecordEntryLineKind } from '../shared/RecordEntryLineIcon.vue'
+import RecordIcon from '../shared/RecordIcon.vue'
+import type { RecordIconName } from '../shared/RecordIcon.vue'
 import recordEntryGridIcon from '../assets/icons/record-entry/grid.png'
 
 interface TodayTask {
@@ -502,126 +499,9 @@ const quickStrip = computed(() => {
   ]
 })
 
-/** 综合健康/打卡进度：避免与四宫格体重数值重复 */
-const checkinGoal = computed(() => {
-  const challenge = reward.value?.challenge
-  if (challenge && challenge.target > 0) {
-    const done = Math.max(0, Number(challenge.progress) || 0)
-    const target = challenge.target
-    const pct = Math.min(100, Math.round((done / target) * 100))
-    return {
-      display: `${done}/${target}`,
-      unit: '',
-      title: challenge.title || '本周打卡目标',
-      sub: pct >= 100 ? '本周目标已达成' : `还差 ${Math.max(0, target - done)} 次`,
-      done,
-      target,
-      pct,
-      action: 'plan' as const,
-    }
-  }
-
-  const plan = todayPlan.value
-  const total = plan?.totalTasks ?? reward.value?.planDue ?? 0
-  const done = plan?.doneTasks ?? reward.value?.planDone ?? 0
-  if (total > 0) {
-    const pct = Math.min(100, Math.round((done / total) * 100))
-    const streak = reward.value?.streak || 0
-    return {
-      display: `${done}/${total}`,
-      unit: '',
-      title: pct >= 100 ? '今日目标已完成' : '本周打卡进度',
-      sub: streak > 0 ? `连续打卡 ${streak} 天` : pct >= 100 ? '继续保持，明天再来' : `还有 ${total - done} 项待完成`,
-      done,
-      target: total,
-      pct,
-      action: 'todo' as const,
-    }
-  }
-
-  const streak = reward.value?.streak || 0
-  return {
-    display: streak > 0 ? String(streak) : '0/1',
-    unit: streak > 0 ? '天' : '',
-    title: streak > 0 ? '连续打卡中' : '综合健康进度',
-    sub: streak > 0 ? '点此查看健康趋势' : '完成待办与体征记录，积累进度',
-    done: streak > 0 ? 1 : 0,
-    target: 1,
-    pct: streak > 0 ? 100 : 0,
-    action: 'health' as const,
-  }
-})
-
-/** Care 目标环 74×74；上排与主指标并排，下排三列等宽卡 */
-const CARE_RING_SIZE = 74
-const CARE_RING_CX = 37
-const CARE_RING_CY = 37
-const CARE_RING_R = 29
-
-/** Care 迷你折线：无面积填充，蓝→绿渐变，终点实心点（右上角轻点缀） */
-function buildCareWeightSpark(raw: number[], preferDescend: boolean) {
-  /* viewBox 48×28，内边距留给终点圆点，避免被裁成「悬空断线」 */
-  const w = 48
-  const h = 28
-  let ys = raw.filter((n) => Number.isFinite(n))
-  if (ys.length < 2) {
-    ys = preferDescend
-      ? [0.92, 0.86, 0.78, 0.7, 0.58, 0.45, 0.32]
-      : [0.35, 0.42, 0.48, 0.55, 0.62, 0.7, 0.78]
-  } else if (preferDescend && ys[ys.length - 1] > ys[0] + 0.05) {
-    ys = [0.9, 0.84, 0.76, 0.68, 0.55, 0.42, 0.3]
-  } else {
-    const min = Math.min(...ys)
-    const max = Math.max(...ys)
-    const span = Math.max(0.4, max - min)
-    ys = ys.map((v) => (v - min) / span)
-  }
-  const padX = 5
-  const padY = 6
-  const pts = ys.map((y, i) => ({
-    x: padX + (i / (ys.length - 1)) * (w - padX * 2),
-    y: padY + (1 - y) * (h - padY * 2),
-  }))
-  let line = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`
-  for (let i = 0; i < pts.length - 1; i++) {
-    const p0 = pts[i]
-    const p1 = pts[i + 1]
-    const mx = ((p0.x + p1.x) / 2).toFixed(1)
-    line += ` C ${mx} ${p0.y.toFixed(1)}, ${mx} ${p1.y.toFixed(1)}, ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`
-  }
-  const last = pts[pts.length - 1]
-  return {
-    line,
-    tipX: last.x,
-    tipY: last.y,
-    empty: false as const,
-  }
-}
-
 /** 健康目标总览：复用综合管理方案概览（含方案目标与达成） */
 function goHealthGoalsOverview() {
   void router.push({ path: '/care-plan', query: { tab: 'overview' } })
-}
-
-/** 指标详情：趋势与历史在健康页；运动目标进运动记录 */
-function goGoalMetricDetail(tone: 'glu' | 'weight' | 'bp' | 'ex' | string) {
-  if (tone === 'glu') {
-    void router.push({ path: '/health', query: { metric: 'sugar' } })
-    return
-  }
-  if (tone === 'weight') {
-    void router.push({ path: '/health', query: { metric: 'weight' } })
-    return
-  }
-  if (tone === 'bp') {
-    void router.push({ path: '/health', query: { metric: 'bp' } })
-    return
-  }
-  if (tone === 'ex') {
-    void router.push('/exercise')
-    return
-  }
-  goHealthGoalsOverview()
 }
 
 function goTodayTaskList() {
@@ -723,7 +603,7 @@ function onQuickTap(key: string) {
     void router.push('/health/bmi')
     return
   }
-  if (key === 'bp' || key === 'glucose') {
+  if (key === 'bp' || key === 'glucose' || key === 'heart') {
     openRecord(key)
   }
 }
@@ -1045,18 +925,17 @@ const archiveDock = computed(() => {
   ] as const
 })
 
-
 /** 记录入口：Lucide 线框图标 + 浅色圆角底 */
 const homeRecordEntries: Array<{
   key: string
   label: string
-  icon: HealthIconType
+  icon: RecordIconName
   path: string
   query?: Record<string, string>
 }> = [
   { key: 'bmi', label: '体重', icon: 'weight', path: '/health/bmi' },
-  { key: 'bp', label: '血压', icon: 'blood-pressure', path: '/home', query: { record: 'bp' } },
-  { key: 'glucose', label: '血糖', icon: 'blood-glucose', path: '/home', query: { record: 'glucose' } },
+  { key: 'bp', label: '血压', icon: 'blood-pressure', path: '/health/bp' },
+  { key: 'glucose', label: '血糖', icon: 'blood-glucose', path: '/health/glucose' },
   { key: 'diet', label: '饮食', icon: 'diet', path: '/diet/add' },
   { key: 'water', label: '饮水', icon: 'water', path: '/water' },
   { key: 'sleep', label: '睡眠', icon: 'sleep', path: '/sleep' },
@@ -1074,8 +953,8 @@ function toggleRecordEntry() {
   recordEntryOpen.value = !recordEntryOpen.value
 }
 
-function todoHealthIconType(task: TodayTask): RecordEntryLineKind {
-  return carePlanTaskHealthIconType(task) as RecordEntryLineKind
+function todoHealthIconType(task: TodayTask): RecordIconName {
+  return carePlanTaskHealthIconType(task) as RecordIconName
 }
 
 function goRecordEntry(item: (typeof homeRecordEntries)[number]) {
@@ -1714,36 +1593,6 @@ const healthGauge = computed(() => {
   }
 })
 
-const COMPOUND_SURNAMES = [
-  '欧阳', '太史', '端木', '上官', '司马', '东方', '独孤', '南宫', '万俟', '闻人',
-  '夏侯', '诸葛', '尉迟', '公羊', '赫连', '澹台', '皇甫', '宗政', '濮阳', '公冶',
-  '太叔', '申屠', '公孙', '慕容', '仲孙', '钟离', '长孙', '宇文', '司徒', '鲜于',
-  '司空', '闾丘', '子车', '亓官', '司寇', '巫马', '公西', '颛孙', '壤驷', '公良',
-  '漆雕', '乐正', '宰父', '谷梁', '拓跋', '夹谷', '轩辕', '令狐', '段干', '百里',
-  '呼延', '东郭', '南门', '羊舌', '微生', '公户', '公玉', '公仪', '梁丘', '公仲',
-  '公上', '公门', '公山', '公坚', '左丘', '公伯', '西门', '公祖', '第五', '公乘',
-  '贯丘', '公皙', '南荣', '东里', '东宫', '仲长', '子书', '子桑', '即墨', '达奚', '褚师',
-]
-
-/** 首页称呼：王二 → 王先生 / 王女士。性别不明时仍用档案姓名。 */
-function politeName(name: string, gender: string) {
-  const n = name.trim()
-  if (!n || n === '朋友') return '朋友'
-  const g = gender.toUpperCase()
-  const title = g === 'MALE' || gender === '男' ? '先生' : g === 'FEMALE' || gender === '女' ? '女士' : ''
-  if (!title) return n
-  const compound = COMPOUND_SURNAMES.find((s) => n.startsWith(s))
-  return (compound || n.slice(0, 1)) + title
-}
-
-const honorific = computed(() => politeName(displayName.value, profileGender.value))
-
-/** 自用态欢迎区旧插画兜底（运动/饮食卡片等仍可能引用） */
-const freeHeroRunnerImg = computed(() => {
-  if (isFemaleGender(profileGender.value)) return freeRunnerFemaleImg
-  return freeRunnerMaleImg
-})
-
 /**
  * 全年龄段 3D 晨练角色：绑定当前就诊人性别 + 年龄（≥60 为老年）。
  * 未填年龄时按青年形象兜底；严禁跨就诊人错乱。
@@ -1778,54 +1627,11 @@ const greetingHello = computed(() => {
   return '晚上好，'
 })
 
-/** Care 首卡：方案标题与真实周期（仅展示可得字段，不编造结束日） */
-const heroPlanTitle = computed(() => {
-  const ov = carePlanOverview.value
-  return (
-    ov?.activeVersion?.title ||
-    ov?.plan?.title ||
-    todayPlan.value?.planTitle ||
-    ov?.plan?.goalSummary ||
-    '健康管理方案'
-  )
-})
-const heroPlanPeriod = computed(() => {
-  const iso = carePlanOverview.value?.activeVersion?.publishedAt
-  if (!iso) return ''
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
-  const pad = (n: number) => String(n).padStart(2, '0')
-  const start = `${d.getFullYear()}.${pad(d.getMonth() + 1)}.${pad(d.getDate())}`
-  const day = daysSince(iso)
-  return day != null ? `自 ${start} 起 · 第 ${day} 天` : `自 ${start} 起`
-})
-
 /** Free 首卡摘要：真实档案/今日记录，不编造方案 */
 const freeHeroCardSub = computed(() => {
   const done = quickStrip.value?.filter((q) => !q.empty).length ?? 0
   if (done > 0) return `今日已记录 ${done} 项健康数据`
   return '记录日常指标，或输入机构邀请码开启专属管理'
-})
-
-/** 先叫称呼，再补一句口语，避免「晚上好，王二」这种点名感。 */
-function isWeekend(now = new Date()) {
-  const day = now.getDay()
-  return day === 0 || day === 6
-}
-
-const greetingTail = computed(() => {
-  const now = new Date()
-  const h = now.getHours()
-  if (h < 11) return '早安呀'
-  if (h < 14) return '中午好呀'
-  if (h < 18) return '下午好呀'
-  return isWeekend(now) ? '晚上好呀' : '辛苦啦'
-})
-
-const planProgressPct = computed(() => {
-  const t = todayPlan.value
-  if (!t || !t.totalTasks) return 0
-  return Math.min(100, Math.round((t.doneTasks / t.totalTasks) * 100))
 })
 
 const dietToday = ref<{ intake: number; goal: number | null }>({ intake: 0, goal: null })
@@ -1866,12 +1672,6 @@ const priorityTodoId = computed(() => {
   return first?.id || ''
 })
 
-const avatarChar = computed(() => {
-  const name = displayName.value.trim()
-  if (!name || name === '朋友') return '友'
-  return name.slice(0, 1)
-})
-
 /** 待办单卡内折叠：默认露 2 条未完成 + 1 条已完成（体现进度），其余卡内展开 */
 const TODO_VISIBLE = 3
 const todoOpen = ref(false)
@@ -1886,108 +1686,6 @@ const visibleTasks = computed(() => {
   // 折叠态：优先未完成（含 CTA 重点项），末尾固定带 1 条已完成作状态示范
   const pendingSlots = Math.max(1, TODO_VISIBLE - 1)
   return [...pending.slice(0, pendingSlots), done[0]]
-})
-
-/** Care「管理目标」卡：左环 40% + 右大数字/下行趋势 60% */
-const careGoalCard = computed(() => {
-  const g = healthGauge.value
-  const sparkPreferDescend = !g || g.mode === 'lose'
-  const spark = buildCareWeightSpark(weightSeries.value, sparkPreferDescend)
-  /** pathLength=100：pct 直接映射弧长，避免周长换算误差；顺时针自 12 点 */
-  const ringMeta = (pct: number) => {
-    const p = Math.min(100, Math.max(0, Number(pct) || 0))
-    // SVG 坐标系：0% 在正上，顺时针增加
-    const ang = -Math.PI / 2 + (p / 100) * 2 * Math.PI
-    return {
-      ringPct: p,
-      tipX: CARE_RING_CX + CARE_RING_R * Math.cos(ang),
-      tipY: CARE_RING_CY + CARE_RING_R * Math.sin(ang),
-    }
-  }
-
-  if (!g) {
-    const pct = planProgressPct.value
-    const ring = ringMeta(pct)
-    return {
-      pct,
-      pctLabel: `${pct}%`,
-      ringHint: '目标进度',
-      ...ring,
-      title: checkinGoal.value.title,
-      remainLabel: '今日待办',
-      remainValue: `${checkinGoal.value.done}/${checkinGoal.value.target}`,
-      remainUnit: '',
-      detail: checkinGoal.value.sub,
-      recordKey: null as null | 'bmi' | 'bp' | 'glucose' | 'heart',
-      sparkLine: spark.line,
-      sparkTipX: spark.tipX,
-      sparkTipY: spark.tipY,
-    }
-  }
-
-  let title = g.title
-  let remainLabel = ''
-  let remainValue = ''
-  let remainUnit = ''
-  let detail = `目标: ${g.target}${g.targetUnit || g.unit} | 当前: ${g.current}${g.unit}`
-
-  if (g.mode === 'lose') {
-    title = '减重目标'
-    const cur = Number(g.current)
-    const tgt = Number(g.target)
-    const remain =
-      Number.isFinite(cur) && Number.isFinite(tgt)
-        ? Math.max(0, Math.round((cur - tgt) * 10) / 10)
-        : 0
-    remainLabel = remain > 0 ? '再减' : '已达成'
-    remainValue = remain > 0 ? formatNum(remain) : '0'
-    remainUnit = 'kg'
-  } else if (g.mode === 'gain') {
-    title = '增重目标'
-    const cur = Number(g.current)
-    const tgt = Number(g.target)
-    const remain =
-      Number.isFinite(cur) && Number.isFinite(tgt)
-        ? Math.max(0, Math.round((tgt - cur) * 10) / 10)
-        : 0
-    remainLabel = remain > 0 ? '再增' : '已达成'
-    remainValue = remain > 0 ? formatNum(remain) : '0'
-    remainUnit = 'kg'
-  } else if (g.mode === 'glucose') {
-    title = '控糖目标'
-    remainLabel = g.midText
-    remainValue = g.current
-    remainUnit = g.unit
-    detail = `上限: ${g.target}${g.targetUnit || g.unit}`
-  } else if (g.mode === 'bp') {
-    title = '控压目标'
-    remainLabel = g.midText
-    remainValue = g.current
-    remainUnit = g.unit
-    detail = `目标: ${g.target} ${g.targetUnit || g.unit}`
-  } else {
-    title = '体重稳定'
-    remainLabel = '当前'
-    remainValue = g.current
-    remainUnit = 'kg'
-    detail = `区间: ${g.target}`
-  }
-
-  return {
-    pct: g.pct,
-    pctLabel: g.pctLabel.includes('%') ? g.pctLabel : `${g.pct}%`,
-    ringHint: '目标进度',
-    ...ringMeta(g.pct),
-    title,
-    remainLabel,
-    remainValue,
-    remainUnit,
-    detail,
-    recordKey: g.recordKey as 'bmi' | 'bp' | 'glucose' | 'heart',
-    sparkLine: spark.line,
-    sparkTipX: spark.tipX,
-    sparkTipY: spark.tipY,
-  }
 })
 
 type GoalChip = {
@@ -2192,8 +1890,8 @@ const healthGoalChips = computed(() => {
 })
 
 /**
- * 本阶段健康目标双卡（设计稿 1:1）：
- * 左核心 + 右次要；图标左置、标题/靶值叠排；靶值与进度只读真实字段。
+ * 本阶段健康目标：统一白卡内「核心浅底 + 次要列表」；
+ * 靶值与进度只读真实字段，缺进度不展示假 0%。
  */
 type StageGoalCard = {
   key: string
@@ -2203,9 +1901,11 @@ type StageGoalCard = {
   /** 可核验进度；null 表示缺基线/不可算，禁止展示假 0% */
   pct: number | null
   pctLabel: string
+  /** 体重距目标差值文案；仅在可安全计算时有值 */
+  gapHint: string | null
   tone: 'bp' | 'ex' | 'glu' | 'weight'
   /** 与记录入口同源切图 */
-  icon: RecordEntryLineKind
+  icon: RecordIconName
 }
 
 function goalTitleOf(chip: GoalChip, preferredName?: string): string {
@@ -2243,7 +1943,89 @@ function goalValueOf(chip: GoalChip): string {
   return chip.value
 }
 
-function stageGoalIcon(tone: StageGoalCard['tone']): RecordEntryLineKind {
+/**
+ * 展示用文案：优先用已有 gauge 字段；不改进度计算。
+ * 体重：当前 X kg · 目标 Y kg
+ */
+function stageGoalDisplayValue(chip: GoalChip): string {
+  const g = healthGauge.value
+  if (chip.tone === 'weight' && g && (g.mode === 'lose' || g.mode === 'gain')) {
+    if (g.current != null && g.target != null && !(g as { needsBaseline?: boolean }).needsBaseline) {
+      const unit = g.unit || 'kg'
+      return `当前 ${g.current} ${unit} · 目标 ${g.target} ${unit}`
+    }
+  }
+  if (chip.tone === 'bp' && g?.mode === 'bp' && g.current && g.target) {
+    return `当前 ${g.current} · 目标 ${g.target} ${g.unit || 'mmHg'}`
+  }
+  if (chip.tone === 'glu' && g?.mode === 'glucose' && g.current != null && g.target != null) {
+    return `当前 ${g.current} · 上限 ${g.target} ${g.unit || 'mmol/L'}`
+  }
+  if (chip.tone === 'ex') {
+    const target = exerciseWeekTargetMin()
+    const done = exerciseWeekDoneMin()
+    if (target > 0) return `已完成 ${done} / 目标 ${target} 分钟`
+  }
+  return goalValueOf(chip)
+}
+
+/** 体重距目标：仅 lose/gain 且有真实 current/target、非缺基线时计算 */
+function stageGoalGapHint(chip: GoalChip): string | null {
+  if (chip.tone !== 'weight') return null
+  const g = healthGauge.value
+  if (!g || (g as { needsBaseline?: boolean }).needsBaseline) return null
+  if (g.mode !== 'lose' && g.mode !== 'gain') return null
+  const cur = Number(g.current)
+  const tgt = Number(g.target)
+  if (!Number.isFinite(cur) || !Number.isFinite(tgt)) return null
+  const unit = g.unit || 'kg'
+  if (g.mode === 'lose') {
+    const remain = Math.max(0, Math.round((cur - tgt) * 10) / 10)
+    if (remain <= 0) return `已达目标`
+    return `距目标 ${formatNum(remain)} ${unit}`
+  }
+  const remain = Math.max(0, Math.round((tgt - cur) * 10) / 10)
+  if (remain <= 0) return `已达目标`
+  return `距目标 ${formatNum(remain)} ${unit}`
+}
+
+/** 展示层：数值与单位粘连，避免「2700 / ml」被拆行（不改任务源数据） */
+function softenTodoDisplayText(raw: string): string {
+  let text = String(raw || '').trim()
+  if (!text) return ''
+  // 中文与数字之间补空格，便于断行点落在词边界
+  text = text
+    .replace(/([\u4e00-\u9fff])(\d)/g, '$1 $2')
+    .replace(/(\d)([\u4e00-\u9fff])/g, '$1 $2')
+    .replace(/\s+/g, ' ')
+    .trim()
+  // 数值与常见单位用 NBSP 粘连（含范围左端）
+  text = text.replace(
+    /(\d+(?:\.\d+)?)\s*(ml|mL|毫升|kg|g|分钟|分|mmHg|mmol\/L|%|次)/gi,
+    (_, num: string, unit: string) => `${num}\u00A0${unit}`,
+  )
+  text = text.replace(
+    /(\d+(?:\.\d+)?)\s*[–\-〜~]\s*(\d+(?:\.\d+)?)\u00A0(分钟|分|ml|mL|毫升|kg)/gi,
+    (_, a: string, b: string, unit: string) => `${a}–${b}\u00A0${unit}`,
+  )
+  return text
+}
+
+/** 待办标题拆分：主标题 + 括号内辅助说明（仅展示，不改任务数据） */
+function splitTodoTitle(raw: string): { main: string; note: string | null } {
+  const text = String(raw || '').trim()
+  if (!text) return { main: '', note: null }
+  const m = text.match(/^(.+?)[（(]\s*([^）)]+?)\s*[）)]\s*$/)
+  if (!m) return { main: softenTodoDisplayText(text), note: null }
+  const mainRaw = m[1].replace(/\s+/g, ' ').trim()
+  const note = m[2].replace(/\s+/g, ' ').trim()
+  if (!mainRaw || !note || note.length > 24) {
+    return { main: softenTodoDisplayText(text), note: null }
+  }
+  return { main: softenTodoDisplayText(mainRaw), note }
+}
+
+function stageGoalIcon(tone: StageGoalCard['tone']): RecordIconName {
   if (tone === 'bp') return 'blood-pressure'
   if (tone === 'glu') return 'blood-glucose'
   if (tone === 'ex') return 'exercise'
@@ -2339,9 +2121,10 @@ const stageGoalsDuo = computed(() => {
       key: chip.key,
       role,
       title: goalTitleOf(chip, preferredName),
-      value: goalValueOf(chip),
+      value: stageGoalDisplayValue(chip),
       pct,
       pctLabel: stagePctLabel(pct, chip.tone),
+      gapHint: stageGoalGapHint(chip),
       tone: chip.tone,
       icon: stageGoalIcon(chip.tone),
     }
@@ -2379,57 +2162,6 @@ function weeklyExerciseTargetMin(exercise: Record<string, unknown>): number {
   const goal = String(exercise.goal || '')
   const hit = goal.match(/每周[\s\S]{0,16}?(\d{2,4})\s*分钟/) || goal.match(/[≥>=]\s*(\d{2,4})\s*分钟/)
   return hit ? Number(hit[1]) : 0
-}
-
-/** 记录工具：实心图标（精确色值 + inline style，几何居中于 24 画布） */
-const TOOL_ICONS: Record<string, string> = {
-  // 体重：圆角秤体 + 白盘 + 短支架（整体垂直居中）
-  balance:
-    '<rect x="4" y="3.2" width="16" height="14.8" rx="3" style="fill:#1677FF;stroke:none"/>' +
-    '<circle cx="12" cy="10" r="4.8" style="fill:#fff;stroke:none"/>' +
-    '<circle cx="12" cy="10" r="3.1" style="fill:none;stroke:#1677FF;stroke-width:1.25"/>' +
-    '<circle cx="12" cy="10" r="1.05" style="fill:#1677FF;stroke:none"/>' +
-    '<path d="M12 10l2.35-2.15" style="fill:none;stroke:#1677FF;stroke-width:1.5;stroke-linecap:round"/>' +
-    '<rect x="9" y="18.4" width="6" height="1.6" rx="0.8" style="fill:#1677FF;stroke:none;opacity:0.9"/>',
-  // 血压：红心 + 更细的白色十字
-  activity:
-    '<path d="M12 20.2S4.5 15.6 4.5 10.4A4.3 4.3 0 0112 7.2a4.3 4.3 0 017.5 3.2c0 5.2-7.5 9.8-7.5 9.8z" style="fill:#DC2626;stroke:none"/>' +
-    '<path d="M12 9.6v4.6M9.7 11.9h4.6" style="fill:none;stroke:#fff;stroke-width:1.25;stroke-linecap:round"/>',
-  // 血糖：几何居中的圆润水滴 + 高光
-  drop:
-    '<path d="M12 3.6C9.2 7.4 7 10.5 7 13.4a5 5 0 0010 0c0-2.9-2.2-6-5-9.8z" style="fill:#EA580C;stroke:none"/>' +
-    '<ellipse cx="10" cy="11.6" rx="1.55" ry="2.35" transform="rotate(-18 10 11.6)" style="fill:#fff;stroke:none;opacity:0.88"/>',
-  // 用药：45° 胶囊 —— 半深紫 / 半浅紫 + 极细白线
-  pill:
-    '<g transform="rotate(45 12 12)">' +
-    '<rect x="3.4" y="8.7" width="17.2" height="6.6" rx="3.3" style="fill:#7C3AED;stroke:none"/>' +
-    '<rect x="12" y="8.7" width="8.6" height="6.6" rx="3.3" style="fill:#C4B5FD;stroke:none"/>' +
-    '<path d="M12 8.7v6.6" style="fill:none;stroke:#fff;stroke-width:1.1;stroke-linecap:round"/>' +
-    '</g>',
-}
-
-/** 快捷记录：实心面性彩色图标 */
-const LIFE_ICONS: Record<string, string> = {
-  food:
-    '<rect x="6.2" y="3.2" width="1.9" height="7.2" rx="0.95" style="fill:#EA580C;stroke:none"/>' +
-    '<rect x="9.6" y="3.2" width="1.9" height="7.2" rx="0.95" style="fill:#EA580C;stroke:none"/>' +
-    '<rect x="5.8" y="6.4" width="6.1" height="1.7" rx="0.85" style="fill:#F97316;stroke:none"/>' +
-    '<rect x="7.6" y="8.8" width="2.2" height="11.4" rx="1.1" style="fill:#EA580C;stroke:none"/>' +
-    '<path d="M15.2 3.4c-1.5 0-2.5 1.5-2.5 3.7 0 1.7.8 2.9 2 3.4v10.1a1.1 1.1 0 002.2 0V10.5c1.2-.5 2-1.7 2-3.4 0-2.2-1-3.7-2.5-3.7h-1.2z" style="fill:#F97316;stroke:none"/>',
-  cup:
-    '<path d="M6.2 5.6h10.6l-1 11.2a2.2 2.2 0 01-2.2 2H9.4a2.2 2.2 0 01-2.2-2z" style="fill:#3B82F6;stroke:none"/>' +
-    '<path d="M16.8 7.2h1.6a2.4 2.4 0 010 4.8h-1.2" style="fill:none;stroke:#2563EB;stroke-width:1.8;stroke-linecap:round"/>' +
-    '<path d="M8.4 9.2c.8 1.4 1.4 2.8 1.4 4.2" style="fill:none;stroke:#fff;stroke-width:1.4;stroke-linecap:round;opacity:0.7"/>' +
-    '<rect x="5.2" y="4.2" width="12.4" height="2" rx="1" style="fill:#2563EB;stroke:none"/>',
-  moon:
-    '<path d="M14.8 4.2A7.6 7.6 0 104.6 14.8 6.4 6.4 0 0114.8 4.2z" style="fill:#8B5CF6;stroke:none"/>' +
-    '<circle cx="16.6" cy="7.2" r="1.1" style="fill:#EDE9FE;stroke:none;opacity:0.9"/>' +
-    '<circle cx="18.4" cy="10.4" r="0.7" style="fill:#EDE9FE;stroke:none;opacity:0.75"/>',
-  smile:
-    '<circle cx="12" cy="12" r="8.6" style="fill:#F59E0B;stroke:none"/>' +
-    '<circle cx="9.1" cy="10.2" r="1.15" style="fill:#fff;stroke:none"/>' +
-    '<circle cx="14.9" cy="10.2" r="1.15" style="fill:#fff;stroke:none"/>' +
-    '<path d="M8.6 14.2a4.1 4.1 0 006.8 0" style="fill:none;stroke:#fff;stroke-width:1.7;stroke-linecap:round"/>',
 }
 
 /** 首页线性图标（stroke 1.7，round cap），与 v8 原型同源 */
@@ -2687,20 +2419,9 @@ function latestNum(type: string): number | null {
 }
 
 function openRecord(key: 'bp' | 'glucose' | 'heart') {
-  recordKey.value = key
-  const h = latestNum('HEIGHT')
-  recordForm.value = {
-    height: h != null ? String(h) : '',
-    weight: '',
-    sys: '',
-    dia: '',
-    bpContext: 'HOME',
-    glucose: '',
-    mealContext: 'FASTING',
-    heartRate: '',
-    recordedAt: nowLocalInput(),
-  }
-  recordOpen.value = true
+  const path =
+    key === 'bp' ? '/health/bp' : key === 'glucose' ? '/health/glucose' : '/health/heart'
+  void router.push(path)
 }
 
 function closeRecord() {
@@ -2813,11 +2534,16 @@ function consumeRecordQuery() {
     void router.replace('/health/bmi')
     return
   }
-  if (raw === 'bp' || raw === 'glucose' || raw === 'heart') {
-    openRecord(raw)
-    const q = { ...route.query }
-    delete q.record
-    void router.replace({ path: '/home', query: q })
+  if (raw === 'bp') {
+    void router.replace('/health/bp')
+    return
+  }
+  if (raw === 'glucose') {
+    void router.replace('/health/glucose')
+    return
+  }
+  if (raw === 'heart') {
+    void router.replace('/health/heart')
   }
 }
 
@@ -3203,7 +2929,7 @@ async function offerScience() {
             class="rec-item"
             @click="goRecordEntry(item)"
           >
-            <RecordEntryLineIcon :type="item.icon" />
+            <RecordIcon :name="item.icon" />
             <em>{{ item.label }}</em>
           </button>
         </div>
@@ -3403,75 +3129,56 @@ async function offerScience() {
             完整方案 ›
           </button>
         </div>
-        <div class="sg-duo">
-          <button
-            type="button"
-            class="sg-card role-core"
-            :class="`tone-${stageGoalsDuo.core.tone}`"
-            @click="goHealthGoalsOverview"
+
+        <!-- 核心目标：白卡内浅底条，进度百分比只出现一次 -->
+        <button type="button" class="sg-core" @click="goHealthGoalsOverview">
+          <div class="sg-core-main">
+            <RecordIcon :name="stageGoalsDuo.core.icon" :size="36" />
+            <span class="sg-core-tx">
+              <span class="sg-tag">核心目标</span>
+              <em>{{ stageGoalsDuo.core.title }}</em>
+              <b>{{ stageGoalsDuo.core.value }}</b>
+            </span>
+          </div>
+          <div
+            v-if="stageGoalsDuo.core.pct != null"
+            class="sg-bar"
+            role="progressbar"
+            :aria-valuenow="stageGoalsDuo.core.pct"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            :aria-label="stageGoalsDuo.core.pctLabel"
           >
-            <span class="sg-tag">核心目标</span>
-            <div class="sg-main">
-              <span class="sg-ico" aria-hidden="true">
-                <RecordEntryLineIcon :type="stageGoalsDuo.core.icon" :size="40" />
-              </span>
-              <span class="sg-tx">
-                <em>{{ stageGoalsDuo.core.title }}</em>
-                <b>{{ stageGoalsDuo.core.value }}</b>
-              </span>
-            </div>
-            <div
-              class="sg-bar"
-              role="progressbar"
-              :aria-valuenow="stageGoalsDuo.core.pct ?? undefined"
-              aria-valuemin="0"
-              aria-valuemax="100"
-              :aria-label="stageGoalsDuo.core.pctLabel"
-            >
-              <span class="sg-bar-track">
-                <i
-                  class="sg-bar-fill"
-                  :style="{ width: `${stageGoalsDuo.core.pct ?? 0}%` }"
-                />
-              </span>
-              <strong>{{ stageGoalsDuo.core.pctLabel }}</strong>
-            </div>
-          </button>
-          <button
-            v-if="stageGoalsDuo.side"
-            type="button"
-            class="sg-card role-side"
-            :class="`tone-${stageGoalsDuo.side.tone}`"
-            @click="goHealthGoalsOverview"
-          >
-            <span class="sg-tag">次要目标</span>
-            <div class="sg-main">
-              <span class="sg-ico" aria-hidden="true">
-                <RecordEntryLineIcon :type="stageGoalsDuo.side.icon" :size="40" />
-              </span>
-              <span class="sg-tx">
+            <span class="sg-bar-track">
+              <i class="sg-bar-fill" :style="{ width: `${stageGoalsDuo.core.pct}%` }" />
+            </span>
+            <strong>{{ stageGoalsDuo.core.pct }}%</strong>
+          </div>
+          <p v-if="stageGoalsDuo.core.gapHint" class="sg-gap-hint">{{ stageGoalsDuo.core.gapHint }}</p>
+          <p v-else-if="stageGoalsDuo.core.pct == null" class="sg-core-status">
+            {{ stageGoalsDuo.core.pctLabel }}
+          </p>
+        </button>
+
+        <!-- 次要目标：轻量列表；运动项不重复展示右侧百分比 -->
+        <ul v-if="stageGoalsDuo.side" class="sg-list">
+          <li>
+            <button type="button" class="sg-row" @click="goHealthGoalsOverview">
+              <RecordIcon :name="stageGoalsDuo.side.icon" :size="28" />
+              <span class="sg-row-tx">
                 <em>{{ stageGoalsDuo.side.title }}</em>
                 <b>{{ stageGoalsDuo.side.value }}</b>
               </span>
-            </div>
-            <div
-              class="sg-bar"
-              role="progressbar"
-              :aria-valuenow="stageGoalsDuo.side.pct ?? undefined"
-              aria-valuemin="0"
-              aria-valuemax="100"
-              :aria-label="stageGoalsDuo.side.pctLabel"
-            >
-              <span class="sg-bar-track">
-                <i
-                  class="sg-bar-fill"
-                  :style="{ width: `${stageGoalsDuo.side.pct ?? 0}%` }"
-                />
+              <span
+                v-if="stageGoalsDuo.side.tone !== 'ex' && stageGoalsDuo.side.pctLabel !== '—'"
+                class="sg-row-status"
+              >
+                <template v-if="stageGoalsDuo.side.pct != null">{{ stageGoalsDuo.side.pct }}%</template>
+                <template v-else>{{ stageGoalsDuo.side.pctLabel }}</template>
               </span>
-              <strong>{{ stageGoalsDuo.side.pctLabel }}</strong>
-            </div>
-          </button>
-        </div>
+            </button>
+          </li>
+        </ul>
       </section>
 
       <section class="l2" aria-labelledby="t-todo">
@@ -3531,10 +3238,15 @@ async function offerScience() {
                 <svg v-if="task.checkinStatus === 'DONE'" class="ico" viewBox="0 0 24 24" v-html="ICONS.check" />
               </span>
             </span>
-            <RecordEntryLineIcon :type="todoHealthIconType(task)" :size="40" />
+            <RecordIcon :name="todoHealthIconType(task)" :size="36" />
             <span class="tx">
-              <span class="todo-title-row">
-                <b>{{ task.title }}</b>
+              <span
+                v-for="titleParts in [splitTodoTitle(task.title)]"
+                :key="task.id + '-title'"
+                class="todo-title-row"
+              >
+                <b>{{ titleParts.main }}</b>
+                <i v-if="titleParts.note" class="todo-note">{{ titleParts.note }}</i>
               </span>
               <span class="todo-meta">
                 <i
@@ -3554,7 +3266,18 @@ async function offerScience() {
             >
               {{ todoCtaLabel(task) }}
             </button>
-            <span v-else-if="task.checkinStatus === 'DONE'" class="todo-done-tag">已完成</span>
+            <span v-else-if="task.checkinStatus === 'DONE'" class="todo-done-tag" aria-label="已完成">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" aria-hidden="true">
+                <path
+                  d="M5 12.5l4.2 4.2L19 7"
+                  stroke="currentColor"
+                  stroke-width="2.2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              已完成
+            </span>
           </div>
           <button
             v-if="todoHiddenCount > 0"
@@ -3563,7 +3286,7 @@ async function offerScience() {
             :aria-expanded="todoOpen"
             @click="todoOpen = !todoOpen"
           >
-            {{ todoOpen ? '收起 ↑' : `展开剩余 ${todoHiddenCount} 项 ↓` }}
+            {{ todoOpen ? '收起' : `查看剩余 ${todoHiddenCount} 项` }}
           </button>
         </template>
         <div v-else class="todo-empty">
@@ -3643,7 +3366,7 @@ async function offerScience() {
             class="rec-item"
             @click="goRecordEntry(item)"
           >
-            <RecordEntryLineIcon :type="item.icon" />
+            <RecordIcon :name="item.icon" :size="44" />
             <em>{{ item.label }}</em>
           </button>
         </div>
@@ -3859,11 +3582,12 @@ async function offerScience() {
   background: #f6f8f9;
   /* 横向 12px；卡片不再叠加左右 margin，释放中间内容宽度 */
   padding: 0 12px;
-  padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+  /* 底栏已在 App 文档流中，页内仅留滚动尾距（Step 3） */
+  padding-bottom: calc(28px + env(safe-area-inset-bottom, 0px));
 }
 .home.has-assess {
-  /* 悬浮「初步评估」条 + 底栏呼吸距，保证档案三卡滑到底完整可见 */
-  padding-bottom: calc(148px + env(safe-area-inset-bottom, 0px));
+  /* 悬浮「初步评估」条占位，保证档案三卡滑到底完整可见 */
+  padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
 }
 
 /* Care：统一卡片左右贴齐页面 12px 边距，垂直间距 12px */
@@ -3889,16 +3613,126 @@ async function offerScience() {
   padding: 12px 14px;
   border-radius: var(--hx-card-radius);
 }
+/* Step 2：健管师卡压缩，权重低于目标/待办 */
 .home.mode-care .l1 {
   margin-top: 4px;
-  padding: 16px 14px;
-  border-radius: 20px;
+  padding: 10px 12px;
+  border-radius: 16px;
   background: linear-gradient(90deg, #ecfdf5 0%, #f0fdfa 55%, #e6faf5 100%);
   border: 1px solid #D1FAE5;
-  box-shadow: 0 8px 24px -6px rgba(16, 185, 129, 0.15);
+  box-shadow: 0 4px 14px -4px rgba(16, 185, 129, 0.12);
+}
+.home.mode-care .l1-soft .in {
+  gap: 10px;
+}
+.home.mode-care .l1-soft .avatar {
+  width: 56px;
+  height: 56px;
+  border-width: 2px;
+  box-shadow: 0 2px 8px rgba(16, 185, 129, 0.16);
+}
+.home.mode-care .l1-soft .mid {
+  gap: 2px;
+}
+.home.mode-care .l1-soft .nm b {
+  font-size: 16px;
+  font-weight: 800;
+}
+.home.mode-care .l1-soft .sub-desc {
+  font-size: 11px;
+}
+.home.mode-care .l1-soft .act {
+  min-height: 32px;
+  padding: 6px 12px;
+  font-size: 12px;
+  box-shadow: 0 2px 8px rgba(16, 185, 129, 0.22);
 }
 .home.mode-care .archive-block {
   margin-top: var(--hx-gap-y);
+}
+/* Step 2：记录入口统一画布与间距 */
+.home.mode-care .record-entry {
+  padding: 12px 12px 10px;
+}
+.home.mode-care .record-entry-hd {
+  padding-bottom: 10px;
+}
+.home.mode-care .record-entry-grid {
+  gap: 10px 4px;
+}
+.home.mode-care .record-entry-grid.is-collapsed {
+  max-height: 148px;
+}
+.home.mode-care .record-entry-grid.is-open {
+  max-height: 230px;
+}
+.home.mode-care .rec-item {
+  gap: 6px;
+  padding: 0;
+}
+.home.mode-care .rec-item em {
+  font-size: 11px;
+  font-weight: 600;
+  color: #475569;
+}
+/* Step 2：连续打卡更紧凑 */
+.home.mode-care .streak-card.care-streak {
+  padding: 10px 12px;
+  gap: 8px;
+  border-radius: 14px;
+  box-shadow: 0 4px 12px rgba(149, 157, 165, 0.06);
+}
+.home.mode-care .streak-trophy {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+}
+.home.mode-care .streak-trophy .ico {
+  width: 14px;
+  height: 14px;
+}
+.home.mode-care .streak-card.care-streak .streak-tx b {
+  font-size: 14px;
+}
+.home.mode-care .streak-card.care-streak .streak-tx span {
+  font-size: 11px;
+}
+.home.mode-care .sw-day {
+  width: 24px;
+  height: 24px;
+  font-size: 10px;
+}
+.home.mode-care .sw-check {
+  font-size: 11px;
+}
+/* Step 2：健康档案入口统一间距、降低高度 */
+.home.mode-care .archive-hd {
+  margin-bottom: 8px;
+}
+.home.mode-care .archive-grid {
+  gap: 8px;
+}
+.home.mode-care .archive-grid-item {
+  padding: 10px 6px;
+  border-radius: 12px;
+  gap: 5px;
+  box-shadow: 0 2px 10px rgba(149, 157, 165, 0.05);
+}
+.home.mode-care .archive-grid-item .ag-ico {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+}
+.home.mode-care .archive-grid-item .ag-ico .ico {
+  width: 18px;
+  height: 18px;
+}
+.home.mode-care .archive-grid-item .ag-title {
+  font-size: 12px;
+}
+.home.mode-care .archive-grid-item .ag-sub,
+.home.mode-care .archive-grid-item .ag-pill {
+  font-size: 10px;
 }
 .home::before {
   content: "";
@@ -4033,6 +3867,35 @@ async function offerScience() {
 .home.mode-care .hero-header {
   margin: 0 -12px;
   padding: 0 12px;
+  /* Step 3：欢迎区整体约压缩 10%，保留插画与问候 */
+  min-height: 154px;
+}
+.home.mode-care .hero-header::after {
+  height: 28px;
+}
+.home.mode-care .hero-greet-row {
+  height: 106px;
+  margin-top: 2px;
+}
+.home.mode-care .hero-greet {
+  max-width: calc(100% - 128px);
+  margin-top: 6px;
+  gap: 8px;
+}
+.home.mode-care .hero-avatar {
+  width: 44px;
+  height: 44px;
+}
+.home.mode-care .hero-greet-tx em,
+.home.mode-care .hero-greet-tx strong {
+  font-size: 17px;
+}
+.home.mode-care .hero-fig,
+.home.mode-care :deep(.hero-fig) {
+  right: 0;
+  bottom: 2px;
+  height: 124px;
+  max-width: min(48vw, 176px);
 }
 .hero-header::after {
   content: '';
@@ -4775,7 +4638,7 @@ async function offerScience() {
 .join-cta-tx b { font-size: 14px; font-weight: 800; color: var(--hx-ink); }
 .join-cta-tx em { font-style: normal; font-size: 12px; font-weight: 500; color: var(--hx-n-600); }
 
-/* ---- 本阶段健康目标（设计稿双卡 1:1） ---- */
+/* ---- 本阶段健康目标：统一白卡 · 核心浅底 + 次要列表 ---- */
 .stage-goals {
   margin: -14px 0 0;
   position: relative;
@@ -4791,7 +4654,7 @@ async function offerScience() {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 .sg-hd h3 {
   margin: 0;
@@ -4806,7 +4669,7 @@ async function offerScience() {
   width: 28px;
   height: 28px;
   border-radius: 50%;
-  background: #eaf7f2;
+  background: #e8f6f1;
   color: #239b72;
   display: grid;
   place-items: center;
@@ -4826,7 +4689,7 @@ async function offerScience() {
   padding: 0 10px;
   border: 0;
   border-radius: 999px;
-  background: #eaf7f2;
+  background: #e8f6f1;
   color: #239b72;
   font-size: 12px;
   font-weight: 700;
@@ -4834,88 +4697,147 @@ async function offerScience() {
   cursor: pointer;
   white-space: nowrap;
 }
-.sg-duo {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-  align-items: stretch;
+.sg-tag {
+  align-self: flex-start;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: rgba(35, 155, 114, 0.12);
+  color: #239b72;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 18px;
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
 }
-.sg-card {
-  position: relative;
+/* 核心区：浅底条压缩约 10% 高度，保留左边线与浅绿底 */
+.sg-core {
+  width: 100%;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  min-width: 0;
-  height: 100%;
-  padding: 12px 12px 10px;
+  gap: 6px;
+  padding: 8px 10px 8px 12px;
   border: 0;
-  border-radius: 14px;
+  border-radius: 12px;
+  border-left: 3px solid #239b72;
+  background: #f3faf7;
+  box-shadow: none;
   text-align: left;
   font-family: inherit;
   cursor: pointer;
   box-sizing: border-box;
   -webkit-tap-highlight-color: transparent;
 }
-.sg-card.role-core {
-  background: linear-gradient(160deg, #fff6ee 0%, #ffefdf 100%);
-}
-.sg-card.role-side {
-  background: linear-gradient(160deg, #eef6ff 0%, #e4f0ff 100%);
-}
-.sg-tag {
-  align-self: flex-start;
-  height: 20px;
-  padding: 0 8px;
-  border-radius: 999px;
-  color: #fff;
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 20px;
-  display: inline-flex;
-  align-items: center;
+.sg-core-status,
+.sg-gap-hint {
+  margin: 0;
+  padding-left: 46px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #627d98;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   box-sizing: border-box;
 }
-.sg-card.role-core .sg-tag {
-  background: #f5a04c;
+.sg-gap-hint {
+  color: #52606d;
+  font-weight: 500;
 }
-.sg-card.role-side .sg-tag {
-  background: #5b9cf5;
-}
-.sg-main {
+.sg-core-main {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  align-items: flex-start;
+  gap: 10px;
   min-width: 0;
-  flex: 1;
 }
-.sg-ico {
-  flex: none;
-  width: 40px;
-  height: 40px;
-  border-radius: 12px;
-  display: grid;
-  place-items: center;
-  background: transparent;
-  box-shadow: none;
-  overflow: visible;
-}
-.sg-card.tone-bp .sg-ico,
-.sg-card.tone-glu .sg-ico,
-.sg-card.tone-weight .sg-ico,
-.sg-card.tone-ex .sg-ico {
-  color: inherit;
-}
-.sg-ico .ico {
-  width: 30px;
-  height: 30px;
-}
-.sg-tx {
+.sg-core-tx {
   min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
-.sg-tx em {
+.sg-core-tx em {
+  margin: 0;
+  font-style: normal;
+  font-size: 15px;
+  font-weight: 800;
+  color: #102a43;
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sg-core-tx b {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: #334e68;
+  line-height: 1.35;
+  white-space: normal;
+  word-break: break-word;
+}
+.sg-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 46px; /* 与图标+间距对齐 */
+  box-sizing: border-box;
+}
+.sg-bar-track {
+  flex: 1;
+  min-width: 0;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(35, 155, 114, 0.14);
+  overflow: hidden;
+}
+.sg-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  min-width: 0;
+  background: #239b72;
+}
+.sg-bar strong {
+  flex: none;
+  min-width: 2.6em;
+  text-align: right;
+  font-size: 12px;
+  font-weight: 800;
+  color: #134e3a;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.sg-list {
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.sg-list li + li {
+  border-top: 1px solid #eef2f6;
+}
+.sg-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 2px 2px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+.sg-row-tx {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sg-row-tx em {
   margin: 0;
   font-style: normal;
   font-size: 13px;
@@ -4926,58 +4848,24 @@ async function offerScience() {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.sg-tx b {
+.sg-row-tx b {
   margin: 0;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   color: #627d98;
-  line-height: 1.3;
-  /* 血压靶值如「< 130/80 mmHg」必须完整展示，禁止省略号截断 */
+  line-height: 1.35;
   white-space: normal;
-  overflow: visible;
   word-break: break-word;
 }
-.sg-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: auto;
-}
-.sg-bar-track {
-  flex: 1;
-  min-width: 0;
-  height: 12px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.72);
-  overflow: hidden;
-}
-.sg-bar-fill {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  min-width: 0;
-}
-.sg-card.role-core .sg-bar-fill {
-  background: linear-gradient(90deg, #1f9d6a 0%, #6fd6a0 100%);
-}
-.sg-card.role-side .sg-bar-fill {
-  background: linear-gradient(90deg, #3b82f6 0%, #93c5fd 100%);
-}
-.sg-bar strong {
+.sg-row-status {
   flex: none;
-  min-width: 3.6em;
-  text-align: right;
+  max-width: 4.5em;
   font-size: 12px;
-  font-weight: 800;
-  color: #102a43;
-  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  color: #627d98;
+  text-align: right;
   white-space: nowrap;
-}
-@media (max-width: 360px) {
-  .sg-duo { gap: 8px; }
-  .sg-card { padding: 10px 8px 8px; }
-  .sg-tx b { font-size: 11px; }
-  .sg-ico { width: 36px; height: 36px; }
+  font-variant-numeric: tabular-nums;
 }
 
 .l2hd .todo-count {
@@ -5109,7 +4997,8 @@ async function offerScience() {
 .todo-cta {
   flex: none;
   height: auto;
-  padding: 5px 12px;
+  min-height: 28px;
+  padding: 4px 10px;
   border: 0;
   border-radius: 999px;
   background: #e8f6f1;
@@ -5133,7 +5022,7 @@ async function offerScience() {
 .todo-cta:not(:disabled):active { transform: scale(0.98); background: #d8f0e6; }
 .todo-done-tag {
   flex: none;
-  height: 30px;
+  height: 28px;
   padding: 0 10px;
   border-radius: 999px;
   background: #e8f6f1;
@@ -5142,6 +5031,7 @@ async function offerScience() {
   font-weight: 700;
   display: inline-flex;
   align-items: center;
+  gap: 4px;
 }
 .todo-meta {
   display: inline-flex;
@@ -5232,16 +5122,19 @@ async function offerScience() {
   border-top: 0;
   border-bottom: 1px solid #eef2f6;
   margin-top: 0;
-  padding: 12px 0;
+  padding: 10px 0;
   gap: 10px;
-  align-items: flex-start;
+  align-items: center;
+  min-height: 0;
 }
 .mode-care .todo:last-of-type { border-bottom: 0; }
 .mode-care .todo .ck-wrap {
-  margin-top: 7px;
+  margin-top: 0;
 }
 .todo-title-row {
-  display: block;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   min-width: 0;
   width: 100%;
 }
@@ -5251,11 +5144,20 @@ async function offerScience() {
   font-size: 14px;
   font-weight: 700;
   color: #102a43;
-  line-height: 1.4;
+  line-height: 1.35;
   white-space: normal;
   overflow: visible;
   text-overflow: unset;
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+.todo-note {
+  display: block;
+  font-style: normal;
+  font-size: 12px;
+  font-weight: 500;
+  color: #829ab1;
+  line-height: 1.35;
 }
 .mode-care .todo .tx {
   flex: 1 1 auto;
@@ -5275,7 +5177,7 @@ async function offerScience() {
   line-clamp: unset;
 }
 .mode-care .todo .tx .todo-meta {
-  margin-top: 4px;
+  margin-top: 3px;
   font-size: 12px;
   font-weight: 500;
   color: #829ab1;
@@ -5286,20 +5188,45 @@ async function offerScience() {
 }
 .mode-care .todo .todo-cta,
 .mode-care .todo .todo-done-tag {
-  margin-top: 4px;
+  margin-top: 0;
+  margin-left: 4px;
   align-self: center;
+  flex-shrink: 0;
+}
+.mode-care .todo-cta {
+  min-height: 28px;
+  padding: 4px 10px;
+}
+/* 已完成：整体仍弱于未完成，但标题/辅助文案加深以保证可读 */
+.mode-care .todo.done {
+  opacity: 1;
+}
+.mode-care .todo.done .record-icon,
+.mode-care .todo.done .ck-wrap {
+  opacity: 0.72;
+}
+.mode-care .todo.done .ck.on {
+  opacity: 1;
 }
 .mode-care .todo.done .tx b,
 .mode-care .todo.done .todo-title-row b {
-  color: #9CA3AF;
+  color: #64748b;
   font-weight: 600;
   text-decoration: line-through;
   opacity: 1;
 }
-.mode-care .todo.done .tx span,
-.mode-care .todo.done .todo-meta {
-  color: #D1D5DB;
+.mode-care .todo.done .todo-note {
+  color: #94a3b8;
   text-decoration: none;
+}
+.mode-care .todo.done .tx span,
+.mode-care .todo.done .tx .todo-meta,
+.mode-care .todo.done .todo-meta-txt {
+  color: #94a3b8;
+  text-decoration: none;
+  opacity: 1;
+}
+.mode-care .todo.done .todo-done-tag {
   opacity: 1;
 }
 .mode-care .ck-wrap {
@@ -5315,7 +5242,8 @@ async function offerScience() {
 }
 .mode-care .todo-cta {
   height: auto;
-  padding: 5px 12px;
+  min-height: 28px;
+  padding: 4px 10px;
   font-size: 12px;
   font-weight: 500;
   background: #e8f6f1;
@@ -5339,23 +5267,28 @@ async function offerScience() {
   stroke: #fff;
 }
 .mode-care .fold {
-  color: #94a3b8;
-  border-top: 0;
-  font-weight: 500;
+  width: 100%;
+  margin: 4px 0 2px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 12px;
+  background: #f3faf7;
+  color: #239b72;
+  font-weight: 700;
   font-size: 13px;
+  font-family: inherit;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 4px;
-  line-height: 1;
-  min-height: 0;
-  padding: 12px 0 8px;
-  margin: 0;
+  line-height: 1.2;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
 .mode-care .fold:hover,
 .mode-care .fold:active {
-  background: transparent;
-  color: #627d98;
+  background: #e8f6f1;
+  color: #134e3a;
 }
 
 .tool-section {

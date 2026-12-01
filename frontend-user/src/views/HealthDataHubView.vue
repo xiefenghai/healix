@@ -501,7 +501,7 @@ const coreCards = computed<CoreCard[]>(() => {
       status: bpHas ? flagStatus(evaluateBloodPressure(Number(sysLast.value), Number(diaLast.value))) : null,
       spark: sparkPath(sys.map((r) => Number(r.value))),
       footer: bpTime ? `最近测量：${formatMeasured(bpTime)}` : '去记录血压',
-      to: '/health/record?metric=BLOOD_PRESSURE_SYS',
+      to: '/health/bp',
     },
     {
       key: 'sugar',
@@ -512,7 +512,7 @@ const coreCards = computed<CoreCard[]>(() => {
       status: gLast ? flagStatus(evaluateGlucose(Number(gLast.value), gLast.extra?.mealContext || null)) : null,
       spark: sparkPath(g.map((r) => Number(r.value))),
       footer: gLast ? `最近测量：${formatMeasured(gLast.recordedAt)}` : '去记录血糖',
-      to: '/health/record?metric=BLOOD_GLUCOSE',
+      to: '/health/glucose',
     },
     {
       key: 'sleep',
@@ -910,11 +910,11 @@ function onDeviceTap() {
 function redirectLegacyMetricQuery(): boolean {
   const q = String(route.query.metric || '').toLowerCase()
   if (q === 'bp' || q === 'blood_pressure') {
-    void router.replace('/health/record?metric=BLOOD_PRESSURE_SYS')
+    void router.replace('/health/bp')
     return true
   }
   if (q === 'sugar' || q === 'glucose' || q === 'blood_glucose') {
-    void router.replace('/health/record?metric=BLOOD_GLUCOSE')
+    void router.replace('/health/glucose')
     return true
   }
   return false
@@ -1115,7 +1115,7 @@ onBeforeUnmount(() => {
         <div class="trend-card">
           <div class="sec-hd tight">
             <h2>健康趋势</h2>
-            <button type="button" class="link" @click="router.push('/health/record?metric=WEIGHT')">
+            <button type="button" class="link" @click="router.push('/health/bmi')">
               查看详情 ›
             </button>
           </div>

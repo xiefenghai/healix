@@ -1,15 +1,19 @@
 /**
  * 首次进入健康助手的同意弹窗（技术方案 §0.3）。
- * 同意后才允许调用会触发模型的接口；同意态按账号 + 政策版本存本地，并尽力上报后端。
+ * 同意后才允许调用会触发模型的接口；同意态按「账号 + 就诊人 + 政策版本」存本地，并必须先上报后端成功。
  */
-import { showConfirmDialog } from 'vant'
+import { showConfirmDialog, showToast } from 'vant'
 import { getToken } from '../../api/http'
+import { currentPatientIdFromToken } from '../patient-context'
 import { postAssistantConsent } from './assistant-api'
 
-/** 政策文案变更时递增，会再次弹窗并写入审计 */
-export const ASSISTANT_POLICY_VERSION = 'assistant-v1'
+/**
+ * 必须与后端 AssistantConstants.POLICY_VERSION 一致。
+ * 旧值 `assistant-v1` 会导致 POST /consent 被拒，本地却已标同意，发消息再被 403。
+ */
+export const ASSISTANT_POLICY_VERSION = '2026-11-29'
 
-function accountKey(): string {
+function accountSub(): string {
   const token = getToken()
   let sub = 'anon'
   try {
@@ -21,12 +25,17 @@ function accountKey(): string {
   } catch {
     /* ignore */
   }
-  return `healix_assistant_consent:${sub}:${ASSISTANT_POLICY_VERSION}`
+  return sub
+}
+
+function consentKey(): string {
+  const peopleId = currentPatientIdFromToken() || 'none'
+  return `healix_assistant_consent:${accountSub()}:${peopleId}:${ASSISTANT_POLICY_VERSION}`
 }
 
 export function hasAssistantConsent(): boolean {
   try {
-    return localStorage.getItem(accountKey()) === '1'
+    return localStorage.getItem(consentKey()) === '1'
   } catch {
     return false
   }
@@ -35,7 +44,16 @@ export function hasAssistantConsent(): boolean {
 /** 后端已记录同意（home 回传）时同步到本地，避免重复弹窗 */
 export function markAssistantConsented() {
   try {
-    localStorage.setItem(accountKey(), '1')
+    localStorage.setItem(consentKey(), '1')
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 本地闸门与后端不一致时清掉，下次发送会再弹确认 */
+export function clearAssistantConsent() {
+  try {
+    localStorage.removeItem(consentKey())
   } catch {
     /* ignore */
   }
@@ -59,10 +77,16 @@ export function ensureAssistantConsent(): Promise<boolean> {
     confirmButtonColor: '#10b981',
     closeOnClickOverlay: false,
   })
-    .then(() => {
-      markAssistantConsented()
-      void postAssistantConsent(ASSISTANT_POLICY_VERSION).catch(() => undefined)
-      return true
+    .then(async () => {
+      try {
+        // 必须先写后端成功再标本地；否则会出现「本地已同意、发消息仍 403」
+        await postAssistantConsent(ASSISTANT_POLICY_VERSION)
+        markAssistantConsented()
+        return true
+      } catch (e) {
+        showToast(e instanceof Error ? e.message : '确认失败，请重试')
+        return false
+      }
     })
     .catch(() => false)
     .finally(() => {

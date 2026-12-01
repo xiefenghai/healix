@@ -2,8 +2,8 @@
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import targetBgImg from '../../assets/images/target-bg.png'
-import RecordEntryLineIcon from '../../shared/RecordEntryLineIcon.vue'
-import type { RecordEntryLineKind } from '../../shared/RecordEntryLineIcon.vue'
+import RecordIcon from '../../shared/RecordIcon.vue'
+import type { RecordIconName } from '../../shared/RecordIcon.vue'
 
 const props = defineProps<{
   items?: any[]
@@ -17,7 +17,7 @@ type GoalKind = 'weight' | 'bp' | 'glucose' | 'sleep' | 'exercise' | 'habit' | '
 type GoalCard = {
   key: string
   kind: GoalKind
-  icon: RecordEntryLineKind
+  icon: RecordIconName
   title: string
   /** 主数值区（含比较符与数字），不含单位 */
   valueMain: string
@@ -55,8 +55,8 @@ function kindOf(item: any): GoalKind {
   return 'other'
 }
 
-/** 与首页「记录入口」同一套切图 */
-function iconOf(kind: GoalKind): RecordEntryLineKind {
+/** 与首页「记录入口」同一套 SVG */
+function iconOf(kind: GoalKind): RecordIconName {
   if (kind === 'weight') return 'weight'
   if (kind === 'bp') return 'blood-pressure'
   if (kind === 'glucose') return 'blood-glucose'
@@ -247,7 +247,7 @@ function parseCurrent(item: any, kind: GoalKind): { label: string; has: boolean 
 /** 仅核心体征保留「去记录」，避免四卡全是催办感 */
 function recordPathOf(kind: GoalKind): string | null {
   if (kind === 'weight') return '/health/bmi'
-  if (kind === 'bp') return '/health/record?metric=BLOOD_PRESSURE_SYS'
+  if (kind === 'bp') return '/health/bp'
   return null
 }
 
@@ -329,7 +329,7 @@ function goRecord(path: string) {
     <div v-else class="goals-grid">
       <article v-for="c in cards" :key="c.key" class="goal-card">
         <div class="goal-ico" aria-hidden="true">
-          <RecordEntryLineIcon :type="c.icon" :size="40" />
+          <RecordIcon :name="c.icon" :size="40" />
         </div>
 
         <em class="goal-name">{{ c.title }}</em>
