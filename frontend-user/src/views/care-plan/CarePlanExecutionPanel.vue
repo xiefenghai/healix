@@ -8,12 +8,14 @@ import {
   carePlanTaskHealthIconType,
   formatCarePlanLabel,
 } from '../../shared/care-plan-labels'
-import { parseGoalMetrics } from '../../shared/care-plan-goal-metrics'
+import { resolveGoalMetrics } from '../../shared/care-plan-goal-metrics'
 import RecordIcon from '../../shared/RecordIcon.vue'
 import type { RecordIconName } from '../../shared/RecordIcon.vue'
 
 const props = defineProps<{
   goalText?: string
+  /** 与方案总览 / 方案目标同源的结构化目标 */
+  goalItems?: any[]
   planTasks?: any[]
 }>()
 
@@ -40,8 +42,8 @@ const filteredTasks = computed(() => {
   return tasks.value.filter((t) => bucketOf(t) === filter.value)
 })
 
-const goalMetrics = computed(() => parseGoalMetrics(props.goalText || ''))
-const hasGoalMetrics = computed(() => goalMetrics.value.length >= 2)
+const goalMetrics = computed(() => resolveGoalMetrics(props.goalItems, props.goalText || ''))
+const hasGoalMetrics = computed(() => goalMetrics.value.length >= 1)
 /** 无法拆成网格时的兜底短句 */
 const goalFallback = computed(() => {
   const raw = String(props.goalText || '').trim()

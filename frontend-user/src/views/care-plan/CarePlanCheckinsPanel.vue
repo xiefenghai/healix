@@ -7,10 +7,19 @@ import {
   formatCarePlanLabel,
 } from '../../shared/care-plan-labels'
 
-const props = defineProps<{
-  rows?: any[]
-  loading?: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    rows?: any[]
+    loading?: boolean
+    /** 每日应完成任务数（启用中的执行任务）；用于完成率分母 */
+    expectedDaily?: number
+    /** 方案生效日起（publishedAt），用于把「近 N 天」裁成真实已运行天数 */
+    planStartedAt?: string | null
+    /** 方案周期天数；分母不超过周期上限 */
+    horizonDays?: number | null
+  }>(),
+  { expectedDaily: 0, planStartedAt: null, horizonDays: null },
+)
 
 const emit = defineEmits<{
   changeRange: [days: 7 | 30 | 90]
@@ -54,15 +63,61 @@ const filteredRows = computed(() => {
     })
 })
 
+/** 今天相对起始日已过的自然日数（含首尾）；无效则 null */
+function elapsedDaysInclusive(startedAt?: string | null): number | null {
+  const ymd = String(startedAt || '').slice(0, 10)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return null
+  const start = new Date(`${ymd}T00:00:00`)
+  if (Number.isNaN(start.getTime())) return null
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  const diff = Math.floor((today.getTime() - start.getTime()) / 86400000) + 1
+  return diff > 0 ? diff : 0
+}
+
+/**
+ * 应统计天数 = min(所选近 N 天, 方案已生效天数, 方案周期天数)。
+ * 例：周期 14 天、每日 9 任务 → 整周期分母 126；近 7 天且已跑满 7 天 → 63。
+ */
+const effectiveDays = computed(() => {
+  let days: number = rangeDays.value
+  const elapsed = elapsedDaysInclusive(props.planStartedAt)
+  if (elapsed != null) days = Math.min(days, elapsed)
+  const horizon = Number(props.horizonDays)
+  if (Number.isFinite(horizon) && horizon > 0) days = Math.min(days, horizon)
+  return Math.max(0, days)
+})
+
+/**
+ * 完成率：分子=时段内 DONE 次数；分母=每日应完成数 × 真实生效天数。
+ * 若无应完成总数（后端只回历史打卡），降级为「累计打卡」，禁止 done/done=100%。
+ */
 const stats = computed(() => {
   const rows = filteredRows.value
   const done = rows.filter((r) => String(r?.status || '').toUpperCase() === 'DONE').length
-  const total = rows.length
-  const pct = total > 0 ? Math.round((done / total) * 100) : 0
-  return { done, total, pct }
+  const daily = Number(props.expectedDaily) || 0
+  const days = effectiveDays.value
+  const expected = daily > 0 && days > 0 ? daily * days : 0
+  if (expected > 0) {
+    const pct = Math.min(100, Math.max(0, Math.round((done / expected) * 100)))
+    return { mode: 'rate' as const, done, total: expected, pct }
+  }
+  return { mode: 'cumulative' as const, done, total: null, pct: null }
 })
 
-const ringDash = computed(() => `${stats.value.pct} 100`)
+/** pathLength=100 时用 dasharray 表达百分比；与 stroke-dashoffset 等价且随 pct 动态变化 */
+const ringDash = computed(() => {
+  if (stats.value.mode !== 'rate' || stats.value.pct == null) return '0 100'
+  const pct = Math.min(100, Math.max(0, stats.value.pct))
+  return `${pct} 100`
+})
+
+const ringAria = computed(() => {
+  if (stats.value.mode === 'rate') {
+    return `完成 ${stats.value.done} / ${stats.value.total}，完成率 ${stats.value.pct}%`
+  }
+  return `累计打卡 ${stats.value.done} 项，近${effectiveDays.value || rangeDays.value}天记录`
+})
 
 function timeText(row: any): string {
   const raw = String(row?.checkedAt || row?.createdAt || row?.updatedAt || '').trim()
@@ -107,7 +162,7 @@ function isDone(row: any) {
       </button>
     </div>
 
-    <div class="stats-card" role="img" :aria-label="`完成 ${stats.done} / ${stats.total}，完成率 ${stats.pct}%`">
+    <div class="stats-card" role="img" :aria-label="ringAria">
       <div class="stats-ring">
         <svg viewBox="0 0 120 120" aria-hidden="true">
           <circle class="track" cx="60" cy="60" r="46" />
@@ -122,8 +177,14 @@ function isDone(row: any) {
           />
         </svg>
         <div class="stats-mid">
-          <strong>{{ stats.done }} <small>/ {{ stats.total }}</small></strong>
-          <span>完成率 {{ stats.pct }}%</span>
+          <template v-if="stats.mode === 'rate'">
+            <strong>{{ stats.done }} <small>/ {{ stats.total }}</small></strong>
+            <span>完成率 {{ stats.pct }}%</span>
+          </template>
+          <template v-else>
+            <strong>累计打卡 {{ stats.done }} 项</strong>
+            <span>近{{ effectiveDays || rangeDays }}天记录</span>
+          </template>
         </div>
       </div>
     </div>

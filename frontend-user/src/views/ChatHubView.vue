@@ -10,12 +10,19 @@ import PatientCapsuleBar from '../shared/PatientCapsuleBar.vue'
 import ChatMessageBubble from '../shared/care-chat/ChatMessageBubble.vue'
 import { parseMetricSummary } from '../shared/care-chat/parse-metric-summary'
 import type { ChatRenderKind } from '../shared/care-chat/types'
-import healixCoachDefaultAvatar from '../assets/avatars/healix-coach-default.png'
+import { HealthManagerAvatar, HealthManagerInfo } from '../shared/health-manager'
+import type { HealthManagerPresence } from '../shared/health-manager'
 import {
   abnormalLabel,
   evaluateGlucose,
   isAbnormal,
 } from '../shared/metric-ranges'
+import {
+  bumpViewportAfterKeyboard,
+  getKeyboardInset,
+  onKeyboardInsetChange,
+} from '../shared/app-viewport'
+import { CARE_CHAT_PREFILL_KEY } from '../shared/assistant/assistant-care-cta'
 
 type InboxSeg = 'threads' | 'notices'
 
@@ -124,23 +131,15 @@ const honorific = computed(() => {
   return n || '朋友'
 })
 
-/** 与首页同一默认职业头像资源；远端 URL 暂无时回退本地图，不另造图 */
-const COACH_AVATAR_DEFAULT = healixCoachDefaultAvatar
+/** 健管师真实头像 URL；空则 Avatar 组件回退默认图（现网暂未接线） */
 const careManagerAvatarUrl = ref('')
-const coachAvatarBroken = ref(false)
-const coachAvatarSrc = computed(() => {
-  if (coachAvatarBroken.value) return COACH_AVATAR_DEFAULT
-  return careManagerAvatarUrl.value.trim() || COACH_AVATAR_DEFAULT
-})
-function onCoachAvatarError() {
-  if (!coachAvatarBroken.value) coachAvatarBroken.value = true
-}
-watch(careManagerAvatarUrl, () => {
-  coachAvatarBroken.value = false
-})
 
 const careUnread = computed(() =>
   threads.value.reduce((n, t) => n + (t.patientUnreadCount || 0), 0),
+)
+
+const managerPresence = computed<HealthManagerPresence>(() =>
+  careUnread.value > 0 ? 'unread' : 'online',
 )
 const noticeUnread = computed(() => notices.value.filter((n) => n.unread).length)
 const chatUnread = computed(() => careUnread.value)
@@ -816,22 +815,39 @@ async function bootstrapInbox() {
   }
 }
 
-/** 键盘弹出：用 visualViewport 压缩页面高度，避免输入区被挡 */
-const keyboardOffset = ref(0)
-function syncKeyboardOffset() {
-  const vv = window.visualViewport
-  if (!vv) {
-    keyboardOffset.value = 0
-    return
-  }
-  const inset = Math.max(0, window.innerHeight - vv.height - vv.offsetTop)
-  keyboardOffset.value = inset > 48 ? inset : 0
+/** 键盘：壳层已按 visualViewport 钉住；弹出时滚消息到底 */
+let stopKeyboardWatch: (() => void) | null = null
+let prevKeyboardInset = 0
+
+function onComposerFocus() {
+  bumpViewportAfterKeyboard()
+  window.setTimeout(() => {
+    window.scrollTo(0, 0)
+    document.documentElement.scrollTop = 0
+    document.body.scrollTop = 0
+    const body = document.querySelector('.page-body') as HTMLElement | null
+    if (body) body.scrollTop = 0
+    void scrollBottom(true)
+  }, 50)
 }
 
 onMounted(async () => {
-  window.visualViewport?.addEventListener('resize', syncKeyboardOffset)
-  window.visualViewport?.addEventListener('scroll', syncKeyboardOffset)
-  syncKeyboardOffset()
+  prevKeyboardInset = getKeyboardInset()
+  stopKeyboardWatch = onKeyboardInsetChange(() => {
+    const v = getKeyboardInset()
+    if (v > 0 && v !== prevKeyboardInset) void scrollBottom(true)
+    prevKeyboardInset = v
+  })
+
+  try {
+    const prefill = sessionStorage.getItem(CARE_CHAT_PREFILL_KEY)
+    if (prefill) {
+      draft.value = prefill
+      sessionStorage.removeItem(CARE_CHAT_PREFILL_KEY)
+    }
+  } catch {
+    /* ignore */
+  }
 
   const auto = route.query.contact === '1' || route.query.contact === 'true'
   if (auto) {
@@ -861,13 +877,9 @@ watch(
   },
 )
 
-watch(keyboardOffset, async (v, prev) => {
-  if (v > 0 && v !== prev) await scrollBottom(true)
-})
-
 onBeforeUnmount(() => {
-  window.visualViewport?.removeEventListener('resize', syncKeyboardOffset)
-  window.visualViewport?.removeEventListener('scroll', syncKeyboardOffset)
+  stopKeyboardWatch?.()
+  stopKeyboardWatch = null
   scheduleReload.cancel()
   stopRealtime()
 })
@@ -877,7 +889,6 @@ onBeforeUnmount(() => {
   <div
     class="page"
     :class="[inCare ? 'mode-care' : 'mode-free', { inbox: inboxMode }]"
-    :style="{ '--kb-offset': keyboardOffset + 'px' }"
   >
     <PatientCapsuleBar
       v-if="inboxMode"
@@ -1003,23 +1014,20 @@ onBeforeUnmount(() => {
         <section v-if="inCare" class="top-card-wrap">
           <div class="top-card care">
             <div class="manager">
-              <div class="avatar-wrap">
-                <div class="avatar">
-                  <img
-                    class="avatar-img"
-                    :src="coachAvatarSrc"
-                    alt=""
-                    @error="onCoachAvatarError"
-                  />
-                </div>
-                <span class="online" :class="{ unread: careUnread > 0 }" title="在线状态" />
-              </div>
+              <HealthManagerAvatar
+                :src="careManagerAvatarUrl"
+                :size="48"
+                show-status
+                :status="managerPresence"
+              />
               <div class="meta">
-                <div class="name-row">
-                  <strong>{{ managerName }}</strong>
-                  <span class="tag">专属健管师</span>
-                </div>
-                <p>{{ careStatusLine }}</p>
+                <HealthManagerInfo
+                  class="manager-info"
+                  density="compact"
+                  :name="managerName"
+                  tag="专属健管师"
+                  :subtitle="careStatusLine"
+                />
               </div>
             </div>
             <button type="button" class="plan-btn" @click="router.push('/care-plan')">
@@ -1072,7 +1080,7 @@ onBeforeUnmount(() => {
           <template v-if="inCare">
             <div v-if="glucoseWarn" class="msg theirs insight">
               <div class="face">
-                <img class="face-img" :src="coachAvatarSrc" alt="" @error="onCoachAvatarError" />
+                <HealthManagerAvatar :src="careManagerAvatarUrl" :size="32" />
               </div>
               <div class="struct warn">
                 <div class="struct-hd">
@@ -1090,7 +1098,7 @@ onBeforeUnmount(() => {
 
             <div v-if="followupPending > 0 && !followupDoneLocal" class="msg theirs insight">
               <div class="face">
-                <img class="face-img" :src="coachAvatarSrc" alt="" @error="onCoachAvatarError" />
+                <HealthManagerAvatar :src="careManagerAvatarUrl" :size="32" />
               </div>
               <div class="struct">
                 <div class="struct-hd">
@@ -1117,12 +1125,10 @@ onBeforeUnmount(() => {
                 ]"
               >
                 <div v-if="!row.isMine" class="face" :class="{ ghost: !row.showFace }">
-                  <img
+                  <HealthManagerAvatar
                     v-if="row.showFace"
-                    class="face-img"
-                    :src="coachAvatarSrc"
-                    alt=""
-                    @error="onCoachAvatarError"
+                    :src="careManagerAvatarUrl"
+                    :size="32"
                   />
                 </div>
                 <ChatMessageBubble
@@ -1209,6 +1215,7 @@ onBeforeUnmount(() => {
             maxlength="2000"
             placeholder="输入消息…"
             :disabled="inCare ? !canSend || sending : freeReplying"
+            @focus="onComposerFocus"
             @keydown.enter.exact.prevent="handleSend"
           />
           <button
@@ -1238,7 +1245,6 @@ onBeforeUnmount(() => {
   --hx-line: #e2e8f0;
   --hx-card-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
   --hx-card-radius: 14px;
-  --kb-offset: 0px;
   /* Dock 已在 App 文档流底部，沟通页不再为 fixed 底栏预留空白 */
   --dock-space: 0px;
   height: 100%;
@@ -1247,10 +1253,8 @@ onBeforeUnmount(() => {
   flex-direction: column;
   overflow: hidden;
   padding: 0;
-  padding-bottom: var(--kb-offset);
   background: #f3f6f9;
   box-sizing: border-box;
-  transition: padding-bottom 0.12s ease;
 }
 .page.inbox {
   overflow-y: auto;
@@ -1417,21 +1421,17 @@ onBeforeUnmount(() => {
   font-weight: 700;
   color: var(--hx-ink);
 }
-.tag {
-  font-size: 10px;
-  font-weight: 700;
-  padding: 1px 6px;
-  border-radius: 999px;
+.manager-info :deep(.hm-name) {
+  font-size: 14px;
+}
+.manager-info :deep(.hm-tag) {
   background: #ecfdf5;
   color: #059669;
 }
-.meta p {
-  margin: 1px 0 0;
+.manager-info :deep(.hm-sub) {
   font-size: 11px;
   color: #94a3b8;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  font-weight: 500;
 }
 .plan-btn {
   flex: none;
@@ -1575,7 +1575,7 @@ onBeforeUnmount(() => {
 }
 .msg {
   display: flex;
-  align-items: flex-end;
+  align-items: flex-start;
   gap: 8px;
   margin-bottom: 10px;
 }
@@ -1595,13 +1595,38 @@ onBeforeUnmount(() => {
 .msg.mine {
   justify-content: flex-end;
 }
+/* 免费模式本地气泡：与 ChatMessageBubble 对齐 */
+.msg .bubble {
+  max-width: 70%;
+  padding: 10px 14px;
+  border-radius: 16px;
+  border-top-left-radius: 6px;
+  background: #fff;
+  border: 1px solid #eef2f7;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  box-sizing: border-box;
+}
+.msg.mine .bubble {
+  border-top-left-radius: 16px;
+  border-top-right-radius: 6px;
+  background: #eff6ff;
+  border-color: #dbeafe;
+}
+.msg .bubble-text {
+  font-size: 14px;
+  color: #1e293b;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 .face {
   flex: none;
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
+  margin-top: 1px; /* 与气泡首行（姓名/时间）视觉齐平 */
   border-radius: 999px;
-  overflow: hidden;
-  background: #e6f4ff;
+  overflow: visible;
+  background: transparent;
 }
 .face-img {
   width: 100%;
@@ -1618,8 +1643,8 @@ onBeforeUnmount(() => {
   font-size: 9px;
 }
 .struct {
-  max-width: 78%;
-  padding: 11px 12px;
+  max-width: 70%;
+  padding: 10px 14px;
   border-radius: 16px;
   border-top-left-radius: 6px;
   background: #fff;
@@ -1698,28 +1723,31 @@ onBeforeUnmount(() => {
 }
 
 .jump-bottom {
-  position: absolute;
-  left: 50%;
-  bottom: 10px;
-  transform: translateX(-50%);
-  z-index: 4;
+  position: fixed;
+  right: 20px;
+  bottom: 160px;
+  left: auto;
+  transform: none;
+  z-index: 50;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   border: 0;
   border-radius: 999px;
-  padding: 6px 12px;
-  background: rgba(15, 23, 42, 0.78);
+  padding: 4px 10px;
+  background: rgba(15, 23, 42, 0.72);
   color: #fff;
   font-size: 12px;
   font-weight: 600;
   font-family: inherit;
+  line-height: 1.2;
   cursor: pointer;
-  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.18);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.16);
+  -webkit-tap-highlight-color: transparent;
 }
 .jump-bottom svg {
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
   fill: none;
   stroke: currentColor;
   stroke-width: 2.2;
@@ -1729,9 +1757,13 @@ onBeforeUnmount(() => {
 
 .composer-wrap {
   flex: none;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 20;
   border-top: 1px solid #e8eef4;
   background: #fff;
-  padding: 8px 12px 10px;
+  padding: 8px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+  box-sizing: border-box;
 }
 .quick {
   display: flex;
@@ -1802,21 +1834,21 @@ onBeforeUnmount(() => {
   width: 40px;
   height: 40px;
   border: 0;
-  border-radius: 999px;
-  background: #cbd5e1;
+  border-radius: 50%;
+  background-color: #10b981;
   color: #fff;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
   padding: 0;
-  transition: background 0.15s ease, transform 0.12s ease;
-}
-.send:disabled {
-  opacity: 1;
-  cursor: default;
+  opacity: 0.6;
+  box-shadow: 0 2px 8px rgba(16, 185, 129, 0.28);
+  transition: opacity 0.15s ease, transform 0.12s ease, box-shadow 0.15s ease;
 }
 .send.on:not(:disabled) {
-  background: var(--hx-brand);
+  opacity: 1;
+  box-shadow: 0 4px 12px rgba(16, 185, 129, 0.36);
 }
 .send:not(:disabled):active {
   transform: scale(0.94);

@@ -51,6 +51,13 @@ public final class AssistantActionCatalog {
             }
             case MEDICATION -> out.add(new ActionDto("查看用药", "/medications"));
             case SERVICE -> out.add(inCare ? new ActionDto("联系健管师", "/chat") : new ActionDto("了解健管服务", "/join"));
+            case CAPABILITY -> {
+                out.add(new ActionDto("查看健康数据", "/health"));
+                out.add(new ActionDto("去记录", "/record-hub"));
+                if (inCare) {
+                    out.add(new ActionDto("查看健康方案", "/care-plan"));
+                }
+            }
             case BLOCKED -> {
                 if (inCare) {
                     out.add(new ActionDto("联系健管师", "/chat"));

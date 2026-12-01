@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { showToast } from 'vant'
 import { useRoute, useRouter } from 'vue-router'
+import { api } from '../../api/http'
 import { currentPatientIdFromToken } from '../../shared/patient-context'
 import { patientStore } from '../../shared/patient-store'
 import AssistantComposer from '../../shared/assistant/AssistantComposer.vue'
@@ -115,6 +116,7 @@ function mapHistory(list: AssistantHistoryMessage[]): ChatMsg[] {
       role: 'ASSISTANT',
       status: failed ? 'FAILED' : m.status,
       content: failed ? '' : m.content,
+      intent: m.intent,
       actions: m.actions,
       errorText: failed ? m.errorCode === 'GROUNDING_FAIL' ? '回答未通过数据核对，请重试' : undefined : undefined,
       retryable: failed && !!clientMsgId && !!lastUser,
@@ -187,6 +189,7 @@ function pushLocal(role: 'USER' | 'ASSISTANT', status: ChatMsg['status'], conten
 function failMsg(m: ChatMsg, text?: string) {
   m.status = 'FAILED'
   m.content = ''
+  m.intent = undefined
   m.actions = undefined
   m.errorText = text || FAIL_DEFAULT
   m.retryable = !!m.retry
@@ -242,6 +245,7 @@ async function send(
     clientMsgId = retryTarget.retry.clientMsgId
     asst.status = 'STREAMING'
     asst.content = ''
+    asst.intent = undefined
     asst.errorText = undefined
     asst.actions = undefined
     asst.retryable = false
@@ -286,6 +290,7 @@ async function send(
           }
           asst.content = final
           asst.status = d.status === 'BLOCKED' ? 'BLOCKED' : 'COMPLETED'
+          asst.intent = d.intent
           asst.actions = d.actions
           asst.errorText = undefined
           scrollBottom()
@@ -332,7 +337,7 @@ function onComposerSend(text: string) {
 }
 
 function onTopic(topic: AssistantTopic) {
-  const preset = presetForTopic(topic)
+  const preset = presetForTopic(topic, patientStore.state.inCare)
   if (!preset) {
     // 「其他健康问题」：只进入对话，由用户自行输入
     return
@@ -350,7 +355,16 @@ function retryLast() {
   if (last) retryMessage(last)
 }
 
-function onAction(path: string) {
+async function onAction(path: string) {
+  if (path === '/chat') {
+    try {
+      await api('/api/c/v1/care-chat/contact', { method: 'POST' })
+      await router.push('/chat')
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : '暂时无法联系，请稍后再试')
+    }
+    return
+  }
   if (isAllowedAssistantPath(path)) void router.push(path)
 }
 
@@ -388,7 +402,7 @@ async function consumeEntry() {
   const topicQ = Array.isArray(raw) ? raw[0] : raw
   if (isAssistantTopic(topicQ)) {
     await router.replace({ path: '/assistant/chat' })
-    const preset = presetForTopic(topicQ)
+    const preset = presetForTopic(topicQ, patientStore.state.inCare)
     if (preset) void send(preset, topicQ)
     return
   }
@@ -474,7 +488,12 @@ function goBack() {
 
         <template v-else-if="isEmpty">
           <AssistantWelcome :name="patientStore.state.name" />
-          <QuickTopics variant="grid" :disabled="sending" @select="onTopic" />
+          <QuickTopics
+            variant="grid"
+            :disabled="sending"
+            :in-care="patientStore.state.inCare"
+            @select="onTopic"
+          />
         </template>
 
         <div v-else class="msgs">
@@ -485,6 +504,7 @@ function goBack() {
             v-for="m in messages"
             :key="m.key"
             :message="m"
+            :in-care="patientStore.state.inCare"
             @retry="retryMessage(m)"
             @action="onAction"
           />
@@ -497,6 +517,7 @@ function goBack() {
           v-model="draft"
           :sending="sending"
           :failed="lastFailedRetryable"
+          placeholder="继续追问健康问题..."
           @send="onComposerSend"
           @retry="retryLast"
         />
@@ -510,9 +531,13 @@ function goBack() {
 .chat-root {
   display: flex;
   flex-direction: column;
+  /* 无 Dock：高度 + 顶偏移跟随 visualViewport，键盘弹出时不整页乱顶 */
   height: var(--hx-app-height, 100dvh);
   min-height: 0;
   overflow: hidden;
+  box-sizing: border-box;
+  transform: translate3d(0, var(--hx-vv-top, 0px), 0);
+  transform-origin: top center;
 }
 .nav {
   flex: none;
@@ -658,15 +683,24 @@ function goBack() {
 }
 .bottom {
   flex: none;
+  z-index: 5;
   background: var(--as-card);
+  border-top: 1px solid var(--as-line);
+  box-shadow: 0 -4px 16px rgba(16, 42, 67, 0.04);
 }
 .bottom :deep(.topics.strip) {
-  padding: 8px 0 8px;
-  background: var(--as-page);
+  padding: 8px 0 4px;
+  background: var(--as-card);
 }
 .bottom :deep(.composer-wrap) {
   /* 底部安全区由下方免责声明承担，避免叠两次 */
   padding-bottom: 6px;
+  background: var(--as-card);
+}
+.bottom :deep(.composer-wrap .send),
+.bottom :deep(.composer-wrap .send.on) {
+  background: #239b72;
+  color: #fff;
 }
 .disclaimer {
   margin: 0;

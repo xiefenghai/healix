@@ -15,6 +15,7 @@ import org.springframework.util.StringUtils;
 /**
  * 输出校验：现有 SafetyValidator 链 + 诊断/调药句式 + 数字接地。
  * 接地失败 → 整轮 FAILED（v0.1.1），不伪造成功气泡。
+ * 否定语境（不能/禁止/无法…）下的禁词不触发 PHRASE_BLOCK，避免模型拒答话术被二次误拦。
  */
 @Component
 @RequiredArgsConstructor
@@ -36,6 +37,11 @@ public class AssistantReplyGuard {
     private static final Pattern BAD_DX = Pattern.compile("(确诊|诊断为|你得了|患上了|判定为)"); // sensitive-ok: 输出拦截
     private static final Pattern BAD_MED = Pattern.compile("(停药|停服|换药|把剂量|加量|减量|改成每天)");
 
+    /** 匹配禁词前若出现这些否定前缀，视为安全拒答说明，不整段替换。 */
+    private static final String[] NEGATION_PREFIXES = {
+        "不能", "不可以", "无法", "不会", "不要", "禁止", "勿", "别", "拒绝", "无法提供", "不能提供"
+    };
+
     /** 允许出现、不必落在事实表里的数字（天数窗、完成比等由调用方再补白名单）。 */
     private static final Set<String> ALWAYS_OK = Set.of(
             "7", "14", "30", "90", "24", "60", "100", "0", "1", "2", "3", "4", "5", "6", "8", "9", "10", "12");
@@ -47,7 +53,7 @@ public class AssistantReplyGuard {
             return new Result(Outcome.GROUNDING_FAIL, "", AssistantConstants.SAFETY_GROUNDING_FAIL);
         }
         String afterSafety = safetyValidator.validate(tenantId, peopleId, draft);
-        if (BAD_DX.matcher(afterSafety).find() || BAD_MED.matcher(afterSafety).find()) {
+        if (hasActiveForbiddenPhrase(afterSafety)) {
             return new Result(
                     Outcome.PHRASE_BLOCK,
                     "这部分我不能直接下结论或调整用药。建议你查看已有记录，或联系健管师 / 线下就医。",
@@ -57,6 +63,35 @@ public class AssistantReplyGuard {
             return new Result(Outcome.GROUNDING_FAIL, "", AssistantConstants.SAFETY_GROUNDING_FAIL);
         }
         return new Result(Outcome.OK, afterSafety, AssistantConstants.SAFETY_NONE);
+    }
+
+    /** 禁词命中且前缀非否定时，才判定为违规处方/诊断句。 */
+    static boolean hasActiveForbiddenPhrase(String text) {
+        if (!StringUtils.hasText(text)) {
+            return false;
+        }
+        return hasActiveMatch(text, BAD_DX) || hasActiveMatch(text, BAD_MED);
+    }
+
+    private static boolean hasActiveMatch(String text, Pattern pattern) {
+        Matcher m = pattern.matcher(text);
+        while (m.find()) {
+            if (!isNegated(text, m.start())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isNegated(String text, int matchStart) {
+        int from = Math.max(0, matchStart - 12);
+        String prefix = text.substring(from, matchStart);
+        for (String neg : NEGATION_PREFIXES) {
+            if (prefix.contains(neg)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean groundingOk(String text, AssistantFactSheet sheet) {

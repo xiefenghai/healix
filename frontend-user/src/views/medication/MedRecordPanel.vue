@@ -153,7 +153,7 @@ defineExpose({ reload: load })
   padding: 48px 0;
 }
 .card {
-  margin: 12px 16px 0;
+  margin: 12px 0 0;
   padding: 14px 16px;
   border-radius: var(--hx-r-lg);
   background: var(--hx-card);

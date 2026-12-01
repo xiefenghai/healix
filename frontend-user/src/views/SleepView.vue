@@ -6,6 +6,9 @@ import { api } from '../api/http'
 import { addDays, ymd } from '../shared/diet'
 import DailyTrendChart from '../shared/DailyTrendChart.vue'
 import { lastNDays, parseYmd, type TrendBar } from '../shared/daily-trend'
+import RecordPageShell from '../shared/RecordPageShell.vue'
+import sleepArt from '../assets/images/record/sleep-art.png'
+import leafArt from '../assets/images/record/leaf-art.png'
 
 interface SleepSegment {
   id: string
@@ -351,8 +354,17 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="page">
-    <van-nav-bar title="睡眠记录" left-arrow fixed placeholder :border="false" @click-left="router.back()" />
+  <RecordPageShell
+    title="睡眠记录"
+    headline="记录睡眠"
+    subtitle="关注睡眠质量，助力健康管理"
+    :art-src="sleepArt"
+    :deco-src="leafArt"
+    :show-history="false"
+    active-type="sleep"
+    :is-dirty="formOpen"
+    @back="router.back()"
+  >
     <van-loading v-if="loading && !day" vertical class="loading">加载中</van-loading>
     <template v-else-if="day">
       <div class="day-switch">
@@ -481,26 +493,10 @@ onMounted(load)
         @cancel="timePickerOpen = false"
       />
     </van-popup>
-  </div>
+  </RecordPageShell>
 </template>
 
 <style scoped>
-.page {
-  min-height: 100vh;
-  background: var(--hx-bg);
-  padding-bottom: calc(32px + env(safe-area-inset-bottom, 0px));
-}
-:deep(.van-nav-bar) {
-  background: rgba(255, 255, 255, 0.86);
-  backdrop-filter: blur(10px);
-}
-:deep(.van-nav-bar__title) {
-  font-weight: 800;
-  color: var(--hx-text);
-}
-:deep(.van-nav-bar .van-icon) {
-  color: #1677ff;
-}
 .loading {
   padding: 48px 0;
 }
@@ -508,7 +504,7 @@ onMounted(load)
   display: flex;
   gap: 6px;
   overflow-x: auto;
-  padding: 12px 16px 0;
+  padding: 0 0 4px;
   -webkit-overflow-scrolling: touch;
 }
 .day-switch button {
@@ -527,11 +523,12 @@ onMounted(load)
   color: #fff;
 }
 .card {
-  margin: 12px 16px 0;
-  padding: 18px 16px;
+  margin: 12px 0 0;
+  padding: 16px;
   border-radius: 16px;
-  background: #fff;
-  box-shadow: var(--hx-card-shadow);
+  background: #f7fbf9;
+  border: 1px solid #e6eef5;
+  box-shadow: none;
 }
 .hero-head {
   display: flex;

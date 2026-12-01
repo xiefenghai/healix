@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { showToast } from 'vant'
 import { api } from '../api/http'
 import { heartRateRefText, parseMetricInput, vitalPlausibilityError } from '../shared/metric-ranges'
+import RecordTypeSwitcher from '../shared/RecordTypeSwitcher.vue'
 import '../styles/record-form-page.css'
 
 const router = useRouter()
@@ -15,6 +16,7 @@ const heartRate = ref('')
 const recordedAt = ref(nowLocalInput())
 const hrTouched = ref(false)
 const submitTried = ref(false)
+const isDirty = computed(() => heartRate.value.trim() !== '')
 
 const recordTimeMinDate = new Date(new Date().getFullYear() - 2, 0, 1)
 const recordTimeMaxDate = new Date(new Date().getFullYear() + 1, 11, 31)
@@ -137,6 +139,7 @@ async function save() {
   <div class="rfp-page">
     <header class="rfp-nav">
       <van-nav-bar title="记录心率" left-arrow :border="false" @click-left="goBack" />
+      <RecordTypeSwitcher :is-dirty="isDirty" />
     </header>
 
     <div class="rfp-main">

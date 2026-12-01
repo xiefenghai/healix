@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import coachAvatar from '../../assets/avatars/healix-coach-default.png'
+import {
+  ContactHealthManagerButton,
+  HealthManagerAvatar,
+  HealthManagerInfo,
+} from '../health-manager'
 import type { AssistantServiceEntry } from './assistant-api'
 
 const props = defineProps<{
@@ -30,138 +34,86 @@ const careCta = computed(() => props.service?.ctaLabel?.trim() || '联系健管�
 </script>
 
 <template>
-  <section v-if="status === 'loading'" class="card skel" aria-busy="true" aria-label="加载中">
-    <i class="as-skel a" />
-    <div class="m"><i class="as-skel b" /><i class="as-skel c" /></div>
-  </section>
+  <section v-if="status === 'loading'" class="wrap skel" aria-busy="true" aria-label="加载中" />
 
-  <section v-else-if="mode === 'care'" class="card" aria-label="专属服务">
+  <section v-else-if="mode === 'care'" class="wrap care" aria-label="专属服务">
     <div class="row">
-      <img class="avatar" :src="coachAvatar" alt="" />
-      <div class="mid">
-        <div class="nm">
-          <b>{{ careName }}</b>
-          <span class="tag">人工服务</span>
-        </div>
-        <p class="sub">{{ careSub }}</p>
-      </div>
-      <button type="button" class="act" :disabled="contacting" @click="emit('contact')">
-        {{ contacting ? '打开中…' : careCta }}
+      <HealthManagerAvatar :size="44" />
+      <HealthManagerInfo
+        class="mid"
+        density="compact"
+        :name="careName"
+        tag="人工服务"
+        :subtitle="careSub"
+      />
+      <div class="cta-wrap">
+        <ContactHealthManagerButton
+          :label="careCta"
+          :loading="contacting"
+          variant="solid"
+          size="sm"
+          @click="emit('contact')"
+        />
         <i v-if="unread > 0 && !contacting" class="badge">{{ unread > 99 ? '99+' : unread }}</i>
-      </button>
+      </div>
     </div>
-    <p class="hint">与健管师的沟通是人工服务，不会附带你和健康助手的对话内容。</p>
   </section>
 
-  <section v-else-if="mode === 'free'" class="card free" aria-label="专属服务">
-    <div class="row">
-      <span class="ico" aria-hidden="true">
-        <svg viewBox="0 0 24 24">
-          <path d="M12 3l7 3v5c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6l7-3z" />
-          <path d="M9 12l2 2 4-4" />
+  <section v-else-if="mode === 'free'" class="wrap free" aria-label="专属服务">
+    <div class="free-row">
+      <span class="clip" aria-hidden="true">
+        <svg viewBox="0 0 48 48" fill="none">
+          <rect x="10" y="8" width="22" height="30" rx="4" fill="#fff" stroke="#a7f3d0" stroke-width="1.5" />
+          <rect x="15" y="5" width="12" height="6" rx="2" fill="#6ee7b7" />
+          <path d="M16 20h10M16 25h10M16 30h7" stroke="#10b981" stroke-width="2" stroke-linecap="round" />
+          <circle cx="33" cy="33" r="9" fill="#10b981" />
+          <path
+            d="M33 28.8c-1.7-1.6-4.2.1-4.2 2.2 0 2.6 4.2 5.2 4.2 5.2s4.2-2.6 4.2-5.2c0-2.1-2.5-3.8-4.2-2.2z"
+            fill="#fff"
+          />
         </svg>
       </span>
-      <div class="mid">
-        <div class="nm"><b>需要更专业的健康管理？</b></div>
-        <p class="sub">加入机构健管服务，获得专属健管师陪伴。</p>
+      <div class="free-tx">
+        <b>需要更专业的健康管理服务？</b>
+        <p>加入健康管理服务，获得专属健管师服务</p>
       </div>
-      <button type="button" class="act" @click="emit('join')">立即加入 ›</button>
+      <button type="button" class="join" @click="emit('join')">立即加入 ›</button>
     </div>
   </section>
 </template>
 
 <style scoped>
-.card {
-  margin: 12px var(--as-gutter) 0;
+.wrap {
+  margin: 14px var(--as-gutter, 16px) 0;
+  border-radius: 16px;
+  overflow: hidden;
+}
+.wrap.skel {
+  height: 88px;
+  background: #e9eef2;
+}
+.care {
   padding: 14px 16px;
-  border-radius: var(--as-radius);
-  background: var(--as-card);
-  box-shadow: var(--as-elev);
+  background: #fff;
+  border: 1px solid #edf1f5;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
 }
 .row {
   display: flex;
   align-items: center;
   gap: 12px;
 }
-.avatar {
-  flex: none;
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
-  object-fit: cover;
-  background: var(--as-brand-soft);
-}
-.ico {
-  flex: none;
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
-  display: grid;
-  place-items: center;
-  background: var(--as-accent-soft);
-  color: var(--as-accent);
-}
-.ico svg {
-  width: 22px;
-  height: 22px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.8;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
 .mid {
   flex: 1;
   min-width: 0;
 }
-.nm {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.mid :deep(.hm-tag) {
+  background: var(--as-brand-soft, #e8f7f1);
+  color: var(--as-brand-deep, #1a7a58);
 }
-.nm b {
-  font-size: 15px;
-  font-weight: 800;
-  color: var(--as-ink);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.tag {
-  flex: none;
-  padding: 0 6px;
-  border-radius: 6px;
-  background: var(--as-brand-soft);
-  color: var(--as-brand-deep);
-  font-size: 11px;
-  font-weight: 700;
-}
-.sub {
-  margin: 2px 0 0;
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--as-muted);
-}
-.act {
+.cta-wrap {
   position: relative;
   flex: none;
-  height: 34px;
-  padding: 0 14px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--as-brand);
-  color: #fff;
-  font-size: 13px;
-  font-weight: 700;
-  cursor: pointer;
-}
-.act.ghost {
-  background: var(--as-accent-soft);
-  color: var(--as-accent);
-}
-.act:disabled {
-  opacity: 0.6;
-  cursor: default;
 }
 .badge {
   position: absolute;
@@ -171,43 +123,64 @@ const careCta = computed(() => props.service?.ctaLabel?.trim() || '联系健管�
   height: 16px;
   padding: 0 4px;
   border-radius: 8px;
-  background: var(--as-danger);
+  background: var(--as-danger, #e0435a);
   color: #fff;
   font-size: 10px;
   font-style: normal;
   line-height: 16px;
   text-align: center;
 }
-.hint {
-  margin: 10px 0 0;
-  padding-top: 10px;
-  border-top: 1px solid var(--as-line);
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--as-muted);
+
+.free {
+  padding: 14px 14px 14px 12px;
+  background: linear-gradient(105deg, #d1fae5 0%, #ecfdf5 48%, #f0fdf4 100%);
+  border: 1px solid rgba(16, 185, 129, 0.12);
 }
-.card.skel {
+.free-row {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
-.skel .a {
+.clip {
   flex: none;
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
+  width: 48px;
+  height: 48px;
 }
-.skel .m {
+.clip svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.free-tx {
   flex: 1;
-  display: grid;
-  gap: 8px;
+  min-width: 0;
 }
-.skel .b {
-  height: 14px;
-  width: 50%;
+.free-tx b {
+  display: block;
+  font-size: 14px;
+  font-weight: 800;
+  color: #065f46;
+  line-height: 1.35;
 }
-.skel .c {
-  height: 12px;
-  width: 80%;
+.free-tx p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #047857;
+}
+.join {
+  flex: none;
+  height: 34px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: #239b72;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  font-family: inherit;
+  box-shadow: 0 4px 12px rgba(35, 155, 114, 0.28);
 }
 </style>

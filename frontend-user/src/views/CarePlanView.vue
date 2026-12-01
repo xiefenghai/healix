@@ -14,6 +14,7 @@ import {
 } from '../shared/care-plan-labels'
 import { printCarePlan } from '../shared/care-plan-print'
 import { patientDietNoteLines } from '../shared/care-plan-diet-notes'
+import { alignGoalNarrative } from '../shared/care-plan-goal-metrics'
 import ScienceSheet from '../shared/ScienceSheet.vue'
 import { claimScienceOffer, type ScienceToday } from '../shared/science'
 import CarePlanOverviewCard from './care-plan/CarePlanOverviewCard.vue'
@@ -144,16 +145,12 @@ const todayDone = computed(() => {
   return todayTasks.value.filter((t: any) => t.checkinStatus === 'DONE').length
 })
 
-/** B 端目标摘要 goalSummary */
+/** B 端目标摘要：展示前用结构化 phaseGoals 校正体重/血压，避免页间打架 */
 const goalText = computed(() => {
-  if (viewingHistoryDetail.value) {
-    return (
-      historyDetail.value?.goalSummary ||
-      (exercise.value.goal as string) ||
-      ''
-    )
-  }
-  return overview.value?.plan?.goalSummary || (exercise.value.goal as string) || ''
+  const raw = viewingHistoryDetail.value
+    ? historyDetail.value?.goalSummary || (exercise.value.goal as string) || ''
+    : overview.value?.plan?.goalSummary || (exercise.value.goal as string) || ''
+  return alignGoalNarrative(String(raw || ''), phaseGoalItems.value)
 })
 
 /** B 端方案总结 contextSnapshot.summary */
@@ -784,6 +781,7 @@ watch(viewMode, (m) => {
             <CarePlanExecutionPanel
               v-else-if="moduleTab === 'execution'"
               :goal-text="goalText"
+              :goal-items="phaseGoalItems"
               :plan-tasks="planTasks"
             />
 
@@ -802,6 +800,7 @@ watch(viewMode, (m) => {
             <CarePlanExercisePanel
               v-else-if="moduleTab === 'exercise'"
               :exercise="exercise"
+              :goal-items="phaseGoalItems"
               :precautions="exercisePrecautions"
               :contraindications="exerciseContraindications"
               :gender="memberGender"
@@ -825,6 +824,9 @@ watch(viewMode, (m) => {
               v-else-if="moduleTab === 'checkins'"
               :rows="checkinRows"
               :loading="checkinsLoading"
+              :expected-daily="planTasks.length"
+              :plan-started-at="version?.publishedAt"
+              :horizon-days="typeof execution.horizonDays === 'number' ? execution.horizonDays : null"
               @change-range="onCheckinRangeChange"
             />
           </template>
@@ -848,6 +850,7 @@ watch(viewMode, (m) => {
   padding: 48px 0;
 }
 :deep(.van-nav-bar) {
+  z-index: 30;
   background: rgba(255, 255, 255, 0.92);
   backdrop-filter: blur(10px);
 }
@@ -916,11 +919,13 @@ watch(viewMode, (m) => {
 .plan-tabs {
   position: sticky;
   top: 46px;
-  z-index: 8;
+  z-index: 20;
   height: 46px;
   background: #ffffff;
   border-bottom: 1px solid #eef2f6;
   box-sizing: border-box;
+  /* 防止下方卡片/装饰层的 z-index 盖住吸顶 Tab */
+  isolation: isolate;
 }
 .plan-tabs-track {
   display: flex;

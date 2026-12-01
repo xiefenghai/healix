@@ -323,7 +323,7 @@ defineExpose({ reload: load })
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 12px 16px 0;
+  margin: 12px 0 0;
 }
 .day-switch button {
   border: 1px solid var(--hx-n-200);
@@ -349,7 +349,7 @@ defineExpose({ reload: load })
   font-weight: 700;
 }
 .tip {
-  margin: 8px 16px 0;
+  margin: 8px 0 0;
   font-size: 12px;
   color: var(--hx-muted);
 }
@@ -357,7 +357,7 @@ defineExpose({ reload: load })
   padding: 48px 0;
 }
 .card {
-  margin: 12px 16px 0;
+  margin: 12px 0 0;
   padding: 14px 16px;
   border-radius: var(--hx-r-lg);
   background: var(--hx-card);

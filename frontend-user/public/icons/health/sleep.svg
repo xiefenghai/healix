@@ -1,14 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <defs>
-    <linearGradient id="sl-moon" x1="14" y1="10" x2="46" y2="54" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#C4B5FD"/>
-      <stop offset="1" stop-color="#7C3AED"/>
-    </linearGradient>
-  </defs>
-  <path d="M42.5 36.2A16.2 16.2 0 0 1 22.8 14.8c-.95.25-1.85.6-2.7 1.05A16.5 16.5 0 0 0 28.2 49.5a16.5 16.5 0 0 0 14.3-13.3z" fill="url(#sl-moon)"/>
-  <path d="M24.8 22.5c1.8-1.5 3.5-2.3 5.4-2.6" stroke="#fff" stroke-width="2.2" stroke-linecap="round" opacity=".4"/>
-  <!-- Zzz as vector strokes (no font dependency) -->
-  <path d="M40 16h6l-6 7h6" stroke="#7C3AED" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity=".95"/>
-  <path d="M47 11.5h7l-7 8h7" stroke="#7C3AED" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity=".85"/>
-  <path d="M53.5 7h8l-8 9h8" stroke="#7C3AED" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity=".7"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- 月牙 + Z · 用户提供 -->
+  <path
+    d="M411.57632 627.43552c-136.192-121.82528-133.12-278.7328-122.2144-352.384a330.0608 330.0608 0 1 0 469.87776 462.88384c-78.72512 17.97632-205.37856 16.78848-347.66336-110.49984z"
+    fill="#64F4AF"
+  />
+  <path
+    d="M517.1456 947.2c-4.9408 0-9.87136-0.08192-14.848-0.25088A435.86048 435.86048 0 0 1 418.24256 87.04l21.86752-5.12 24.93952 37.64736-13.76768 18.84672a311.61856 311.61856 0 0 0 235.86816 501.2992 311.808 311.808 0 0 0 203.50976-66.69312l17.88416-14.12096 38.656 24.2688-4.7872 22.33344A435.54816 435.54816 0 0 1 517.1456 947.2zM353.51552 178.27328a371.2 371.2 0 1 0 498.57536 493.056 375.94112 375.94112 0 0 1-498.57536-493.056zM894.464 190.13632l-20.57728-58.08128H619.52v61.88032h172.40064l-197.5296 161.14176 20.5824 58.08128h263.80288V351.27808h-181.85728z"
+    fill="#242F44"
+  />
 </svg>

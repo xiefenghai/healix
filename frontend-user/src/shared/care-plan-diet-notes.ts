@@ -82,8 +82,9 @@ const PRINCIPLE_RULES: Array<{
   re: RegExp
 }> = [
   { tone: 'salt', title: '低盐', re: /盐|钠|腌|酱菜|咸/ },
+  // 烹调油须先于控糖，避免 B 端误标「控糖：…烹调油…」仍显示控糖
+  { tone: 'oil', title: '控油', re: /烹调油|食用油|少油|控油|油炸|肥腻|煎炸|用油|油脂|每日.{0,8}油\s*\d/ },
   { tone: 'sugar', title: '控糖', re: /精制糖|添加糖|含糖|升糖|控糖|甜食|血糖|蔗糖|果糖/ },
-  { tone: 'oil', title: '控油', re: /烹调油|少油|控油|油炸|肥腻|煎炸|用油|油脂/ },
   { tone: 'veg', title: '多蔬', re: /蔬菜|水果|绿叶|多蔬|果蔬|蔬果/ },
   { tone: 'staple', title: '主食', re: /杂粮|主食|粥|粗粮|全谷|精米|白面|米饭|面食/ },
   { tone: 'protein', title: '要点', re: /蛋白|鱼|豆|瘦肉|蛋/ },
@@ -103,9 +104,9 @@ const PRINCIPLE_PRIORITY: DietPrincipleCard['tone'][] = [
   'other',
 ]
 
-/** 剥离已有分类前缀，避免「控糖：控糖：…」重复 */
+/** 剥离已有分类前缀，避免「控糖：控糖：…」重复（兼容多种冒号） */
 const PRINCIPLE_PREFIX_RE =
-  /^(低盐|控糖|控油|少油|多蔬|主食|要点|优质蛋白|足量饮水|规律进餐)[：:\s]*/
+  /^(低盐|控糖|控油|少油|多蔬|主食|要点|优质蛋白|足量饮水|规律进餐)[：:﹕︰\s]*/
 
 /** @deprecated 保留兼容；新 UI 用 toDietPrincipleItems */
 export function toDietPrincipleCards(principles: string[]): DietPrincipleCard[] {
@@ -133,7 +134,7 @@ export function toDietPrincipleItems(principles: string[]): DietPrincipleItem[] 
   principles.forEach((raw, i) => {
     const text = String(raw || '').trim()
     if (!text) return
-    // 先剥已知前缀再匹配，严禁用原文前缀词（控糖/多蔬…）污染分类
+    // 先剥已知前缀再按正文重分类，纠正 B 端误标（如「控糖：…烹调油…」）
     const stripped = text.replace(PRINCIPLE_PREFIX_RE, '').trim() || text
     const hit = PRINCIPLE_RULES.find((r) => r.re.test(stripped))
     const tone = hit?.tone || 'other'

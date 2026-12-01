@@ -1,25 +1,55 @@
 <script setup lang="ts">
-import { ASSISTANT_TOPICS, type AssistantTopic } from './assistant-topics'
+import RecordIcon, { type RecordIconName } from '../RecordIcon.vue'
+import { ASSISTANT_TOPICS, topicCopy, type AssistantTopic } from './assistant-topics'
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     /** grid：首页 2×3；strip：对话页横滑 */
     variant?: 'grid' | 'strip'
     disabled?: boolean
+    /** 入组态；false 时 GOAL 文案切未入组版 */
+    inCare?: boolean | null
   }>(),
-  { variant: 'grid', disabled: false },
+  { variant: 'grid', disabled: false, inCare: null },
 )
 
 const emit = defineEmits<{ (e: 'select', topic: AssistantTopic): void }>()
 
-const ICONS: Record<AssistantTopic, string> = {
-  STATUS: '<path d="M3 12h4l2.2-5.5 4 11 2.3-5.5H21"/>',
-  GOAL: '<circle cx="12" cy="12" r="8.2"/><circle cx="12" cy="12" r="3.6"/>',
-  EXERCISE:
-    '<circle cx="13" cy="4.5" r="1.6"/><path d="M11.5 8l-1.5 6 3 1.5 1.5-3 2 1.8M8 21l3-7M14.5 15.5L16 21"/>',
-  DIET: '<path d="M6 3v8M9 3v8M6 7h3M7.5 11v10M16 3c-1.6 0-2.5 1.5-2.5 3.5S15 10 16 10v11M16 3c1.4 0 2.5 1.5 2.5 3.5S17.5 10 16 10"/>',
-  SLEEP: '<path d="M20 13.5A8 8 0 019.5 4 7 7 0 1020 13.5z"/>',
-  OTHER: '<circle cx="12" cy="12" r="8"/><path d="M9.2 9.5a2.8 2.8 0 015.4 1c0 1.6-1.5 2.2-2.6 2.8-.7.4-1 1-.9 1.7"/><circle cx="12" cy="17.2" r=".9" fill="currentColor" stroke="none"/>',
+/** 与首页「记录入口」同源的切图（运动 / 饮食） */
+const RECORD_ICONS: Partial<Record<AssistantTopic, RecordIconName>> = {
+  EXERCISE: 'exercise',
+  DIET: 'diet',
+}
+
+/** 其余主题仍用轻量内联 SVG */
+const ICONS: Partial<Record<AssistantTopic, string>> = {
+  STATUS:
+    '<rect x="4" y="13" width="3.6" height="7" rx="1.2" fill="currentColor" stroke="none"/>' +
+    '<rect x="10.2" y="9" width="3.6" height="11" rx="1.2" fill="currentColor" stroke="none"/>' +
+    '<rect x="16.4" y="5" width="3.6" height="15" rx="1.2" fill="currentColor" stroke="none"/>',
+  GOAL:
+    '<circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.8"/>' +
+    '<circle cx="12" cy="12" r="4.6" fill="none" stroke="currentColor" stroke-width="1.8"/>' +
+    '<circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/>',
+  SLEEP:
+    '<path d="M19.4 13.1A7.2 7.2 0 019.8 4.9 6.4 6.4 0 1019.4 13.1z" fill="currentColor" stroke="none"/>' +
+    '<path d="M15.1 6.1l.85.28.28.85.28-.85.85-.28-.85-.28-.28-.85-.28.85z" fill="currentColor" stroke="none"/>' +
+    '<path d="M18.2 9l.55.18.18.55.18-.55.55-.18-.55-.18-.18-.55-.18.55z" fill="currentColor" stroke="none"/>',
+  /** 与首页「记录入口」标题 icon 同源：2×2 圆点宫格 */
+  OTHER:
+    '<circle cx="8.2" cy="8.2" r="2.35" fill="currentColor" stroke="none"/>' +
+    '<circle cx="15.8" cy="8.2" r="2.35" fill="currentColor" stroke="none"/>' +
+    '<circle cx="8.2" cy="15.8" r="2.35" fill="currentColor" stroke="none"/>' +
+    '<circle cx="15.8" cy="15.8" r="2.35" fill="currentColor" stroke="none"/>',
+}
+
+function copyOf(key: AssistantTopic) {
+  const t = ASSISTANT_TOPICS.find((x) => x.key === key)!
+  return topicCopy(t, props.inCare)
+}
+
+function recordIconOf(key: AssistantTopic): RecordIconName | null {
+  return RECORD_ICONS[key] ?? null
 }
 </script>
 
@@ -36,10 +66,16 @@ const ICONS: Record<AssistantTopic, string> = {
         :disabled="disabled"
         @click="emit('select', t.key)"
       >
-        <span class="ico" aria-hidden="true">
-          <svg viewBox="0 0 24 24" v-html="ICONS[t.key]" />
+        <span class="ico" :class="{ record: !!recordIconOf(t.key) }" aria-hidden="true">
+          <RecordIcon v-if="recordIconOf(t.key)" :name="recordIconOf(t.key)!" :size="36" />
+          <svg v-else-if="ICONS[t.key]" viewBox="0 0 24 24" v-html="ICONS[t.key]" />
         </span>
-        <span class="q">{{ variant === 'grid' ? t.question : t.label }}</span>
+        <span v-if="variant === 'grid'" class="copy">
+          <b>{{ copyOf(t.key).question }}</b>
+          <em>{{ copyOf(t.key).hint }}</em>
+        </span>
+        <span v-else class="q">{{ t.label }}</span>
+        <span v-if="variant === 'grid'" class="chev" aria-hidden="true">›</span>
       </button>
     </div>
   </section>
@@ -47,19 +83,27 @@ const ICONS: Record<AssistantTopic, string> = {
 
 <style scoped>
 .topics.grid {
-  margin: 18px var(--as-gutter) 0;
+  margin: 16px var(--as-gutter) 0;
+  width: auto;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
 }
 .hd {
   margin: 0 0 12px;
   padding: 0 2px;
   font-size: 16px;
   font-weight: 800;
-  color: var(--as-ink);
+  color: #102a43;
 }
 .topics.grid .row {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
+  align-items: stretch;
+  gap: 12px;
+  width: 100%;
+  box-sizing: border-box;
 }
 .topics.strip .row {
   display: flex;
@@ -76,14 +120,19 @@ const ICONS: Record<AssistantTopic, string> = {
 
 .chip.grid {
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
   min-height: 72px;
-  padding: 14px 12px;
+  padding: 12px;
+  box-sizing: border-box;
+  overflow: hidden;
   border: 0;
-  border-radius: 16px;
+  border-radius: 14px;
   background: #fff;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  box-shadow: 0 2px 10px rgba(16, 42, 67, 0.03);
   text-align: left;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
@@ -91,36 +140,75 @@ const ICONS: Record<AssistantTopic, string> = {
 }
 .chip.grid .ico {
   flex: none;
+  flex-shrink: 0;
   width: 36px;
   height: 36px;
-  border-radius: 12px;
+  border-radius: 10px;
   display: grid;
   place-items: center;
 }
-.chip.grid .ico svg {
-  width: 18px;
-  height: 18px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.8;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+.chip.grid .ico.record {
+  /* RecordIcon 自带圆角色底，避免叠双层底板 */
+  background: transparent;
+  border-radius: 0;
+  overflow: visible;
 }
-.chip.grid .q {
+.chip.grid .ico svg {
+  width: 20px;
+  height: 20px;
+}
+.chip.grid .ico.record :deep(.record-icon) {
+  width: 36px;
+  height: 36px;
+}
+.chip.grid .copy {
   flex: 1;
   min-width: 0;
-  font-size: 13px;
-  font-weight: 700;
-  line-height: 1.4;
-  color: var(--as-ink);
-  padding-top: 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  white-space: normal;
 }
-.chip.grid.green .ico { background: #ecfdf5; color: #059669; }
-.chip.grid.blue .ico { background: #e8f3ff; color: #1677ff; }
-.chip.grid.orange .ico { background: #fff4e8; color: #e67e22; }
-.chip.grid.teal .ico { background: #e6faf6; color: #0d9488; }
-.chip.grid.violet .ico { background: #f3e8ff; color: #7c3aed; }
-.chip.grid.gray .ico { background: #f1f5f9; color: #64748b; }
+.chip.grid .copy b {
+  font-size: 13px;
+  font-weight: 800;
+  color: #102a43;
+  letter-spacing: -0.2px;
+  line-height: 1.35;
+  white-space: normal;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  word-break: break-word;
+}
+.chip.grid .copy em {
+  font-style: normal;
+  font-size: 11px;
+  line-height: 1.35;
+  color: #829ab1;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  white-space: normal;
+  word-break: break-word;
+}
+.chip.grid .chev {
+  flex: none;
+  flex-shrink: 0;
+  align-self: center;
+  color: #3b82f6;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1;
+  opacity: 0.85;
+}
+.chip.grid.green .ico { background: #e6f7f1; color: #239b72; }
+.chip.grid.mint .ico { background: #e8f6f1; color: #239b72; }
+.chip.grid.blue .ico { background: #ebf4fc; color: #3b82f6; }
+.chip.grid.orange .ico { background: #fef4e8; color: #e58e26; }
+.chip.grid.violet .ico { background: #f0eefe; color: #7c3aed; }
 
 .chip.strip {
   flex: none;

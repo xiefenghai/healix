@@ -144,9 +144,9 @@ const router = createRouter({
     },
     { path: '/health', component: () => import('../views/HealthDataHubView.vue'), meta: { title: '健康' } },
     { path: '/health/record', component: () => import('../views/VitalsView.vue'), meta: { hideTab: true } },
-    { path: '/health/bmi', component: () => import('../views/BmiRecordView.vue'), meta: { title: '记录 BMI', hideTab: true } },
+    { path: '/health/bmi', component: () => import('../views/BmiRecordView.vue'), meta: { title: '体重记录', hideTab: true } },
     { path: '/health/bp', component: () => import('../views/BpRecordView.vue'), meta: { title: '记录血压', hideTab: true } },
-    { path: '/health/glucose', component: () => import('../views/GlucoseRecordView.vue'), meta: { title: '记录血糖', hideTab: true } },
+    { path: '/health/glucose', component: () => import('../views/GlucoseRecordView.vue'), meta: { title: '血糖记录', hideTab: true } },
     { path: '/health/heart', component: () => import('../views/HeartRateRecordView.vue'), meta: { title: '记录心率', hideTab: true } },
     {
       path: '/record-hub',

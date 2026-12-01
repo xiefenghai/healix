@@ -144,6 +144,9 @@ export function carePlanTaskRecordLabel(task: RecordableTask): string {
 
 export function carePlanTaskCategoryLabel(task: RecordableTask): string {
   if (task.metricRef) return '监测'
+  // 体重/血压/血糖任务常为 WEIGHT_LOG 等 code + category=OTHER，须与「监测」筛选桶对齐
+  const icon = carePlanTaskHealthIconType(task)
+  if (icon === 'weight' || icon === 'blood-pressure' || icon === 'blood-glucose') return '监测'
   return formatCarePlanLabel(CARE_PLAN_TASK_CATEGORY_LABELS, task.category)
 }
 

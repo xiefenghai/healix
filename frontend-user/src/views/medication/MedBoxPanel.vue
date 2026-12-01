@@ -119,7 +119,7 @@ defineExpose({ reload: load })
 .toolbar {
   display: flex;
   gap: 10px;
-  margin: 12px 16px 0;
+  margin: 12px 0 0;
 }
 .toolbar :deep(.van-button) {
   flex: 1;
@@ -133,7 +133,7 @@ defineExpose({ reload: load })
 .seg {
   display: flex;
   gap: 8px;
-  margin: 14px 16px 0;
+  margin: 14px 0 0;
   padding: 4px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.72);
@@ -161,7 +161,7 @@ defineExpose({ reload: load })
   padding: 48px 0;
 }
 .card {
-  margin: 12px 16px 0;
+  margin: 12px 0 0;
   padding: 14px 16px;
   border-radius: var(--hx-r-lg);
   background: var(--hx-card);

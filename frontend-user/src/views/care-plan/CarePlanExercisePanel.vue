@@ -13,9 +13,12 @@ import heroSeniorMaleImg from '../../assets/images/hero-senior-male.jpg'
 import heroSeniorFemaleImg from '../../assets/images/hero-senior-female.jpg'
 import heroBoyImg from '../../assets/images/hero-boy.jpg'
 import heroGirlImg from '../../assets/images/hero-girl.jpg'
+import { alignGoalNarrative } from '../../shared/care-plan-goal-metrics'
 
 const props = defineProps<{
   exercise: Record<string, unknown>
+  /** 与方案总览/目标同源，用于校正叙述中的体重靶值 */
+  goalItems?: any[]
   precautions: string[]
   contraindications: string[]
   /** @deprecated 以 patientStore.currentPatient 为准 */
@@ -86,7 +89,9 @@ const dayDetailRows = computed(() => {
   return filtered.length ? filtered : weeklyPlanRows.value.filter((r) => r.showDay || r.rest)
 })
 
-const goalText = computed(() => String(props.exercise.goal || '').trim())
+const goalText = computed(() =>
+  alignGoalNarrative(String(props.exercise.goal || '').trim(), props.goalItems),
+)
 
 /** 按句号/分号拆条，合并过短碎片，避免末尾单字孤立 */
 const goalBullets = computed(() => {
@@ -488,6 +493,8 @@ function warnHtml(text: string): string {
 
 .goal-card {
   position: relative;
+  z-index: 0;
+  isolation: isolate;
   overflow: hidden;
   min-height: 0;
   padding: 14px 16px;
@@ -516,8 +523,8 @@ function warnHtml(text: string): string {
 .goal-copy {
   position: relative;
   z-index: 2;
-  max-width: 60%;
-  padding-right: 8px;
+  max-width: 65%;
+  padding-right: 12px;
   box-sizing: border-box;
 }
 .goal-kicker {
@@ -538,10 +545,11 @@ function warnHtml(text: string): string {
 .goal-bullets li {
   position: relative;
   padding-left: 12px;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
-  line-height: 1.6;
+  line-height: 1.7;
   color: #334e68;
+  text-align: left;
   word-break: break-word;
 }
 .goal-bullets li::before {
@@ -661,7 +669,7 @@ function warnHtml(text: string): string {
   display: flex;
   align-items: flex-start;
   gap: 12px;
-  padding: 12px;
+  padding: 16px 14px; /* py-4 级别，活动名更舒展 */
   border-radius: 12px;
   background: #f8fafc;
   box-sizing: border-box;

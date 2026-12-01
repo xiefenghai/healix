@@ -6,6 +6,9 @@ import { api } from '../api/http'
 import { addDays, ymd } from '../shared/diet'
 import DailyTrendChart from '../shared/DailyTrendChart.vue'
 import { lastNDays, parseYmd, type TrendBar } from '../shared/daily-trend'
+import RecordPageShell from '../shared/RecordPageShell.vue'
+import moodArt from '../assets/images/record/mood-art.png'
+import leafArt from '../assets/images/record/leaf-art.png'
 
 interface MoodDay {
   date: string
@@ -134,20 +137,30 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="page">
-    <van-nav-bar title="心情记录" left-arrow fixed placeholder :border="false" @click-left="router.back()" />
+  <RecordPageShell
+    title="心情记录"
+    headline="记录心情"
+    subtitle="关注情绪变化，助力健康管理"
+    :art-src="moodArt"
+    :deco-src="leafArt"
+    :show-history="false"
+    :is-dirty="!!note.trim()"
+    @back="router.back()"
+  >
     <van-loading v-if="loading && !day" vertical class="loading">加载中</van-loading>
     <template v-else-if="day">
-      <div class="day-switch">
-        <button
-          v-for="opt in dayOptions"
-          :key="opt.date"
-          type="button"
-          :class="{ active: selectedDate === opt.date }"
-          @click="selectedDate = opt.date"
-        >
-          {{ opt.label }}
-        </button>
+      <div class="day-switch-wrap">
+        <div class="day-switch">
+          <button
+            v-for="opt in dayOptions"
+            :key="opt.date"
+            type="button"
+            :class="{ active: selectedDate === opt.date }"
+            @click="selectedDate = opt.date"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
       </div>
 
       <section class="card hero">
@@ -172,7 +185,8 @@ onMounted(load)
             v-for="n in 5"
             :key="n"
             type="button"
-            :class="{ on: score === n }"
+            class="score-btn"
+            :class="[`tone-${n}`, { on: score === n }]"
             @click="score = n"
           >
             {{ n }}
@@ -183,14 +197,27 @@ onMounted(load)
             v-for="t in TAGS"
             :key="t"
             type="button"
+            class="tag-btn"
             :class="{ on: selected.includes(t) }"
             @click="toggleTag(t)"
           >
             {{ t }}
           </button>
         </div>
-        <van-field v-model="note" label="备注" type="textarea" rows="2" maxlength="200" show-word-limit />
-        <van-button round block type="primary" :loading="busy" @click="save">保存</van-button>
+        <div class="note-box">
+          <van-field
+            v-model="note"
+            label="备注"
+            type="textarea"
+            rows="2"
+            maxlength="200"
+            show-word-limit
+            placeholder="选填，记录此刻想法"
+          />
+        </div>
+        <button type="button" class="save-btn" :disabled="busy" @click="save">
+          {{ busy ? '保存中…' : '保存' }}
+        </button>
       </section>
 
       <section class="card trend-card">
@@ -202,35 +229,44 @@ onMounted(load)
         <p class="trend-hint">近 14 日均 {{ avgDisplay }} 分；偏低的日子标红</p>
       </section>
     </template>
-  </div>
+  </RecordPageShell>
 </template>
 
 <style scoped>
-.page {
-  min-height: 100vh;
-  background: var(--hx-bg);
-  padding-bottom: calc(32px + env(safe-area-inset-bottom, 0px));
-}
-:deep(.van-nav-bar) {
-  background: rgba(255, 255, 255, 0.86);
-  backdrop-filter: blur(10px);
-}
-:deep(.van-nav-bar__title) {
-  font-weight: 800;
-  color: var(--hx-text);
-}
-:deep(.van-nav-bar .van-icon) {
-  color: #1677ff;
-}
 .loading {
-  padding: 48px 0;
+  padding: 40px 0;
+}
+.day-switch-wrap {
+  position: relative;
+  margin: 0 0 2px;
+}
+.day-switch-wrap::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 20px;
+  pointer-events: none;
+  z-index: 1;
+  background: linear-gradient(to right, rgba(255, 255, 255, 0), #fff 90%);
 }
 .day-switch {
   display: flex;
+  flex-wrap: nowrap;
   gap: 6px;
   overflow-x: auto;
-  padding: 12px 16px 0;
+  overflow-y: hidden;
+  white-space: nowrap;
+  padding: 0 20px 4px 0;
   -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.day-switch::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 .day-switch button {
   flex: none;
@@ -242,17 +278,21 @@ onMounted(load)
   font-size: 12px;
   font-weight: 700;
   box-shadow: var(--hx-card-shadow);
+  font-family: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
 .day-switch button.active {
   background: #10b981;
   color: #fff;
 }
 .card {
-  margin: 12px 16px 0;
-  padding: 18px 16px;
+  margin: 12px 0 0;
+  padding: 16px;
   border-radius: 16px;
-  background: #fff;
-  box-shadow: var(--hx-card-shadow);
+  background: #f7fbf9;
+  border: 1px solid #e6eef5;
+  box-shadow: none;
 }
 .hero-head {
   display: flex;
@@ -310,24 +350,111 @@ onMounted(load)
   gap: 8px;
   margin: 10px 0 14px;
 }
-.scores button,
-.tags button {
-  border: 0;
-  background: var(--hx-n-100);
-  color: var(--hx-n-700);
+.score-btn,
+.tag-btn {
+  border: 1.5px solid transparent;
+  background: #f1f5f9;
+  color: #475569;
   border-radius: 12px;
   padding: 8px 14px;
   font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease,
+    border-color 0.15s ease,
+    box-shadow 0.15s ease,
+    transform 0.12s ease;
+  -webkit-tap-highlight-color: transparent;
 }
-.scores button {
+.score-btn {
   width: 44px;
   padding: 10px 0;
   text-align: center;
 }
-.scores button.on,
-.tags button.on {
-  background: var(--hx-mood-soft);
-  color: var(--hx-mood);
+.score-btn.on.tone-1,
+.score-btn.on.tone-2 {
+  background: #fce7f3; /* pink-100 */
+  color: #db2777; /* pink-600 */
+  border-color: #f9a8d4;
+  box-shadow: 0 2px 8px rgba(219, 39, 119, 0.14);
   font-weight: 800;
+}
+.score-btn.on.tone-3 {
+  background: #ffedd5;
+  color: #c2410c;
+  border-color: #fdba74;
+  box-shadow: 0 2px 8px rgba(194, 65, 12, 0.12);
+  font-weight: 800;
+}
+.score-btn.on.tone-4,
+.score-btn.on.tone-5 {
+  background: #d1fae5;
+  color: #047857;
+  border-color: #6ee7b7;
+  box-shadow: 0 2px 8px rgba(16, 185, 129, 0.16);
+  font-weight: 800;
+}
+.tag-btn.on {
+  background: #e8f6f1;
+  color: #047857;
+  border-color: #239b72;
+  box-shadow: 0 1px 6px rgba(35, 155, 114, 0.14);
+  font-weight: 800;
+}
+.note-box {
+  margin: 0 0 16px;
+  padding: 4px 2px 2px;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  background: #f8fafc;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+.note-box :deep(.van-field) {
+  background: transparent;
+  padding: 8px 12px 4px;
+}
+.note-box :deep(.van-field__label) {
+  color: #64748b;
+  font-weight: 600;
+}
+.note-box :deep(.van-field__control) {
+  color: #1e293b;
+}
+.note-box :deep(.van-field__word-limit) {
+  color: #94a3b8;
+}
+.save-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 48px;
+  margin-top: 0;
+  border: 0;
+  border-radius: 999px;
+  background: #10b981;
+  color: #fff;
+  font-size: 16px;
+  font-weight: 800;
+  font-family: inherit;
+  cursor: pointer;
+  box-shadow: 0 8px 20px rgba(16, 185, 129, 0.28);
+  transition:
+    transform 0.12s ease,
+    background 0.15s ease,
+    box-shadow 0.15s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.save-btn:active:not(:disabled) {
+  transform: scale(0.98);
+  background: #059669;
+  box-shadow: 0 4px 12px rgba(16, 185, 129, 0.22);
+}
+.save-btn:disabled {
+  opacity: 0.7;
+  cursor: default;
 }
 </style>

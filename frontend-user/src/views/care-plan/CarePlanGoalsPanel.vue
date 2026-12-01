@@ -159,8 +159,36 @@ function parseTarget(item: any, kind: GoalKind): { main: string; unit: string } 
     if (fromText) return { main: `< ${fromText[1]}/${fromText[2]}`, unit: 'mmHg' }
   }
 
-  if (kind === 'weight' && baseline != null && target != null) {
-    return { main: `${formatNum(baseline)} → ${formatNum(target)}`, unit: unit || 'kg' }
+  if (kind === 'weight') {
+    if (baseline != null && target != null) {
+      return { main: `${formatNum(baseline)} → ${formatNum(target)}`, unit: unit || 'kg' }
+    }
+    if (target != null) {
+      const p = prefix || ''
+      return { main: `${p ? `${p} ` : ''}${formatNum(target)}`, unit: unit || 'kg' }
+    }
+    if (min != null && max != null) {
+      return { main: `${formatNum(min)} - ${formatNum(max)}`, unit: unit || 'kg' }
+    }
+    // 从叙述提取「降至 70 kg / 目标 70kg」；拒绝把 BMI 评估/称重频次整段塞进主数值
+    const keyed = blob.match(
+      /(?:降至|降到|减至|减到|目标|控制在|维持在)\s*(约)?\s*(≤|≥|<|>)?\s*(\d+(?:\.\d+)?)\s*(?:kg|公斤)?/i,
+    )
+    const plain = keyed ? null : blob.match(/(\d+(?:\.\d+)?)\s*(?:kg|公斤)/i)
+    const hit = keyed || plain
+    if (hit) {
+      const n = keyed ? keyed[3] : plain![1]
+      const shown = formatNum(Number(n))
+      if (shown) {
+        const op = keyed?.[2] || ''
+        const about = !!keyed?.[1]
+        return {
+          main: op ? `${op} ${shown}` : about ? `约 ${shown}` : shown,
+          unit: 'kg',
+        }
+      }
+    }
+    return { main: '待设定', unit: '' }
   }
 
   if (min != null && max != null) {
@@ -206,7 +234,12 @@ function parseTarget(item: any, kind: GoalKind): { main: string; unit: string } 
     }
   }
 
-  if (targetText && targetText.length <= 24 && !/逐步|建议|管理/.test(targetText)) {
+  // 短靶值文案可直接用；含 BMI/风险/频次/长叙述的一律不进主数值
+  if (
+    targetText &&
+    targetText.length <= 18 &&
+    !/逐步|建议|管理|BMI|风险|称重|每周|记录|习惯/.test(targetText)
+  ) {
     const uHit = unit ? targetText.replace(new RegExp(`\\s*${unit}\\s*$`, 'i'), '').trim() : targetText
     return { main: uHit || targetText, unit }
   }
@@ -426,6 +459,7 @@ function goRecord(path: string) {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 10px;
+  align-items: stretch;
 }
 
 .goal-card {
@@ -435,10 +469,13 @@ function goRecord(path: string) {
   box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
   display: flex;
   flex-direction: column;
+  justify-content: space-between;
   align-items: center;
   text-align: center;
   gap: 8px;
   min-width: 0;
+  height: 100%;
+  min-height: 168px;
   box-sizing: border-box;
 }
 
@@ -493,27 +530,28 @@ function goRecord(path: string) {
 }
 
 .goal-cur {
-  margin-top: 2px;
+  margin-top: auto;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 0;
   width: 100%;
 }
 .goal-cur > span {
   font-size: 12px;
   font-weight: 500;
-  color: #829ab1;
+  color: #64748b; /* slate-500 */
   line-height: 1.35;
   word-break: break-word;
   text-align: center;
 }
 .goal-cur > span.empty {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
-  color: #94a3b8; /* slate-400 */
+  color: #64748b; /* slate-500，存在感更强 */
 }
 .goal-record {
+  margin-top: 8px;
   border: 0;
   background: #f1f5f9;
   color: #64748b;
@@ -531,6 +569,8 @@ function goRecord(path: string) {
 
 .tip-card {
   position: relative;
+  z-index: 0;
+  isolation: isolate;
   margin-top: 14px;
   min-height: 150px;
   border-radius: 20px;
@@ -562,14 +602,14 @@ function goRecord(path: string) {
 }
 .target-note-text {
   position: relative;
-  z-index: 10;
-  max-width: 65%;
-  padding: 24px 16px 24px 24px;
+  z-index: 1;
+  max-width: 70%;
+  padding: 22px 60px 22px 20px;
   box-sizing: border-box;
 }
 .tip-hd {
   position: relative;
-  z-index: 10;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -612,13 +652,16 @@ function goRecord(path: string) {
 }
 .tip-body {
   position: relative;
-  z-index: 10;
+  z-index: 1;
   margin: 0;
   padding: 0;
+  max-width: 100%;
   font-size: 13px;
   font-weight: 500;
   color: #334e68;
   line-height: 1.8;
+  text-align: left;
+  text-align-last: left;
   white-space: pre-wrap;
   word-break: break-word;
 }

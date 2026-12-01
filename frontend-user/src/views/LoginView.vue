@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { showToast } from 'vant'
 import { api, setToken } from '../api/http'
 import IcpFooter from '../shared/IcpFooter.vue'
+import HealixBrand from '../shared/HealixBrand.vue'
 
 const router = useRouter()
 const route = useRoute()
@@ -82,26 +83,7 @@ async function submit() {
 
     <section class="hero">
       <div class="hero-copy">
-        <div class="brand-row">
-          <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
-            <defs>
-              <linearGradient id="hxLoginMark" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stop-color="#38BDF8" />
-                <stop offset="100%" stop-color="#14B8A6" />
-              </linearGradient>
-            </defs>
-            <path
-              d="M10 16c0-4.4 3-8 6.8-8 2.2 0 4.1 1 5.2 2.6C20.9 8.9 18.6 7.5 16 7.5 11.3 7.5 7.5 11.6 7.5 16.5S11.3 25.5 16 25.5c2.6 0 4.9-1.4 6-3.5-1.1 1.6-3 2.6-5.2 2.6C13 24.6 10 21 10 16.6V16z"
-              fill="url(#hxLoginMark)"
-            />
-            <path
-              d="M22 16c0 4.4-3 8-6.8 8-2.2 0-4.1-1-5.2-2.6C11.1 23.1 13.4 24.5 16 24.5c4.7 0 8.5-4.1 8.5-9S20.7 6.5 16 6.5c-2.6 0-4.9 1.4-6 3.5 1.1-1.6 3-2.6 5.2-2.6C19 7.4 22 11 22 15.4V16z"
-              fill="#0EA5E9"
-              opacity="0.85"
-            />
-          </svg>
-          <span class="brand-name">Healix</span>
-        </div>
+        <HealixBrand variant="hero" />
         <h1>欢迎回来</h1>
         <p>登录后继续您的健康管理</p>
       </div>

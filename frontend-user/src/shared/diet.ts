@@ -232,10 +232,30 @@ export function defaultMealType(now = new Date()): MealType {
   return 'SNACK'
 }
 
+/** 常见中文份量单位兜底克数（食物库未标 grams 时使用） */
+export const FALLBACK_UNIT_GRAMS: Record<string, number> = {
+  小碗: 150,
+  碗: 150,
+  大碗: 250,
+  小份: 100,
+  份: 150,
+  大份: 250,
+  杯: 200,
+  小杯: 150,
+  大杯: 300,
+  盘: 200,
+  碟: 100,
+  勺: 15,
+  汤匙: 15,
+  茶匙: 5,
+}
+
 export function unitGrams(food: FoodItem | undefined, unit: string | null | undefined): number | null {
   if (!unit || unit === 'g' || unit === '克') return 1
   const hit = food?.units?.find((u) => u.unit === unit)
-  return hit ? hit.grams : null
+  if (hit && Number(hit.grams) > 0) return Number(hit.grams)
+  const fb = FALLBACK_UNIT_GRAMS[unit]
+  return fb != null && fb > 0 ? fb : null
 }
 
 /** 前端预估营养（与服务端同口径；菜肴油量按菜谱可调油脂近似）。 */

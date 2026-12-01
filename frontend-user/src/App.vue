@@ -3,7 +3,11 @@ import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, getToken } from './api/http'
 import { startCareChatRealtime, stopCareChatRealtime, onCareChatEvent } from './shared/care-chat-realtime'
-import { startAppViewportWatch } from './shared/app-viewport'
+import {
+  getKeyboardInset,
+  onKeyboardInsetChange,
+  startAppViewportWatch,
+} from './shared/app-viewport'
 import { debounce } from './shared/debounce'
 import TransparentCutoutImg from './shared/TransparentCutoutImg.vue'
 import aiAssistantAvatar from './assets/images/ai-assistant-avatar.jpg'
@@ -11,20 +15,27 @@ import aiAssistantAvatar from './assets/images/ai-assistant-avatar.jpg'
 const route = useRoute()
 const router = useRouter()
 const showTab = computed(() => !route.meta.hideTab && !route.meta.public)
-/** 沟通页锁死外层滚动，只允许消息列表内部滚，避免顶栏与气泡叠层 */
+/** 沟通 / AI 助手：锁死外层滚动，只允许页内列表滚，避免键盘把整页顶飞 */
 const lockViewport = computed(
-  () => showTab.value && (route.path === '/chat' || route.path.startsWith('/care-chat')),
+  () =>
+    showTab.value &&
+    (route.path === '/chat' ||
+      route.path.startsWith('/care-chat') ||
+      route.path === '/assistant' ||
+      route.path.startsWith('/assistant/')),
 )
+/** 键盘弹出时隐藏 Dock，把高度让给输入区 */
+const kbOpen = ref(false)
 const plusOpen = ref(false)
 const chatBadge = ref(0)
 let unsubChat: (() => void) | null = null
 
-/** 底栏：首页 · 沟通 · AI助手 · 健康 · 我的（中间为健康助手，记录从首页/健康进入） */
+/** 底栏：首页 · 健康 · AI助手 · 沟通 · 我的（中间为健康助手，记录从首页/健康进入） */
 const TABS = [
   { key: 'home', label: '首页', to: '/home', match: ['/home'] },
-  { key: 'chat', label: '沟通', to: '/chat', match: ['/chat', '/care-chat'] },
-  { key: 'assistant', label: 'AI助手', to: '/assistant', match: ['/assistant'] },
   { key: 'health', label: '健康', to: '/health', match: ['/health'] },
+  { key: 'assistant', label: 'AI助手', to: '/assistant', match: ['/assistant'] },
+  { key: 'chat', label: '沟通', to: '/chat', match: ['/chat', '/care-chat'] },
   { key: 'me', label: '我的', to: '/me', match: ['/me'] },
 ] as const
 
@@ -127,6 +138,7 @@ function onOpenPlusEvent() {
 }
 
 let stopViewportWatch: (() => void) | null = null
+let stopKeyboardWatch: (() => void) | null = null
 
 function syncShellScrollLock() {
   document.documentElement.classList.toggle('hx-tab-shell', showTab.value)
@@ -134,6 +146,10 @@ function syncShellScrollLock() {
 
 onMounted(() => {
   stopViewportWatch = startAppViewportWatch()
+  kbOpen.value = getKeyboardInset() > 0
+  stopKeyboardWatch = onKeyboardInsetChange(() => {
+    kbOpen.value = getKeyboardInset() > 0
+  })
   syncShellScrollLock()
   syncCareChatRealtime()
   void loadChatBadge()
@@ -154,6 +170,8 @@ watch(
 onBeforeUnmount(() => {
   stopViewportWatch?.()
   stopViewportWatch = null
+  stopKeyboardWatch?.()
+  stopKeyboardWatch = null
   document.documentElement.classList.remove('hx-tab-shell')
   scheduleBadge.cancel()
   unsubChat?.()
@@ -163,7 +181,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="app-shell" :class="{ 'with-tab': showTab, 'lock-chat': lockViewport }">
+  <div class="app-shell" :class="{ 'with-tab': showTab, 'lock-chat': lockViewport, 'kb-open': kbOpen }">
     <main class="page-body" :class="{ 'lock-viewport': lockViewport }">
       <RouterView />
     </main>
@@ -247,6 +265,15 @@ onBeforeUnmount(() => {
   max-height: var(--hx-app-height, 100dvh);
   overflow: hidden;
 }
+/*
+ * 沟通 / AI 助手（及键盘打开时）：壳层跟随 visualViewport.offsetTop，
+ * 抵消 iOS 聚焦输入时的视口上滚，避免整页被顶飞。
+ */
+.app-shell.with-tab.lock-chat,
+.app-shell.with-tab.kb-open {
+  transform: translate3d(0, var(--hx-vv-top, 0px), 0);
+  transform-origin: top center;
+}
 .page-body {
   min-height: 100vh;
 }
@@ -299,6 +326,10 @@ onBeforeUnmount(() => {
   box-shadow: 0 -4px 16px rgba(149, 157, 165, 0.08);
   box-sizing: border-box;
   touch-action: manipulation;
+}
+/* 键盘弹出：收起 Dock，避免与输入区抢高度、整页被顶起 */
+.app-shell.kb-open .dock {
+  display: none;
 }
 .dock-tab {
   position: relative;

@@ -16,6 +16,8 @@ public enum AssistantIntentEnum {
     MEDICATION,
     /** 找健管师 / 转人工 */
     SERVICE,
+    /** 能力说明：能看哪些记录 / 能做什么（确定性模板，不走误拦） */
+    CAPABILITY,
     CHITCHAT,
     /** 输入拦截（停药换药 / 索取诊断） */
     BLOCKED;

@@ -26,6 +26,10 @@ import {
   type OilLevel,
 } from '../shared/diet'
 import { parseSampleMeal } from '../shared/care-plan-labels'
+import RecordTypeSwitcher from '../shared/RecordTypeSwitcher.vue'
+import dietArt from '../assets/images/record/diet-art.png'
+import leafArt from '../assets/images/record/leaf-art.png'
+import heroBg from '../assets/images/record/hero-bg.png'
 
 interface Line {
   key: number
@@ -115,6 +119,19 @@ function onAmountChange(l: Line) {
   syncEstKcal(l)
 }
 
+function stepAmount(l: Line, dir: -1 | 1) {
+  const isG = l.unit === 'g'
+  const step = isG ? 10 : 0.5
+  const min = isG ? 1 : 0.5
+  const cur = Number(l.amount)
+  const base = Number.isFinite(cur) ? cur : min
+  let next = base + dir * step
+  next = isG ? Math.round(next) : Math.round(next * 10) / 10
+  if (next < min) next = min
+  l.amount = next
+  onAmountChange(l)
+}
+
 function onEstKcalInput(l: Line, v: string | number) {
   const g = gramsOf(l)
   const kcal = Number(v)
@@ -139,6 +156,7 @@ function nutrientsOf(l: Line): Partial<Nutrients> {
 
 const total = computed(() => sumNutrients(lines.value.map(nutrientsOf)))
 const unconfirmed = computed(() => lines.value.filter((l) => !l.gramsConfirmed).length)
+const isDirty = computed(() => lines.value.length > 0 || !!note.value.trim())
 const mealTargetKcal = ref<number | null>(null)
 
 const MEAL_RING_R = 54
@@ -178,18 +196,52 @@ async function loadDayTarget() {
 }
 
 function unitOptions(l: Line) {
-  return ['g', ...(l.food?.units ?? []).map((u) => u.unit)]
+  const fromFood = (l.food?.units ?? []).map((u) => u.unit).filter(Boolean)
+  // 去重，始终提供「克」；保留食物自带的碗/小碗/大碗等
+  const seen = new Set<string>(['g'])
+  const out = ['g']
+  for (const u of fromFood) {
+    if (seen.has(u) || u === '克') continue
+    seen.add(u)
+    out.push(u)
+  }
+  return out
 }
 
+/** 解析单位对应克数：优先食物库，其次兜底映射 */
+function resolveUnitGrams(food: FoodItem | undefined, unit: string): number {
+  const n = unitGrams(food, unit)
+  return n != null && n > 0 ? n : 1
+}
+
+/**
+ * 单位切换：按「当前克数」守恒换算到新单位。
+ * 例：0.5 碗（150g/碗）→ 75 克；75 克 → 0.5 碗。
+ */
 function changeUnit(l: Line, unit: string) {
   if (unit === l.unit) return
-  const grams = gramsOf(l)
-  l.unit = unit
-  const per = unitGrams(l.food, unit) || 1
-  const next = grams > 0 ? grams / per : unit === 'g' ? 100 : 1
-  l.amount = unit === 'g' ? Math.round(next) : Math.round(next * 2) / 2 || 0.5
-  l.gramsConfirmed = true
-  syncEstKcal(l)
+  const gramsBefore = gramsOf(l)
+  const per = resolveUnitGrams(l.food, unit)
+  let amount: number
+  if (gramsBefore > 0) {
+    const raw = gramsBefore / per
+    amount = unit === 'g' ? Math.max(1, Math.round(raw)) : Math.max(0.5, Math.round(raw * 10) / 10)
+  } else {
+    amount = unit === 'g' ? 100 : 1
+  }
+
+  const idx = lines.value.findIndex((x) => x.key === l.key)
+  if (idx < 0) return
+  // 整行替换，避免个别环境下嵌套字段不触发视图更新
+  const next: Line = {
+    ...lines.value[idx],
+    unit,
+    amount,
+    gramsConfirmed: true,
+    portion: undefined,
+  }
+  syncEstKcal(next)
+  lines.value.splice(idx, 1, next)
 }
 
 function addFood(food: FoodItem, amount?: number | null, unit?: string | null) {
@@ -673,29 +725,58 @@ onMounted(load)
 
 <template>
   <div class="page">
-    <van-nav-bar :title="title" left-arrow fixed placeholder :border="false" @click-left="router.back()">
-      <template v-if="isEdit" #right>
-        <span class="nav-del" @click="remove">删除</span>
-      </template>
-    </van-nav-bar>
+    <div class="da-hero" :style="{ backgroundImage: `url(${heroBg})` }">
+      <header class="da-nav">
+        <button type="button" class="nav-btn" aria-label="返回" @click="router.back()">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M15 6l-6 6 6 6"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+        </button>
+        <h1 class="nav-title">{{ title }}</h1>
+        <button v-if="isEdit" type="button" class="nav-del" @click="remove">删除</button>
+        <span v-else class="nav-btn" aria-hidden="true" />
+      </header>
+
+      <RecordTypeSwitcher active="diet" :is-dirty="isDirty" />
+
+      <div class="da-hero-row">
+        <div class="da-copy">
+          <h2>{{ isEdit ? '编辑本餐' : '记录饮食' }}</h2>
+          <p>合理膳食，营养更均衡</p>
+        </div>
+        <div class="da-art" aria-hidden="true">
+          <img class="main" :src="dietArt" alt="" />
+          <img class="deco" :src="leafArt" alt="" />
+        </div>
+      </div>
+    </div>
 
     <van-loading v-if="loading" vertical class="loading">加载中</van-loading>
 
-    <template v-else>
+    <div v-else class="form-body da-sheet">
       <button v-if="!isEdit" type="button" class="prefill-btn" @click="applySamplePrefill">
         使用方案示例预填本餐
       </button>
       <div class="meal-types">
-        <button
-          v-for="t in MEAL_TYPES"
-          :key="t"
-          type="button"
-          class="chip"
-          :class="{ active: mealType === t }"
-          @click="switchMealType(t)"
-        >
-          {{ MEAL_LABELS[t] }}
-        </button>
+        <div class="meal-chips">
+          <button
+            v-for="t in MEAL_TYPES"
+            :key="t"
+            type="button"
+            class="chip"
+            :class="{ active: mealType === t }"
+            @click="switchMealType(t)"
+          >
+            {{ MEAL_LABELS[t] }}
+          </button>
+        </div>
         <span class="date">{{ date }}</span>
       </div>
 
@@ -751,8 +832,10 @@ onMounted(load)
       <section v-if="lines.length" class="card meal-summary">
         <div class="meal-summary-head">
           <strong>本餐（{{ MEAL_LABELS[mealType] }}）</strong>
-          <small v-if="mealTargetKcal">{{ MEAL_LABELS[mealType] }}建议约 {{ mealTargetKcal }} kcal</small>
         </div>
+        <p v-if="mealTargetKcal != null" class="meal-hint" :class="{ over: mealOver }">
+          建议摄入约 {{ mealTargetKcal }} kcal，当前已完成 {{ mealPctLabel ?? 0 }}%。
+        </p>
         <div class="ring-row">
           <div class="ring-wrap">
             <svg viewBox="0 0 132 132" class="ring">
@@ -790,10 +873,14 @@ onMounted(load)
 
       <section v-for="(l, i) in lines" :key="l.key" class="card line" :class="{ pending: !l.gramsConfirmed }">
         <div class="line-head">
-          <strong>{{ l.foodName }}</strong>
-          <span v-if="!l.food" class="tag est">估算</span>
+          <div class="line-title">
+            <strong>{{ l.foodName }}</strong>
+            <button type="button" class="del" aria-label="删除" @click="removeLine(i)">
+              <van-icon name="cross" />
+            </button>
+            <span v-if="!l.food" class="tag est">估算</span>
+          </div>
           <span class="line-kcal">{{ Math.round(nutrientsOf(l).energyKcal || 0) }} 千卡</span>
-          <van-icon name="cross" class="del" @click="removeLine(i)" />
         </div>
         <p v-if="l.basis" class="muted basis">估算：{{ l.basis }}</p>
         <div v-if="l.dupOf" class="dup-hint">
@@ -816,26 +903,21 @@ onMounted(load)
         </div>
 
         <div class="amount-row">
-          <van-stepper
-            v-model="l.amount"
-            :min="l.unit === 'g' ? 1 : 0.5"
-            :step="l.unit === 'g' ? 10 : 0.5"
-            :decimal-length="l.unit === 'g' ? 0 : 1"
-            input-width="56px"
-            @change="onAmountChange(l)"
-          />
+          <button type="button" class="step-btn" aria-label="减少" @click="stepAmount(l, -1)">−</button>
+          <span class="amount-val">{{ l.amount }}</span>
           <div class="units">
             <button
               v-for="u in unitOptions(l)"
               :key="u"
               type="button"
-              class="chip sm"
+              class="unit-pill"
               :class="{ active: l.unit === u }"
               @click="changeUnit(l, u)"
             >
               {{ u === 'g' ? '克' : u }}
             </button>
           </div>
+          <button type="button" class="step-btn" aria-label="增加" @click="stepAmount(l, 1)">+</button>
         </div>
         <p v-if="l.unit !== 'g' && l.food" class="muted grams">约 {{ fmtAmount(Math.round(gramsOf(l))) }} 克</p>
 
@@ -889,7 +971,7 @@ onMounted(load)
           {{ lines.length ? '保存' : '删除本餐' }}
         </van-button>
       </div>
-    </template>
+    </div>
 
     <van-popup v-model:show="showText" position="bottom" round teleport="body">
       <div class="text-sheet">
@@ -946,8 +1028,8 @@ onMounted(load)
 <style scoped>
 .prefill-btn {
   display: block;
-  width: 100%;
-  margin-bottom: 10px;
+  width: calc(100% - 32px);
+  margin: 4px 16px 10px;
   padding: 10px 12px;
   border: 1px dashed #86efac;
   border-radius: 12px;
@@ -955,26 +1037,140 @@ onMounted(load)
   color: var(--hx-teal-700);
   font-size: 14px;
   font-weight: 600;
+  box-sizing: border-box;
 }
 .page {
   min-height: 100vh;
-  background: var(--hx-bg);
+  background: #f3faf7;
   padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+  box-sizing: border-box;
+  overflow-x: hidden;
 }
-:deep(.van-nav-bar) {
-  background: rgba(255, 255, 255, 0.86);
-  backdrop-filter: blur(10px);
+.da-hero {
+  position: relative;
+  padding: env(safe-area-inset-top, 0px) 16px 48px;
+  background-color: #e7f6f0;
+  background-size: cover;
+  background-position: center bottom;
+  background-repeat: no-repeat;
+  box-sizing: border-box;
 }
-:deep(.van-nav-bar__title) {
+.da-nav {
+  display: grid;
+  grid-template-columns: 40px 1fr 40px;
+  align-items: center;
+  height: 44px;
+  margin-bottom: 8px;
+}
+.nav-btn {
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: #1f2a37;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.nav-btn svg {
+  width: 22px;
+  height: 22px;
+}
+.nav-title {
+  margin: 0;
+  text-align: center;
+  font-size: 17px;
   font-weight: 800;
-  color: var(--hx-text);
-}
-:deep(.van-nav-bar .van-icon) {
-  color: #1677ff;
+  color: #1f2a37;
 }
 .nav-del {
+  min-width: 40px;
+  height: 40px;
+  border: 0;
+  background: transparent;
   color: var(--hx-danger);
   font-size: 14px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+}
+.da-hero :deep(.rts) {
+  margin-left: -16px;
+  margin-right: -16px;
+}
+.da-hero-row {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 100px;
+  padding: 4px 4px 0;
+}
+.da-copy {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+  flex: 1;
+  max-width: 70%;
+  padding-bottom: 10px;
+}
+.da-copy h2 {
+  margin: 0 0 6px;
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: #1f2a37;
+}
+.da-copy p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: #5f7386;
+  font-weight: 500;
+}
+.da-art {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  width: 120px;
+  height: 108px;
+  pointer-events: none;
+}
+.da-art .main {
+  position: absolute;
+  right: 0;
+  bottom: -10px;
+  width: 100px;
+  height: auto;
+  display: block;
+  filter: drop-shadow(0 8px 16px rgba(35, 155, 114, 0.16));
+}
+.da-art .deco {
+  position: absolute;
+  left: 2px;
+  bottom: 2px;
+  width: 34px;
+  height: auto;
+  display: block;
+}
+.form-body {
+  padding-bottom: calc(80px + env(safe-area-inset-bottom, 0px));
+  box-sizing: border-box;
+}
+.da-sheet {
+  position: relative;
+  z-index: 1;
+  margin: -28px 0 0;
+  padding-top: 8px;
+  border-radius: 24px 24px 0 0;
+  background: var(--hx-bg, #f5f7fa);
+  box-shadow: 0 -4px 24px rgba(15, 23, 42, 0.04);
 }
 .loading {
   padding: 48px 0;
@@ -993,21 +1189,35 @@ onMounted(load)
 .meal-types {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 10px;
   margin: 10px 16px 0;
 }
+.meal-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
 .meal-types .date {
-  margin-left: auto;
-  font-size: 12px;
-  color: var(--hx-muted);
+  flex: none;
+  margin-left: 0;
+  font-size: 11px;
+  font-weight: 500;
+  color: #94a3b8;
+  white-space: nowrap;
 }
 .chip {
   border: 1px solid var(--hx-n-200);
   background: var(--hx-n-50);
   color: var(--hx-text);
   font-size: 13px;
-  padding: 6px 12px;
+  padding: 6px 14px;
   border-radius: 999px;
+  font-family: inherit;
+  cursor: pointer;
 }
 .chip.sm {
   padding: 4px 10px;
@@ -1017,13 +1227,31 @@ onMounted(load)
   border-color: transparent;
   background: var(--hx-teal-light);
   color: var(--hx-teal);
-  font-weight: 600;
+  font-weight: 700;
+  padding: 6px 16px;
 }
 .search {
   margin: 6px 4px 0;
 }
 .search :deep(.van-search) {
   background: transparent;
+  padding: 8px 12px;
+}
+.search :deep(.van-search__content) {
+  min-height: 40px;
+  height: 40px;
+  border-radius: 999px;
+  align-items: center;
+}
+.search :deep(.van-field__left-icon) {
+  margin-right: 8px;
+}
+.search :deep(.van-field__left-icon .van-icon) {
+  font-size: 15px;
+}
+.search :deep(.van-field__control) {
+  min-height: 40px;
+  line-height: 40px;
 }
 .ai-btns {
   display: flex;
@@ -1182,19 +1410,52 @@ onMounted(load)
 .line-head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.line-title {
+  display: flex;
+  align-items: center;
   gap: 6px;
+  min-width: 0;
+  flex: 1;
 }
 .line-head strong {
   font-size: 15px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .line-kcal {
-  margin-left: auto;
+  flex: none;
   font-weight: 700;
   color: var(--hx-teal);
+  font-size: 13px;
+  white-space: nowrap;
 }
 .del {
-  margin-left: 6px;
-  color: var(--hx-muted);
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #cbd5e1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.del :deep(.van-icon) {
+  font-size: 14px;
+}
+.del:active {
+  color: #94a3b8;
+  background: #f1f5f9;
 }
 .confirm-hint {
   margin: 4px 0 0;
@@ -1208,10 +1469,62 @@ onMounted(load)
   gap: 8px;
   margin-top: 10px;
 }
+.step-btn {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: #f1f5f9; /* slate-100 */
+  color: #475569;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-family: inherit;
+  -webkit-tap-highlight-color: transparent;
+}
+.step-btn:active {
+  background: #e2e8f0;
+  transform: scale(0.96);
+}
+.amount-val {
+  min-width: 48px;
+  width: 48px;
+  text-align: center;
+  font-size: 16px;
+  font-weight: 800;
+  color: #1e293b;
+  font-variant-numeric: tabular-nums;
+  line-height: 32px;
+}
 .units {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+.unit-pill {
+  border: 0;
+  border-radius: 999px;
+  padding: 2px 8px;
+  background: #f8fafc;
+  color: #94a3b8;
+  font-size: 11px;
+  font-weight: 600;
+  font-family: inherit;
+  line-height: 1.35;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.unit-pill.active {
+  background: #e8f6f1;
+  color: #239b72;
 }
 .grams {
   margin: 6px 0 0;
@@ -1240,18 +1553,23 @@ onMounted(load)
   justify-content: space-between;
   align-items: baseline;
   gap: 10px;
-  margin-bottom: 14px;
+  margin-bottom: 6px;
 }
 .meal-summary-head strong {
   font-size: 17px;
   font-weight: 900;
   color: var(--hx-text);
 }
-.meal-summary-head small {
+.meal-hint {
+  margin: 0 0 14px;
   font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: #94a3b8; /* 未超标：浅灰，无焦虑感 */
+}
+.meal-hint.over {
+  color: #dc2626;
   font-weight: 600;
-  color: var(--hx-muted);
-  text-align: right;
 }
 .ring-row {
   display: grid;
@@ -1349,12 +1667,16 @@ onMounted(load)
   left: 0;
   right: 0;
   bottom: 0;
+  z-index: 30;
   display: flex;
   align-items: center;
   gap: 12px;
   padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
-  background: #fff;
-  box-shadow: 0 -6px 16px rgba(22, 119, 255, 0.06);
+  background: rgba(255, 255, 255, 0.9);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 -6px 16px rgba(15, 23, 42, 0.06);
+  box-sizing: border-box;
 }
 .total {
   flex: 1;
@@ -1375,6 +1697,16 @@ onMounted(load)
 .footer .van-button {
   width: 120px;
 }
+.footer :deep(.van-button--primary) {
+  background: #10b981;
+  border: 0;
+  color: #fff;
+  font-weight: 800;
+  box-shadow: 0 6px 16px rgba(16, 185, 129, 0.28);
+}
+.footer :deep(.van-button--primary:active) {
+  background: #059669;
+}
 .text-sheet {
   display: flex;
   flex-direction: column;
@@ -1386,7 +1718,7 @@ onMounted(load)
   background: var(--hx-n-50);
 }
 :deep(.van-button--primary) {
-  background: var(--hx-grad);
+  background: #10b981;
   border: 0;
 }
 </style>

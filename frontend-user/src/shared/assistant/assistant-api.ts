@@ -104,6 +104,8 @@ export interface AssistantBubbleMessage {
   role: 'USER' | 'ASSISTANT'
   status: AssistantMessageStatus
   content: string
+  /** 服务端意图：GOAL / STATUS / PLAN 等；用于分析卡软识别，不做医疗文本拆解 */
+  intent?: string
   actions?: AssistantAction[]
   errorText?: string
   /** 失败后能否用同一 clientMsgId 重试 */

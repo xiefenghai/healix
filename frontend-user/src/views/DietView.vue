@@ -19,6 +19,9 @@ import {
 import { parseSampleMeal } from '../shared/care-plan-labels'
 import DailyTrendChart from '../shared/DailyTrendChart.vue'
 import { lastNDays, parseYmd, type TrendBar } from '../shared/daily-trend'
+import RecordPageShell from '../shared/RecordPageShell.vue'
+import dietArt from '../assets/images/record/diet-art.png'
+import leafArt from '../assets/images/record/leaf-art.png'
 
 interface DietDaySummary {
   date: string
@@ -223,12 +226,19 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="page">
-    <van-nav-bar title="饮食记录" left-arrow fixed placeholder :border="false" @click-left="router.back()">
-      <template #right>
-        <span class="nav-link" @click="router.push('/diet/goal')">目标</span>
-      </template>
-    </van-nav-bar>
+  <RecordPageShell
+    title="饮食记录"
+    headline="记录饮食"
+    subtitle="关注每日饮食，助力健康管理"
+    :art-src="dietArt"
+    :deco-src="leafArt"
+    :show-history="false"
+    active-type="diet"
+    @back="router.back()"
+  >
+    <template #nav-right>
+      <button type="button" class="nav-text" @click="router.push('/diet/goal')">目标</button>
+    </template>
 
     <div class="date-bar">
       <button type="button" class="date-btn" :disabled="!canPrev" @click="shift(-1)">
@@ -386,7 +396,7 @@ onMounted(load)
 
       <p class="disclaimer">热量按《中国食物成分表》及家常菜谱计算，「估」为估算值，仅供参考。</p>
     </template>
-  </div>
+  </RecordPageShell>
 </template>
 
 <style scoped>
@@ -406,26 +416,14 @@ onMounted(load)
   font-weight: 600;
   color: var(--hx-muted);
 }
-.page {
-  min-height: 100vh;
-  background: var(--hx-bg);
-  padding-bottom: calc(32px + env(safe-area-inset-bottom, 0px));
-}
-:deep(.van-nav-bar) {
-  background: rgba(255, 255, 255, 0.86);
-  backdrop-filter: blur(10px);
-}
-:deep(.van-nav-bar__title) {
-  font-weight: 800;
-  color: var(--hx-text);
-}
-:deep(.van-nav-bar .van-icon) {
-  color: #1677ff;
-}
-.nav-link {
-  color: #1677ff;
+.nav-text {
+  min-width: 40px;
+  height: 40px;
+  border: 0;
+  background: transparent;
   font-size: 14px;
   font-weight: 600;
+  color: #1f2a37;
 }
 .loading {
   padding: 48px 0;
@@ -444,7 +442,7 @@ onMounted(load)
   align-items: center;
   justify-content: center;
   gap: 18px;
-  margin: 8px 16px 0;
+  margin: 0 0 4px;
 }
 .date-bar strong {
   min-width: 80px;
@@ -510,11 +508,12 @@ onMounted(load)
 }
 
 .card {
-  margin: 12px 16px 0;
+  margin: 12px 0 0;
   padding: 16px;
   border-radius: 16px;
-  background: #fff;
-  box-shadow: var(--hx-card-shadow);
+  background: #f7fbf9;
+  border: 1px solid #e6eef5;
+  box-shadow: none;
 }
 
 .summary {
@@ -763,7 +762,7 @@ onMounted(load)
   color: var(--hx-text);
 }
 .disclaimer {
-  margin: 16px 24px 0;
+  margin: 16px 8px 0;
   font-size: 11px;
   color: var(--hx-muted);
   text-align: center;

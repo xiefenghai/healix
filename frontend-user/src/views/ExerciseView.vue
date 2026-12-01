@@ -16,6 +16,9 @@ import {
 } from '../shared/exercise'
 import { buildWeekCalCells, WEEK_DAY_ORDER, type WeekCalCell } from './care-plan/carePlanDisplay'
 import sportRunnerImg from '../assets/images/sport-runner.png'
+import RecordPageShell from '../shared/RecordPageShell.vue'
+import exerciseArt from '../assets/images/record/exercise-art.png'
+import leafArt from '../assets/images/record/leaf-art.png'
 
 const router = useRouter()
 const today = ymd(new Date())
@@ -160,14 +163,21 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="page">
-    <van-nav-bar title="运动记录" left-arrow fixed placeholder :border="false" @click-left="router.back()">
-      <template #right>
-        <button type="button" class="nav-icon" aria-label="手动记录运动" @click="goAdd">
-          <van-icon name="plus" size="20" />
-        </button>
-      </template>
-    </van-nav-bar>
+  <RecordPageShell
+    title="运动记录"
+    headline="记录运动"
+    subtitle="关注日常活动，助力健康管理"
+    :art-src="exerciseArt"
+    :deco-src="leafArt"
+    :show-history="false"
+    active-type="exercise"
+    @back="router.back()"
+  >
+    <template #nav-right>
+      <button type="button" class="nav-icon" aria-label="手动记录运动" @click="goAdd">
+        <van-icon name="plus" size="20" />
+      </button>
+    </template>
 
     <van-loading v-if="loading && !day" vertical class="loading">加载中</van-loading>
 
@@ -442,32 +452,18 @@ onMounted(load)
 
       <p class="disclaimer">活跃分钟按世界卫生组织口径：中等强度 1 分钟计 1，较累计 2，轻松不计。</p>
     </template>
-  </div>
+  </RecordPageShell>
 </template>
 
 <style scoped>
-.page {
-  min-height: 100dvh;
-  background: linear-gradient(180deg, #e2f7f0 0%, #eef9f5 28%, #f6f8fa 55%);
-  padding-bottom: calc(32px + env(safe-area-inset-bottom, 0px));
-  box-sizing: border-box;
-}
-:deep(.van-nav-bar) {
-  background: transparent;
-}
-:deep(.van-nav-bar__title) {
-  font-size: 17px;
-  font-weight: 700;
-  color: #1d2129;
-}
-:deep(.van-nav-bar .van-icon) {
-  color: #1d2129;
-}
 .nav-icon {
+  width: 40px;
+  height: 40px;
   border: 0;
+  border-radius: 12px;
   background: transparent;
-  color: #1d2129;
-  padding: 4px;
+  color: #1f2a37;
+  padding: 0;
   display: grid;
   place-items: center;
   cursor: pointer;
@@ -480,11 +476,12 @@ onMounted(load)
 .summary-card {
   position: relative;
   overflow: hidden;
-  margin: 12px 16px;
+  margin: 0;
   padding: 16px;
   border-radius: 16px;
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.92) 0%, rgba(232, 249, 243, 0.95) 100%);
-  box-shadow: 0 4px 16px rgba(16, 185, 129, 0.08);
+  background: #f7fbf9;
+  border: 1px solid #e6eef5;
+  box-shadow: none;
   box-sizing: border-box;
   min-height: 112px;
 }
@@ -607,7 +604,7 @@ onMounted(load)
 
 /* —— 模块块 —— */
 .block {
-  margin: 8px 16px 0;
+  margin: 12px 0 0;
 }
 .block-head {
   display: flex;
@@ -987,8 +984,8 @@ onMounted(load)
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  width: calc(100% - 32px);
-  margin: 12px 16px 0;
+  width: 100%;
+  margin: 12px 0 0;
   padding: 12px 14px;
   border: 0;
   border-radius: 14px;

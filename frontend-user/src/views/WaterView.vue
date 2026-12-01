@@ -6,6 +6,9 @@ import { api } from '../api/http'
 import { addDays, ymd } from '../shared/diet'
 import DailyTrendChart from '../shared/DailyTrendChart.vue'
 import { lastNDays, parseYmd, type TrendBar } from '../shared/daily-trend'
+import RecordPageShell from '../shared/RecordPageShell.vue'
+import waterArt from '../assets/images/record/water-art.png'
+import dropArt from '../assets/images/record/drop-art.png'
 
 interface WaterEntry {
   id: string
@@ -45,6 +48,11 @@ const recordTime = ref(nowHm())
 const timePickerOpen = ref(false)
 const timePickerTarget = ref<'add' | 'edit'>('add')
 const timePickerValue = ref<string[]>(['12', '00'])
+const addCardRef = ref<HTMLElement | null>(null)
+
+function scrollToAdd() {
+  addCardRef.value?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+}
 
 const dateLabel = computed(() => (selectedDate.value === today ? '今天' : '昨天'))
 
@@ -224,8 +232,18 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="page">
-    <van-nav-bar title="饮水记录" left-arrow fixed placeholder :border="false" @click-left="router.back()" />
+  <RecordPageShell
+    class="water-page"
+    title="饮水记录"
+    headline="记录饮水"
+    subtitle="关注每日饮水，助力健康管理"
+    :art-src="waterArt"
+    :deco-src="dropArt"
+    :show-history="false"
+    active-type="water"
+    :is-dirty="!!customMl.trim()"
+    @back="router.back()"
+  >
     <van-loading v-if="loading && !day" vertical class="loading">加载中</van-loading>
     <template v-else-if="day">
       <div class="day-switch">
@@ -238,7 +256,17 @@ onMounted(load)
       <section class="card hero">
         <div class="hero-head">
           <h3>{{ dateLabel }}已喝</h3>
-          <small v-if="day.targetMl">目标 {{ day.targetMl }} ml</small>
+          <div class="hero-head-right">
+            <button
+              v-if="!day.reached && day.targetMl"
+              type="button"
+              class="head-link"
+              @click="scrollToAdd"
+            >
+              去补录 ›
+            </button>
+            <small v-else-if="day.targetMl">目标 {{ day.targetMl }} ml</small>
+          </div>
         </div>
         <div class="nums">
           <span class="big">{{ day.intakeMl }}</span>
@@ -247,11 +275,13 @@ onMounted(load)
         </div>
         <div v-if="day.targetMl" class="bar"><i :style="{ width: pct + '%' }" /></div>
         <p v-if="day.reached" class="ok">已达标，继续记也不会重复给健康豆</p>
-        <p v-else-if="day.taskPresent" class="hint">达标自动完成打卡</p>
+        <p v-else-if="day.taskPresent || day.targetMl" class="hint">
+          {{ dateLabel }}已饮水 {{ day.intakeMl }}ml，达标可自动完成打卡任务。
+        </p>
         <p v-else class="hint muted">方案未设置饮水目标，仍可记录</p>
       </section>
 
-      <section class="card add-card">
+      <section ref="addCardRef" class="card add-card">
         <p class="sec">记一杯</p>
         <van-field
           :model-value="recordTime"
@@ -287,9 +317,9 @@ onMounted(load)
           <div class="row-main">
             <strong>+{{ e.amountMl }} ml</strong>
             <span class="muted">{{ timeOnly(e.createdAt) }}</span>
+            <span v-if="e.recordedByStaff" class="muted staff">健管师代录</span>
           </div>
-          <span v-if="e.recordedByStaff" class="muted">健管师代录</span>
-          <div v-else class="row-actions">
+          <div v-if="!e.recordedByStaff" class="row-actions">
             <button type="button" class="link" :disabled="busy" @click="openEdit(e)">修改</button>
             <button type="button" class="link danger" :disabled="busy" @click="removeEntry(e)">删除</button>
           </div>
@@ -340,33 +370,48 @@ onMounted(load)
         @cancel="timePickerOpen = false"
       />
     </van-popup>
-  </div>
+  </RecordPageShell>
 </template>
 
 <style scoped>
-.page {
-  min-height: 100vh;
-  background: var(--hx-bg);
-  padding-bottom: calc(32px + env(safe-area-inset-bottom, 0px));
+/* 头部 3D 杯子：缩小为右下点缀，文字区更舒展 */
+.water-page :deep(.hero-copy) {
+  max-width: 70%;
+  flex: 1 1 70%;
+  z-index: 1;
 }
-:deep(.van-nav-bar) {
-  background: rgba(255, 255, 255, 0.86);
-  backdrop-filter: blur(10px);
+.water-page :deep(.hero-copy p) {
+  max-width: none;
 }
-:deep(.van-nav-bar__title) {
-  font-weight: 800;
-  color: var(--hx-text);
+.water-page :deep(.hero-art) {
+  width: 88px;
+  height: 92px;
+  margin-right: -4px;
+  margin-bottom: -6px;
 }
-:deep(.van-nav-bar .van-icon) {
-  color: #1677ff;
+.water-page :deep(.hero-art .main) {
+  right: -2px;
+  bottom: -4px;
+  width: 72px;
+  height: auto;
+  filter: drop-shadow(0 4px 10px rgba(35, 155, 114, 0.14));
 }
+.water-page :deep(.hero-art .deco) {
+  left: 0;
+  bottom: 6px;
+  width: 26px;
+}
+.water-page :deep(.rps-hero) {
+  background-color: #e7f6f0;
+}
+
 .loading {
-  padding: 48px 0;
+  padding: 40px 0;
 }
 .day-switch {
   display: flex;
   gap: 8px;
-  padding: 12px 16px 0;
+  padding: 0 0 4px;
 }
 .day-switch button {
   border: 0;
@@ -383,27 +428,45 @@ onMounted(load)
   color: #fff;
 }
 .card {
-  margin: 12px 16px 0;
-  padding: 18px 16px;
+  margin: 12px 0 0;
+  padding: 16px;
   border-radius: 16px;
-  background: #fff;
-  box-shadow: var(--hx-card-shadow);
+  background: #f7fbf9;
+  border: 1px solid #e6eef5;
+  box-shadow: none;
 }
 .hero-head {
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
+  align-items: center;
   margin-bottom: 10px;
+  gap: 10px;
 }
 .hero-head h3 {
   margin: 0;
   font-size: 16px;
   font-weight: 800;
 }
+.hero-head-right {
+  flex: none;
+  display: flex;
+  align-items: center;
+}
 .hero-head small {
   font-size: 12px;
   font-weight: 600;
   color: var(--hx-muted);
+}
+.head-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: #239b72;
+  font-family: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
 .nums {
   display: flex;
@@ -521,43 +584,57 @@ onMounted(load)
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   padding: 12px 0;
   border-bottom: 1px solid var(--hx-n-100);
+  box-sizing: border-box;
 }
 .row:last-child {
   border-bottom: 0;
 }
 .row-main {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 10px;
   min-width: 0;
+  flex: 1;
 }
 .row-main strong {
   font-size: 15px;
   font-weight: 800;
+  line-height: 1.2;
+  white-space: nowrap;
 }
 .muted {
   color: var(--hx-muted);
   font-weight: 600;
   font-size: 12px;
+  line-height: 1.2;
+}
+.muted.staff {
+  margin-left: 2px;
 }
 .row-actions {
   display: flex;
-  gap: 12px;
+  align-items: center;
+  gap: 14px;
   flex-shrink: 0;
 }
 .link {
   border: 0;
   background: transparent;
   padding: 0;
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--hx-teal);
+  font-size: 12px;
+  font-weight: 600;
+  color: #64748b;
+  text-decoration: none;
+  font-family: inherit;
+  line-height: 1.2;
+  cursor: pointer;
 }
 .link.danger {
-  color: var(--hx-danger);
+  color: #94a3b8;
+  text-decoration: none;
 }
 .link:disabled {
   opacity: 0.45;

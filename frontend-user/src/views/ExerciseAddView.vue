@@ -16,6 +16,9 @@ import {
   type ExerciseType,
   type Intensity,
 } from '../shared/exercise'
+import RecordPageShell from '../shared/RecordPageShell.vue'
+import exerciseArt from '../assets/images/record/exercise-art.png'
+import leafArt from '../assets/images/record/leaf-art.png'
 
 const route = useRoute()
 const router = useRouter()
@@ -44,6 +47,17 @@ const distanceKm = ref<string>('')
 const note = ref('')
 const symptoms = ref<string[]>([])
 const showMore = ref(false)
+const isDirty = computed(
+  () =>
+    !readonly.value &&
+    !!(
+      note.value.trim() ||
+      symptoms.value.length ||
+      avgHr.value.trim() ||
+      distanceKm.value.trim() ||
+      (editId ? false : typeCode.value)
+    ),
+)
 
 const DURATION_PRESETS = [10, 20, 30, 45, 60]
 
@@ -198,19 +212,20 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="page">
-    <van-nav-bar
-      :title="editId ? (readonly ? '运动记录' : '编辑运动') : '记录运动'"
-      left-arrow
-      fixed
-      placeholder
-      :border="false"
-      @click-left="router.back()"
-    >
-      <template v-if="editId && !readonly" #right>
-        <span class="nav-link danger" @click="remove">删除</span>
-      </template>
-    </van-nav-bar>
+  <RecordPageShell
+    :title="editId ? (readonly ? '运动记录' : '编辑运动') : '记录运动'"
+    headline="记录运动"
+    subtitle="关注日常活动，助力健康管理"
+    :art-src="exerciseArt"
+    :deco-src="leafArt"
+    :show-history="false"
+    active-type="exercise"
+    :is-dirty="isDirty"
+    @back="router.back()"
+  >
+    <template v-if="editId && !readonly" #nav-right>
+      <button type="button" class="nav-text danger" @click="remove">删除</button>
+    </template>
 
     <van-loading v-if="loading" vertical class="loading">加载中</van-loading>
 
@@ -356,35 +371,27 @@ onMounted(load)
         </div>
       </div>
     </van-popup>
-  </div>
+  </RecordPageShell>
 </template>
 
 <style scoped>
-.page {
-  min-height: 100vh;
-  background: var(--hx-bg);
-  padding-bottom: calc(32px + env(safe-area-inset-bottom, 0px));
-}
-:deep(.van-nav-bar) {
-  background: rgba(255, 255, 255, 0.86);
-  backdrop-filter: blur(10px);
-}
-:deep(.van-nav-bar__title) {
-  font-weight: 800;
-  color: var(--hx-text);
-}
-:deep(.van-nav-bar .van-icon) {
-  color: #1677ff;
-}
-.nav-link.danger {
-  color: var(--hx-warn);
+.nav-text {
+  min-width: 40px;
+  height: 40px;
+  border: 0;
+  background: transparent;
   font-size: 14px;
+  font-weight: 600;
+  color: #1f2a37;
+}
+.nav-text.danger {
+  color: var(--hx-warn);
 }
 .loading {
   padding: 48px 0;
 }
 .notice {
-  margin: 12px 16px 0;
+  margin: 0 0 12px;
   padding: 8px 10px;
   border-radius: 10px;
   font-size: 13px;
@@ -392,11 +399,12 @@ onMounted(load)
   background: var(--hx-orange-soft);
 }
 .card {
-  margin: 12px 16px 0;
+  margin: 12px 0 0;
   padding: 14px 16px;
   border-radius: 16px;
-  background: #fff;
-  box-shadow: var(--hx-card-shadow);
+  background: #f7fbf9;
+  border: 1px solid #e6eef5;
+  box-shadow: none;
 }
 .label {
   margin-bottom: 8px;
@@ -509,14 +517,14 @@ onMounted(load)
   background: var(--hx-danger-bg);
 }
 .actions {
-  margin: 20px 16px 0;
+  margin: 20px 0 0;
 }
 :deep(.van-button--primary) {
   background: var(--hx-grad);
   border: 0;
 }
 .disclaimer {
-  margin: 12px 24px 0;
+  margin: 12px 8px 0;
   font-size: 11px;
   color: var(--hx-muted);
   text-align: center;

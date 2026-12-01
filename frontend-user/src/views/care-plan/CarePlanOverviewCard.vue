@@ -2,9 +2,10 @@
 import { computed, ref } from 'vue'
 import { validityLabel } from './carePlanDisplay'
 import { isMaleGender } from '../../shared/patient-store'
+import { HealthManagerCard } from '../../shared/health-manager'
+import type { HealthManagerPresence } from '../../shared/health-manager'
 import heroRunnerFemaleImg from '../../assets/images/hero-runner.png'
 import heroRunnerMaleImg from '../../assets/images/hero-runner-male.png'
-import doctorAvatarImg from '../../assets/images/doctor.png'
 
 type CapsuleKind = 'weight' | 'bp' | 'glucose'
 type GoalCapsule = {
@@ -37,7 +38,6 @@ const emit = defineEmits<{
 
 /** 方案总览首屏：默认展开充实核心指导 */
 const summaryOpen = ref(true)
-const avatarBroken = ref(false)
 
 const heroImg = computed(() =>
   isMaleGender(props.gender) ? heroRunnerMaleImg : heroRunnerFemaleImg,
@@ -91,12 +91,8 @@ const periodParts = computed(() => {
 
 const staffDisplay = computed(() => String(props.staffName || '').trim())
 const showStaff = computed(() => !!staffDisplay.value)
-/** 与首页一致：无真实头像时用本地 doctor.png，不编造 */
-const staffAvatar = computed(() => {
-  if (avatarBroken.value) return doctorAvatarImg
-  const u = String(props.staffAvatarUrl || '').trim()
-  return u || doctorAvatarImg
-})
+const staffPresence = computed<HealthManagerPresence>(() => (isActive.value ? 'online' : 'history'))
+const staffStatusLabel = computed(() => (isActive.value ? '随时为您服务' : ''))
 
 function fmtNum(n: number) {
   const r = Math.round(n * 10) / 10
@@ -354,25 +350,21 @@ const summaryPreview = computed(() => planBullets.value[0] || '')
       </div>
     </section>
 
-    <!-- 专属健管师：与首页卡片视觉一致；无真实姓名则隐藏 -->
-    <section v-if="showStaff" class="staff-card" aria-label="专属健管师">
-      <div class="staff-l">
-        <span class="staff-avatar" :class="{ online: isActive }" aria-hidden="true">
-          <img class="staff-avatar-img" :src="staffAvatar" alt="" @error="avatarBroken = true" />
-          <i v-if="isActive" class="avatar-online" />
-        </span>
-        <div class="staff-tx">
-          <b>{{ staffDisplay }}</b>
-          <span class="staff-sub" :class="{ online: isActive }">
-            <i class="online-dot" aria-hidden="true" />
-            {{ isActive ? '在线 · 随时为您服务' : '历史方案健管师' }}
-          </span>
-        </div>
-      </div>
-      <button v-if="!historyMode" type="button" class="staff-cta" @click="emit('goChat')">
-        去沟通 ›
-      </button>
-    </section>
+    <!-- 专属健管师：组件化紧凑卡；无真实姓名则隐藏 -->
+    <HealthManagerCard
+      v-if="showStaff"
+      density="compact"
+      class="staff-hm-card"
+      :name="staffDisplay"
+      :avatar-url="staffAvatarUrl"
+      tag=""
+      :status="staffPresence"
+      :status-label="staffStatusLabel"
+      :show-avatar-status="isActive"
+      :show-cta="!historyMode"
+      cta-label="去沟通 ›"
+      @contact="emit('goChat')"
+    />
 
     <section v-if="goalCapsules.length" class="caps-card" aria-label="核心目标">
       <header v-if="showViewAllGoals" class="caps-hd">
@@ -507,6 +499,8 @@ const summaryPreview = computed(() => planBullets.value[0] || '')
 
 .hero-card {
   position: relative;
+  z-index: 0;
+  isolation: isolate;
   overflow: hidden;
   min-height: 148px;
   aspect-ratio: 2.55 / 1;
@@ -519,7 +513,8 @@ const summaryPreview = computed(() => planBullets.value[0] || '')
 }
 .hero-main {
   position: relative;
-  z-index: 10;
+  /* 必须高于 .hero-art，否则人物插画会盖住方案名称 / 周期文案 */
+  z-index: 2;
   max-width: 58%;
 }
 .pill {
@@ -606,15 +601,10 @@ const summaryPreview = computed(() => planBullets.value[0] || '')
   box-shadow: 0 8px 28px rgba(15, 23, 42, 0.05);
   box-sizing: border-box;
 }
-.staff-card {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 14px 16px;
-  border-radius: 16px;
-  background: #fff;
-  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.05);
-  box-sizing: border-box;
+.staff-hm-card {
+  border: 0 !important;
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.05) !important;
+  padding: 14px 16px !important;
 }
 .period-body {
   flex: 1;
@@ -650,96 +640,6 @@ const summaryPreview = computed(() => planBullets.value[0] || '')
   color: #94a3b8;
 }
 
-.staff-l {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.staff-avatar {
-  position: relative;
-  flex: none;
-  width: 48px;
-  height: 48px;
-  border-radius: 50%;
-  background: #e2e8f0;
-  border: 2px solid #d1fae5;
-  box-shadow: 0 2px 8px rgba(16, 185, 129, 0.14);
-  box-sizing: border-box;
-}
-.staff-avatar-img {
-  width: 100%;
-  height: 100%;
-  border-radius: 50%;
-  object-fit: cover;
-  object-position: center 18%;
-  display: block;
-}
-.avatar-online {
-  position: absolute;
-  right: 1px;
-  bottom: 1px;
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: #10b981;
-  border: 2px solid #fff;
-  box-sizing: border-box;
-  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.2);
-}
-.staff-tx {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.staff-tx b {
-  font-size: 16px;
-  font-weight: 800;
-  color: #102a43;
-  line-height: 1.2;
-  letter-spacing: -0.02em;
-}
-.staff-sub {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 12px;
-  font-weight: 500;
-  color: #64748b;
-  line-height: 1.3;
-}
-.staff-sub.online {
-  color: #64748b;
-  font-weight: 500;
-}
-.online-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #10b981;
-  flex: none;
-  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
-}
-.staff-cta {
-  flex: none;
-  align-self: center;
-  border: 0;
-  background: #e8f6f1;
-  color: #239b72;
-  font-size: 12px;
-  font-weight: 700;
-  font-family: inherit;
-  border-radius: 999px;
-  padding: 6px 12px;
-  cursor: pointer;
-  white-space: nowrap;
-  -webkit-tap-highlight-color: transparent;
-}
-.staff-cta:active {
-  opacity: 0.85;
-}
 
 .caps-card {
   padding: 14px;

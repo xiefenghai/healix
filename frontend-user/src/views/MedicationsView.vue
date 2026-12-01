@@ -4,6 +4,9 @@ import { useRoute, useRouter } from 'vue-router'
 import MedBoxPanel from './medication/MedBoxPanel.vue'
 import MedRecordPanel from './medication/MedRecordPanel.vue'
 import MedTodayPanel from './medication/MedTodayPanel.vue'
+import RecordPageShell from '../shared/RecordPageShell.vue'
+import medArt from '../assets/images/record/med-art.png'
+import leafArt from '../assets/images/record/leaf-art.png'
 
 type Tab = 'today' | 'box' | 'record'
 const TABS: { key: Tab; label: string }[] = [
@@ -21,14 +24,19 @@ watch(tab, (t) => {
 </script>
 
 <template>
-  <div class="page">
-    <van-nav-bar title="用药管理" left-arrow fixed placeholder :border="false" @click-left="router.back()">
-      <template #right>
-        <span class="nav-link" @click="router.push('/medications/reminder')">
-          <van-icon name="bell" /> 提醒
-        </span>
-      </template>
-    </van-nav-bar>
+  <RecordPageShell
+    title="用药管理"
+    headline="记录用药"
+    subtitle="关注服药情况，助力健康管理"
+    :art-src="medArt"
+    :deco-src="leafArt"
+    :show-history="false"
+    active-type="medication"
+    @back="router.back()"
+  >
+    <template #nav-right>
+      <button type="button" class="nav-text" @click="router.push('/medications/reminder')">提醒</button>
+    </template>
 
     <div class="tabs">
       <button v-for="t in TABS" :key="t.key" type="button" :class="{ active: tab === t.key }" @click="tab = t.key">
@@ -36,52 +44,34 @@ watch(tab, (t) => {
       </button>
     </div>
 
-    <KeepAlive>
-      <MedTodayPanel v-if="tab === 'today'" @go-box="tab = 'box'" />
-      <MedBoxPanel v-else-if="tab === 'box'" />
-      <MedRecordPanel v-else />
-    </KeepAlive>
-  </div>
+    <div class="panel">
+      <KeepAlive>
+        <MedTodayPanel v-if="tab === 'today'" @go-box="tab = 'box'" />
+        <MedBoxPanel v-else-if="tab === 'box'" />
+        <MedRecordPanel v-else />
+      </KeepAlive>
+    </div>
+  </RecordPageShell>
 </template>
 
 <style scoped>
-.page {
-  min-height: 100vh;
-  background: var(--hx-bg);
-  padding-bottom: calc(28px + env(safe-area-inset-bottom, 0px));
-}
-:deep(.van-nav-bar) {
-  background: rgba(255, 255, 255, 0.86);
-  backdrop-filter: blur(10px);
-}
-:deep(.van-nav-bar__title) {
-  font-weight: 800;
-  color: var(--hx-text);
-}
-:deep(.van-nav-bar .van-icon) {
-  color: #1677ff;
-}
-.nav-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  color: #1677ff;
+.nav-text {
+  min-width: 40px;
+  height: 40px;
+  border: 0;
+  background: transparent;
   font-size: 14px;
   font-weight: 600;
+  color: #1f2a37;
 }
 .tabs {
-  position: sticky;
-  top: 46px;
-  z-index: 5;
   display: flex;
   gap: 6px;
-  margin: 8px 16px 0;
+  margin: 0 0 4px;
   padding: 4px;
   border-radius: 999px;
-  background: #fff;
-  border: 1px solid rgba(22, 119, 255, 0.08);
-  box-shadow: var(--hx-card-shadow);
-  backdrop-filter: blur(8px);
+  background: #f3faf7;
+  border: 1px solid #e6eef5;
 }
 .tabs button {
   flex: 1;
@@ -96,6 +86,15 @@ watch(tab, (t) => {
 .tabs button.active {
   color: #fff;
   background: var(--hx-grad);
-  box-shadow: 0 6px 14px rgba(22, 119, 255, 0.18);
+  box-shadow: 0 6px 14px rgba(35, 155, 114, 0.18);
+}
+.panel {
+  margin-top: 8px;
+}
+.panel :deep(.page),
+.panel :deep(.panel-root) {
+  min-height: 0;
+  background: transparent;
+  padding-bottom: 0;
 }
 </style>

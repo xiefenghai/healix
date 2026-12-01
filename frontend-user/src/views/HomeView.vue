@@ -45,7 +45,8 @@ import {
 } from '../shared/patient-store'
 import { loadRewardSummary, type RewardBadge, type RewardSummary } from '../shared/rewards'
 import { ymd } from '../shared/diet'
-import doctorAvatarImg from '../assets/images/doctor.png'
+import { HealthManagerCard } from '../shared/health-manager'
+import type { HealthManagerPresence } from '../shared/health-manager'
 /** 全年龄段晨练角色（现网资源为 jpg；去白底由 TransparentCutoutImg 处理） */
 import heroGirlImg from '../assets/images/hero-girl.jpg'
 import heroBoyImg from '../assets/images/hero-boy.jpg'
@@ -53,6 +54,7 @@ import heroSeniorFemaleImg from '../assets/images/hero-senior-female.jpg'
 import heroSeniorMaleImg from '../assets/images/hero-senior-male.jpg'
 import heroBgImg from '../assets/images/hero-bg.png'
 import TransparentCutoutImg from '../shared/TransparentCutoutImg.vue'
+import HealixBrand from '../shared/HealixBrand.vue'
 import RecordIcon from '../shared/RecordIcon.vue'
 import type { RecordIconName } from '../shared/RecordIcon.vue'
 import recordEntryGridIcon from '../assets/icons/record-entry/grid.png'
@@ -212,31 +214,15 @@ const careOrgName = ref('')
 /** 专属健管师姓名（切勿用会话 peopleName：那是就诊人） */
 const careManagerName = ref('')
 const careContacting = ref(false)
-/** 健管师真实头像 URL（个人资料）；空则用本地 doctor.png */
+/** 健管师真实头像 URL；空则组件内回退默认图（保留字段，现网暂未接线） */
 const careManagerAvatarUrl = ref('')
-const coachAvatarBroken = ref(false)
-const COACH_AVATAR_DEFAULT = doctorAvatarImg
-
-const coachAvatarSrc = computed(() => {
-  if (coachAvatarBroken.value) return COACH_AVATAR_DEFAULT
-  return careManagerAvatarUrl.value.trim() || COACH_AVATAR_DEFAULT
-})
-
-function onCoachAvatarError() {
-  if (!coachAvatarBroken.value) coachAvatarBroken.value = true
-}
-
-watch(careManagerAvatarUrl, () => {
-  coachAvatarBroken.value = false
-})
 
 const careCompanion = computed(() => {
   const unread = careUnread.value
   const rawName = careManagerName.value.trim()
   const name = rawName || '孙悦'
   const title = `${name} · 您的专属健管师`
-  const state = (unread > 0 ? 'unread' : 'online') as 'unread' | 'online'
-  const statusLabel = unread > 0 ? '未读' : '在线'
+  const state = (unread > 0 ? 'unread' : 'online') as HealthManagerPresence
   const say =
     unread > 0
       ? `${unread > 99 ? '99+' : unread} 条新消息`
@@ -246,8 +232,7 @@ const careCompanion = computed(() => {
     name,
     title,
     role: '专属健管师',
-    subtitle: '为您提供专业健康管理',
-    statusLabel,
+    subtitle: '专属健康管理服务',
     say,
     cta: unread > 0 ? '查看消息' : '去沟通',
   }
@@ -2806,25 +2791,7 @@ async function offerScience() {
         <img class="hero-scape" :src="heroBgImg" alt="" aria-hidden="true" draggable="false" />
         <div class="hero-fore">
           <header class="hero-nav">
-            <div class="brand hero-brand">
-              <span class="mark leaf" aria-hidden="true">
-                <svg viewBox="0 0 24 24">
-                  <path
-                    d="M12 20s-7-4.35-7-9.6A4.2 4.2 0 0112 7.1a4.2 4.2 0 017 3.3c0 5.25-7 9.6-7 9.6z"
-                    fill="currentColor"
-                  />
-                  <path
-                    d="M7.2 12.2h2.1l1.2-2.4 1.7 4.6 1.3-2.2h2.3"
-                    fill="none"
-                    stroke="#fff"
-                    stroke-width="1.6"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  />
-                </svg>
-              </span>
-              <span class="name">Heal<em>ix</em></span>
-            </div>
+            <HealixBrand class="hero-brand" variant="nav" />
             <div class="hero-nav-actions">
               <button
                 type="button"
@@ -2929,7 +2896,7 @@ async function offerScience() {
             class="rec-item"
             @click="goRecordEntry(item)"
           >
-            <RecordIcon :name="item.icon" />
+            <RecordIcon :name="item.icon" :size="64" />
             <em>{{ item.label }}</em>
           </button>
         </div>
@@ -3039,25 +3006,7 @@ async function offerScience() {
         <img class="hero-scape" :src="heroBgImg" alt="" aria-hidden="true" draggable="false" />
         <div class="hero-fore">
           <header class="hero-nav">
-            <div class="brand hero-brand">
-              <span class="mark leaf" aria-hidden="true">
-                <svg viewBox="0 0 24 24">
-                  <path
-                    d="M12 20s-7-4.35-7-9.6A4.2 4.2 0 0112 7.1a4.2 4.2 0 017 3.3c0 5.25-7 9.6-7 9.6z"
-                    fill="currentColor"
-                  />
-                  <path
-                    d="M7.2 12.2h2.1l1.2-2.4 1.7 4.6 1.3-2.2h2.3"
-                    fill="none"
-                    stroke="#fff"
-                    stroke-width="1.6"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  />
-                </svg>
-              </span>
-              <span class="name">Heal<em>ix</em></span>
-            </div>
+            <HealixBrand class="hero-brand" variant="nav" />
             <div class="hero-nav-actions">
               <button
                 type="button"
@@ -3137,7 +3086,10 @@ async function offerScience() {
             <span class="sg-core-tx">
               <span class="sg-tag">核心目标</span>
               <em>{{ stageGoalsDuo.core.title }}</em>
-              <b>{{ stageGoalsDuo.core.value }}</b>
+              <span class="sg-core-meta">
+                <b>{{ stageGoalsDuo.core.value }}</b>
+                <small v-if="stageGoalsDuo.core.gapHint">{{ stageGoalsDuo.core.gapHint }}</small>
+              </span>
             </span>
           </div>
           <div
@@ -3154,7 +3106,6 @@ async function offerScience() {
             </span>
             <strong>{{ stageGoalsDuo.core.pct }}%</strong>
           </div>
-          <p v-if="stageGoalsDuo.core.gapHint" class="sg-gap-hint">{{ stageGoalsDuo.core.gapHint }}</p>
           <p v-else-if="stageGoalsDuo.core.pct == null" class="sg-core-status">
             {{ stageGoalsDuo.core.pctLabel }}
           </p>
@@ -3297,53 +3248,18 @@ async function offerScience() {
         </div>
       </section>
 
-      <section
-        class="l1 l1-soft"
-        :data-state="careCompanion.state"
-        :aria-label="`${careCompanion.title}，${careCompanion.say}`"
-      >
-        <div class="in">
-          <div class="avatar" aria-hidden="true">
-            <img
-              class="avatar-img"
-              :src="coachAvatarSrc"
-              alt=""
-              @error="onCoachAvatarError"
-            />
-          </div>
-          <div class="mid">
-            <div class="nm">
-              <b>{{ careCompanion.name }}</b>
-              <span class="role-tag">{{ careCompanion.role }}</span>
-            </div>
-            <p class="sub-desc">{{ careCompanion.subtitle }}</p>
-            <div class="l1sub">
-              <template v-if="careCompanion.state === 'unread'">
-                <span class="st unread">未读</span>
-                <span class="sep" aria-hidden="true">·</span>
-                <span class="say">{{ careCompanion.say }}</span>
-              </template>
-              <span v-else class="say online">
-                <i class="online-dot" aria-hidden="true" />
-                在线 · {{ careCompanion.say }}
-              </span>
-            </div>
-          </div>
-          <button type="button" class="act" :disabled="careContacting" @click="openCareCompanion">
-            <svg class="act-ic" viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                d="M8.5 19.5 4 21l1.2-3.6A8 8 0 1 1 12 20a7.9 7.9 0 0 1-3.5-.5Z"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
-            <span>{{ careContacting ? '打开中…' : careCompanion.cta }}</span>
-          </button>
-        </div>
-      </section>
+      <HealthManagerCard
+        density="default"
+        :name="careCompanion.name"
+        :avatar-url="careManagerAvatarUrl"
+        :tag="careCompanion.role"
+        :subtitle="careCompanion.subtitle"
+        :status="careCompanion.state"
+        :status-label="careCompanion.say"
+        :cta-label="careCompanion.cta"
+        :cta-loading="careContacting"
+        @contact="openCareCompanion"
+      />
 
       <section class="record-entry" aria-label="记录入口">
         <div class="record-entry-hd">
@@ -3366,7 +3282,7 @@ async function offerScience() {
             class="rec-item"
             @click="goRecordEntry(item)"
           >
-            <RecordIcon :name="item.icon" :size="44" />
+            <RecordIcon :name="item.icon" :size="64" />
             <em>{{ item.label }}</em>
           </button>
         </div>
@@ -3661,10 +3577,10 @@ async function offerScience() {
   gap: 10px 4px;
 }
 .home.mode-care .record-entry-grid.is-collapsed {
-  max-height: 148px;
+  max-height: 186px;
 }
 .home.mode-care .record-entry-grid.is-open {
-  max-height: 230px;
+  max-height: 286px;
 }
 .home.mode-care .rec-item {
   gap: 6px;
@@ -4336,11 +4252,11 @@ async function offerScience() {
   transition: max-height 0.3s ease;
 }
 .record-entry-grid.is-collapsed {
-  /* 2 行：48 切图 + 8 间距 + 12 文案 */
-  max-height: 160px;
+  /* 2 行：64 图标 + 间距 + 文案 */
+  max-height: 196px;
 }
 .record-entry-grid.is-open {
-  max-height: 240px;
+  max-height: 300px;
 }
 .record-entry-fold {
   display: flex;
@@ -4729,20 +4645,14 @@ async function offerScience() {
   box-sizing: border-box;
   -webkit-tap-highlight-color: transparent;
 }
-.sg-core-status,
-.sg-gap-hint {
+.sg-core-status {
   margin: 0;
-  padding-left: 46px;
   font-size: 12px;
   font-weight: 600;
   color: #627d98;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   box-sizing: border-box;
-}
-.sg-gap-hint {
-  color: #52606d;
-  font-weight: 500;
 }
 .sg-core-main {
   display: flex;
@@ -4751,6 +4661,7 @@ async function offerScience() {
   min-width: 0;
 }
 .sg-core-tx {
+  flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -4767,20 +4678,42 @@ async function offerScience() {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.sg-core-tx b {
+.sg-core-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+}
+.sg-core-meta b {
   margin: 0;
+  min-width: 0;
+  flex: 1;
   font-size: 13px;
   font-weight: 600;
   color: #334e68;
   line-height: 1.35;
-  white-space: normal;
-  word-break: break-word;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.sg-core-meta small {
+  flex: none;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: #52606d;
+  line-height: 1.35;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .sg-bar {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding-left: 46px; /* 与图标+间距对齐 */
+  width: 100%;
   box-sizing: border-box;
 }
 .sg-bar-track {

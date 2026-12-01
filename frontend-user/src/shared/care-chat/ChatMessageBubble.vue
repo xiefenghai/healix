@@ -47,13 +47,14 @@ withDefaults(
 
 <style scoped>
 .bubble {
-  max-width: 78%;
-  padding: 8px 11px;
+  max-width: 70%;
+  padding: 10px 14px;
   border-radius: 16px;
   border-top-left-radius: 6px;
   background: #fff;
   border: 1px solid #eef2f7;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  box-sizing: border-box;
 }
 .bubble.mine {
   border-top-left-radius: 16px;
@@ -76,8 +77,15 @@ withDefaults(
   gap: 10px;
   font-size: 11px;
   line-height: 1.2;
+  color: #94a3b8; /* slate-400 */
+  margin-bottom: 4px;
+}
+.bubble-meta span:last-child {
+  flex: none;
+  font-size: 11px;
+  font-weight: 500;
   color: #94a3b8;
-  margin-bottom: 3px;
+  letter-spacing: 0.01em;
 }
 .bubble.has-metric .bubble-meta {
   padding: 0 4px 6px;

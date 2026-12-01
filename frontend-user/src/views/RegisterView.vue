@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { showToast } from 'vant'
 import { api, setToken } from '../api/http'
 import LegalConsent from '../shared/LegalConsent.vue'
+import HealixBrand from '../shared/HealixBrand.vue'
 
 const router = useRouter()
 const mobile = ref('')
@@ -89,31 +90,7 @@ async function submit() {
 
     <section class="hero">
       <div class="hero-copy">
-        <div class="brand-row">
-          <svg class="brand-mark" viewBox="0 0 36 36" aria-hidden="true">
-            <defs>
-              <linearGradient id="hxRegBlue" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stop-color="#38BDF8" />
-                <stop offset="100%" stop-color="#0EA5E9" />
-              </linearGradient>
-              <linearGradient id="hxRegTeal" x1="100%" y1="0%" x2="0%" y2="100%">
-                <stop offset="0%" stop-color="#2DD4BF" />
-                <stop offset="100%" stop-color="#0D9488" />
-              </linearGradient>
-            </defs>
-            <!-- 蓝绿双色缠绕 infinity -->
-            <path
-              d="M11.5 18c0-4.6 3.2-8.2 7.2-8.2 2.4 0 4.4 1.1 5.6 2.8C22.7 10.2 20.1 8.5 17 8.5 11.8 8.5 7.5 13 7.5 18.5S11.8 28.5 17 28.5c3.1 0 5.7-1.7 7.3-4.1-1.2 1.7-3.2 2.8-5.6 2.8-4 0-7.2-3.6-7.2-8.2V18z"
-              fill="url(#hxRegTeal)"
-            />
-            <path
-              d="M24.5 18c0 4.6-3.2 8.2-7.2 8.2-2.4 0-4.4-1.1-5.6-2.8C13.3 25.8 15.9 27.5 19 27.5c5.2 0 9.5-4.5 9.5-10S24.2 7.5 19 7.5c-3.1 0-5.7 1.7-7.3 4.1 1.2-1.7 3.2-2.8 5.6-2.8 4 0 7.2 3.6 7.2 8.2V18z"
-              fill="url(#hxRegBlue)"
-              opacity="0.92"
-            />
-          </svg>
-          <span class="brand-name">Healix</span>
-        </div>
+        <HealixBrand variant="hero" />
         <h1>创建账号</h1>
         <p>开启您的健康管理之旅</p>
       </div>

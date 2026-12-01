@@ -48,6 +48,15 @@ function pct(b: TrendBar) {
 function toggle(date: string) {
   selected.value = selected.value === date ? null : date
 }
+
+/** 14 日等密集轴：隔天显示，选中日始终显示，避免挤在一起 */
+function showAxisLabel(date: string, index: number) {
+  const n = props.bars.length
+  if (n <= 8) return true
+  if (selected.value === date) return true
+  const last = n - 1
+  return (last - index) % 2 === 0
+}
 </script>
 
 <template>
@@ -78,7 +87,13 @@ function toggle(date: string) {
       </button>
     </div>
     <div class="axis">
-      <span v-for="b in bars" :key="b.date" :class="{ sel: selected === b.date }">{{ axisLabel(b.date, bars.length) }}</span>
+      <span
+        v-for="(b, i) in bars"
+        :key="b.date"
+        :class="{ sel: selected === b.date, ghost: !showAxisLabel(b.date, i) }"
+      >
+        {{ showAxisLabel(b.date, i) ? axisLabel(b.date, bars.length) : '' }}
+      </span>
     </div>
     <p class="caption" :class="{ show: !!caption }">{{ caption || '点柱子看当天数值' }}</p>
   </div>
@@ -174,14 +189,22 @@ function toggle(date: string) {
 .axis {
   display: flex;
   gap: 4px;
-  margin-top: 4px;
+  margin-top: 6px;
 }
 
 .axis span {
   flex: 1;
+  min-width: 0;
   text-align: center;
-  font-size: 10px;
+  font-size: 11px;
+  font-weight: 600;
   color: var(--hx-n-500);
+  line-height: 1.2;
+}
+
+.axis span.ghost {
+  color: transparent;
+  user-select: none;
 }
 
 .axis span.sel {

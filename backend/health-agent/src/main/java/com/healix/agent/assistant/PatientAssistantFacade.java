@@ -264,7 +264,9 @@ public class PatientAssistantFacade {
 
         try {
             conversationService.markStreaming(turn.assistantMessage().getId());
-            boolean canCallModel = llmClient.isEnabled();
+            // 能力说明走确定性模板，避免模型过度拒答后触发安全误拦
+            boolean preferTemplate = intent == AssistantIntentEnum.CAPABILITY;
+            boolean canCallModel = !preferTemplate && llmClient.isEnabled();
             if (canCallModel) {
                 dailyCap.assertWithinCap(cmd.accountId());
                 aiUsageGuard.check(cmd.tenantId(), FeatureFlagKeyEnum.AI_PATIENT_AGENT, QuotaKeyEnum.AI_CALL_MONTHLY);
@@ -393,6 +395,9 @@ public class PatientAssistantFacade {
             return fromTopic;
         }
         String msg = content == null ? "" : content;
+        if (isCapabilityQuestion(msg)) {
+            return AssistantIntentEnum.CAPABILITY;
+        }
         if (containsAny(msg, "目标", "进度", "完成还有")) {
             return AssistantIntentEnum.GOAL;
         }
@@ -420,6 +425,16 @@ public class PatientAssistantFacade {
         return AssistantIntentEnum.CHITCHAT;
     }
 
+    /** 「能帮我看什么记录 / 你能做什么」等能力询问 */
+    private static boolean isCapabilityQuestion(String msg) {
+        if (!StringUtils.hasText(msg)) {
+            return false;
+        }
+        boolean asksWhat = containsAny(msg, "什么记录", "哪些记录", "什么数据", "哪些数据", "看什么", "做什么", "帮什么", "能做什么", "可以做什么");
+        boolean asksHelp = containsAny(msg, "能帮", "可以帮", "你会", "你能", "你可以", "支持什么", "有什么功能");
+        return asksWhat || (asksHelp && containsAny(msg, "记录", "数据", "功能", "什么"));
+    }
+
     private static boolean containsAny(String msg, String... kws) {
         for (String kw : kws) {
             if (msg.contains(kw)) {
@@ -430,6 +445,9 @@ public class PatientAssistantFacade {
     }
 
     private String templateReply(AssistantFactSheet sheet, AssistantIntentEnum intent) {
+        if (intent == AssistantIntentEnum.CAPABILITY) {
+            return capabilityReply(sheet);
+        }
         StringBuilder sb = new StringBuilder();
         sb.append("根据你目前的记录：\n");
         int n = 0;
@@ -464,6 +482,20 @@ public class PatientAssistantFacade {
         }
         sb.append("\n以上数字来自你的健康记录。若要更细的趋势，可打开健康页查看。");
         return sb.toString().trim();
+    }
+
+    private String capabilityReply(AssistantFactSheet sheet) {
+        boolean inCare = sheet != null && "CARE".equalsIgnoreCase(sheet.getServiceMode());
+        StringBuilder sb = new StringBuilder();
+        sb.append("可以。我能结合你本人的健康记录，帮你看这些内容：\n");
+        sb.append("· 身体指标：体重、血压、血糖及近期趋势\n");
+        sb.append("· 生活行为：饮食、饮水、睡眠、运动、心情\n");
+        sb.append("· 用药打卡进度（不做停药、换药或调剂量建议）\n");
+        if (inCare) {
+            sb.append("· 今日方案任务与目标进度\n");
+        }
+        sb.append("\n你可以直接问「最近血压怎么样」「今天任务完成了吗」，或点下方去查看 / 补记。");
+        return sb.toString();
     }
 
     private String buildGreeting(String displayName, boolean inCare) {
