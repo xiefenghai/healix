@@ -21,4 +21,16 @@ public class StaffCockpitAgentConfig {
                 .tools(staffAgentTools)
                 .build();
     }
+
+    /** 与 Staff 同配置类注册，避免 assistant.react 包条件装配漏建。 */
+    @Bean
+    @ConditionalOnBean(name = "healixChatModel")
+    public com.healix.agent.assistant.react.PatientAssistantAgent patientAssistantAgent(
+            @Qualifier("healixChatModel") ChatLanguageModel chatLanguageModel,
+            com.healix.agent.assistant.react.PatientAssistantTools patientAssistantTools) {
+        return AiServices.builder(com.healix.agent.assistant.react.PatientAssistantAgent.class)
+                .chatLanguageModel(chatLanguageModel)
+                .tools(patientAssistantTools)
+                .build();
+    }
 }
