@@ -36,13 +36,17 @@ public class AgentLlmStartupLogger {
     @Autowired(required = false)
     private com.healix.agent.react.StaffCockpitAgent staffCockpitAgent;
 
+    @Autowired(required = false)
+    private com.healix.agent.assistant.react.PatientAssistantAgent patientAssistantAgent;
+
     @EventListener(ApplicationReadyEvent.class)
     public void logAgentStatus() {
         boolean keyConfigured = StringUtils.hasText(apiKey) && !apiKey.contains("placeholder");
         boolean visionConfigured = StringUtils.hasText(visionApiKey);
         boolean reactReady = staffCockpitAgent != null;
+        boolean patientReactReady = patientAssistantAgent != null;
         log.info(
-                "[Agent] startup profiles={} llmEnabled={} provider={} model={} apiKeyConfigured={} visionConfigured={} visionModel={} reactEnabled={}",
+                "[Agent] startup profiles={} llmEnabled={} provider={} model={} apiKeyConfigured={} visionConfigured={} visionModel={} reactEnabled={} patientReactEnabled={}",
                 activeProfiles,
                 agentEnabled,
                 provider,
@@ -50,7 +54,8 @@ public class AgentLlmStartupLogger {
                 keyConfigured,
                 visionConfigured,
                 StringUtils.hasText(visionModel) ? visionModel : "-",
-                reactReady);
+                reactReady,
+                patientReactReady);
         if (!agentEnabled) {
             log.warn(
                     "[Agent] LLM 未启用：健管助手将使用模板生成。请设置 healix.agent.enabled=true 或启用 dev profile");

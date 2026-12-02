@@ -9,9 +9,8 @@ import com.healix.core.assistant.dto.ActionDto;
 import dev.langchain4j.service.Result;
 import java.util.List;
 import java.util.function.Consumer;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -21,16 +20,24 @@ import org.springframework.util.StringUtils;
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class PatientReActRunner {
 
     private final PatientAssistantTools patientAssistantTools;
+    private final ObjectProvider<PatientAssistantAgent> patientAssistantAgent;
 
-    @Autowired(required = false)
-    private PatientAssistantAgent patientAssistantAgent;
+    public PatientReActRunner(
+            PatientAssistantTools patientAssistantTools,
+            ObjectProvider<PatientAssistantAgent> patientAssistantAgent) {
+        this.patientAssistantTools = patientAssistantTools;
+        this.patientAssistantAgent = patientAssistantAgent;
+    }
 
     public boolean plannerReady() {
-        return patientAssistantAgent != null;
+        return patientAssistantAgent.getIfAvailable() != null;
+    }
+
+    private PatientAssistantAgent agent() {
+        return patientAssistantAgent.getIfAvailable();
     }
 
     public record RunResult(
@@ -58,10 +65,11 @@ public class PatientReActRunner {
             if (progressSink != null) {
                 progressSink.accept("正在思考并查看你的记录…");
             }
-            if (patientAssistantAgent != null) {
+            if (agent() != null) {
                 return runPlanner(userMessage, history, inCare);
             }
-            return runFallback(topic, inCare);
+            log.warn("[patient-react] planner unavailable, fallback topic={} msg={}", topic, trim(userMessage, 40));
+            return runFallback(topic, userMessage, inCare);
         } finally {
             PatientAssistantTurnContext.close();
         }
@@ -71,9 +79,9 @@ public class PatientReActRunner {
         PatientAssistantTurnContext turn = PatientAssistantTurnContext.require();
         try {
             // topic 芯片：先强制拉对应工具，再让模型基于结果作答（硬数据、软措辞）
-            prefetchTopic(turn.topicHint());
+            prefetch(turn.topicHint(), userMessage);
             String envelope = buildEnvelope(turn, userMessage, history);
-            Result<String> result = patientAssistantAgent.handle(envelope);
+            Result<String> result = agent().handle(envelope);
             String content = result == null ? null : result.content();
             String draft = StringUtils.hasText(content)
                     ? AgentReplyPlainText.sanitize(content)
@@ -88,13 +96,13 @@ public class PatientReActRunner {
                     AssistantActionCatalog.forIntent(weak.name(), inCare));
         } catch (Exception e) {
             log.warn("[patient-react] planner failed: {}", e.getMessage(), e);
-            return runFallback(turn.topicHint(), inCare);
+            return runFallback(turn.topicHint(), userMessage, inCare);
         }
     }
 
-    private RunResult runFallback(String topic, boolean inCare) {
+    private RunResult runFallback(String topic, String userMessage, boolean inCare) {
         PatientAssistantTurnContext turn = PatientAssistantTurnContext.require();
-        prefetchTopic(topic);
+        prefetch(topic, userMessage);
         String draft;
         if (hasOkFacts(turn.sheet())) {
             draft = fallbackText(turn);
@@ -111,8 +119,12 @@ public class PatientReActRunner {
                 AssistantActionCatalog.forIntent(weak.name(), inCare));
     }
 
-    private void prefetchTopic(String topic) {
+    /** topic 芯片优先；否则按用户原话轻量选工具，避免无 Planner 时一律落能力清单。 */
+    private void prefetch(String topic, String userMessage) {
         AssistantIntentEnum e = AssistantIntentEnum.ofOrNull(topic);
+        if (e == null) {
+            e = weakIntentFromMessage(userMessage);
+        }
         if (e == null) {
             return;
         }
@@ -125,6 +137,35 @@ public class PatientReActRunner {
                 // BLOCKED 等不在此预取
             }
         }
+    }
+
+    static AssistantIntentEnum weakIntentFromMessage(String userMessage) {
+        if (!StringUtils.hasText(userMessage)) {
+            return null;
+        }
+        String msg = userMessage.trim();
+        if (containsAny(msg, "能看什么", "能做什么", "你可以做什么", "支持哪些", "看什么记录", "有哪些能力")) {
+            return AssistantIntentEnum.CAPABILITY;
+        }
+        if (containsAny(msg, "目标", "方案", "今日任务", "打卡进度", "任务完成")) {
+            return AssistantIntentEnum.PLAN;
+        }
+        if (containsAny(msg, "在管", "入组", "健管师", "服务模式")) {
+            return AssistantIntentEnum.SERVICE;
+        }
+        if (containsAny(msg, "血压", "血糖", "体重", "体征", "指标", "趋势", "健康状况", "身体状况", "用药")) {
+            return AssistantIntentEnum.STATUS;
+        }
+        return null;
+    }
+
+    private static boolean containsAny(String msg, String... keys) {
+        for (String k : keys) {
+            if (msg.contains(k)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean hasOkFacts(AssistantFactSheet sheet) {

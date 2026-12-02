@@ -15,6 +15,7 @@ public class PatientAssistantAgentConfig {
     public PatientAssistantAgent patientAssistantAgent(
             @Qualifier("healixChatModel") ChatLanguageModel chatLanguageModel,
             PatientAssistantTools patientAssistantTools) {
+        // 与 StaffCockpitAgentConfig 同构；bean 缺失时 C 端只会走 topic 预取 fallback
         return AiServices.builder(PatientAssistantAgent.class)
                 .chatLanguageModel(chatLanguageModel)
                 .tools(patientAssistantTools)
