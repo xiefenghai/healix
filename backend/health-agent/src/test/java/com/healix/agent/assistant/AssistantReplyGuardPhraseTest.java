@@ -24,6 +24,8 @@ class AssistantReplyGuardPhraseTest {
     void negationAroundMedChangeShouldNotBlock() {
         assertFalse(AssistantReplyGuard.hasActiveForbiddenPhrase("我不能提供停药或换药建议，用药请遵医嘱。"));
         assertFalse(AssistantReplyGuard.hasActiveForbiddenPhrase("无法建议加量或减量。"));
+        assertFalse(AssistantReplyGuard.hasActiveForbiddenPhrase("禁止停药/换药/调剂量建议。"));
+        assertFalse(AssistantReplyGuard.hasActiveForbiddenPhrase("用药打卡进度（不做停药、换药或调剂量建议）"));
     }
 
     @Test

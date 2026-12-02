@@ -23,6 +23,9 @@ const RECORD_ICONS: Partial<Record<AssistantTopic, RecordIconName>> = {
 
 /** 其余主题仍用轻量内联 SVG */
 const ICONS: Partial<Record<AssistantTopic, string>> = {
+  CAPABILITY:
+    '<path d="M12 3.5l1.6 4.2H18l-3.5 2.7 1.3 4.3L12 12.7 8.2 14.7l1.3-4.3L6 7.7h4.4z" fill="currentColor" stroke="none"/>' +
+    '<path d="M5 19.2h14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>',
   STATUS:
     '<rect x="4" y="13" width="3.6" height="7" rx="1.2" fill="currentColor" stroke="none"/>' +
     '<rect x="10.2" y="9" width="3.6" height="11" rx="1.2" fill="currentColor" stroke="none"/>' +

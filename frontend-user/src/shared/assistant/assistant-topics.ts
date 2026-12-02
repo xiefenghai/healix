@@ -1,5 +1,12 @@
 /** 快捷提问：预设句作为「用户消息」发送（技术方案 §4.3；文案对齐设计稿） */
-export type AssistantTopic = 'STATUS' | 'GOAL' | 'EXERCISE' | 'DIET' | 'SLEEP' | 'OTHER'
+export type AssistantTopic =
+  | 'CAPABILITY'
+  | 'STATUS'
+  | 'GOAL'
+  | 'EXERCISE'
+  | 'DIET'
+  | 'SLEEP'
+  | 'OTHER'
 
 export interface AssistantTopicDef {
   key: AssistantTopic
@@ -18,6 +25,14 @@ export interface AssistantTopicDef {
 }
 
 export const ASSISTANT_TOPICS: readonly AssistantTopicDef[] = [
+  {
+    key: 'CAPABILITY',
+    label: '能看什么',
+    question: '你能帮我看什么',
+    hint: '了解助手能力边界',
+    preset: '你能帮我看什么记录？',
+    tone: 'mint',
+  },
   {
     key: 'STATUS',
     label: '健康状况',

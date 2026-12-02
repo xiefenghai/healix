@@ -40,9 +40,12 @@ const useAnalysisCard = computed(() => {
   if (st !== 'COMPLETED' && st !== 'BLOCKED') return false
   if (!props.message.content?.trim()) return false
   const intent = String(props.message.intent || '').toUpperCase()
+  if (intent === 'CAPABILITY') return false
   if (intent === 'GOAL' || intent === 'STATUS' || intent === 'PLAN') return true
   return blocks.value.some((b) => b.type === 'facts')
 })
+
+const isCapability = computed(() => String(props.message.intent || '').toUpperCase() === 'CAPABILITY')
 
 /** 服务端 actions + 已入组时按需补「联系健管师」 */
 const displayActions = computed((): AssistantAction[] => {
@@ -90,10 +93,10 @@ function onAct(path: string) {
         <p v-else class="fs">请重新提问一次。</p>
       </div>
 
-      <!-- 进行中、尚无正文 -->
+      <!-- 进行中、尚无正文：展示 ReAct 工具进度 -->
       <div v-else-if="message.status === 'STREAMING' && !message.content" class="bubble wait" aria-live="polite">
         <span class="dots" aria-hidden="true"><i /><i /><i /></span>
-        <span class="wt">正在查看你的记录…</span>
+        <span class="wt">{{ message.progressHint || '正在查看你的记录…' }}</span>
       </div>
 
       <!-- 健康分析卡 -->
@@ -106,8 +109,9 @@ function onAct(path: string) {
       />
 
       <!-- 普通 AI 气泡 -->
-      <div v-else class="bubble ai" :class="{ streaming: message.status === 'STREAMING' }">
+      <div v-else class="bubble ai" :class="{ streaming: message.status === 'STREAMING', cap: isCapability }">
         <span v-if="message.status === 'BLOCKED'" class="safe">安全提示</span>
+        <span v-else-if="isCapability" class="cap-tag">能力说明</span>
         <div class="md" :class="{ streaming: message.status === 'STREAMING' }">
           <template v-for="(b, bi) in blocks" :key="bi">
             <div v-if="b.type === 'p'" class="p" v-html="b.lines[0]" />
@@ -321,6 +325,19 @@ function onAct(path: string) {
   color: var(--as-warn-text);
   font-size: 11px;
   font-weight: 700;
+}
+.cap-tag {
+  display: inline-block;
+  margin-bottom: 6px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: #e8f6f1;
+  color: #239b72;
+  font-size: 11px;
+  font-weight: 700;
+}
+.bubble.ai.cap {
+  border-color: rgba(35, 155, 114, 0.22);
 }
 .wait {
   display: flex;

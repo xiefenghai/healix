@@ -1,0 +1,259 @@
+package com.healix.agent.assistant.react;
+
+import com.healix.agent.assistant.model.AssistantFactSheet;
+import com.healix.agent.llm.LlmClient.ChatTurn;
+import com.healix.agent.support.AgentReplyPlainText;
+import com.healix.core.assistant.enums.AssistantIntentEnum;
+import com.healix.core.assistant.support.AssistantActionCatalog;
+import com.healix.core.assistant.dto.ActionDto;
+import dev.langchain4j.service.Result;
+import java.util.List;
+import java.util.function.Consumer;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
+
+/**
+ * C 端健康助手执行入口：对齐健管端 {@code StaffReActRunner}。
+ * 软入口由 AiServices 选工具；topic 芯片作软提示；无 Planner 时回落 listCapabilities / 趋势工具。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class PatientReActRunner {
+
+    private final PatientAssistantTools patientAssistantTools;
+
+    @Autowired(required = false)
+    private PatientAssistantAgent patientAssistantAgent;
+
+    public boolean plannerReady() {
+        return patientAssistantAgent != null;
+    }
+
+    public record RunResult(
+            String draft,
+            AssistantFactSheet sheet,
+            boolean modelUsed,
+            List<String> toolTrace,
+            AssistantIntentEnum weakIntent,
+            List<ActionDto> actions) {}
+
+    public RunResult run(
+            String accountId,
+            String peopleId,
+            String tenantId,
+            String displayName,
+            boolean inCare,
+            String userMessage,
+            String topicHint,
+            List<ChatTurn> history,
+            Consumer<String> progressSink) {
+        String topic = StringUtils.hasText(topicHint) ? topicHint.trim() : null;
+        PatientAssistantTurnContext.open(
+                accountId, peopleId, tenantId, displayName, inCare, topic, progressSink);
+        try {
+            if (progressSink != null) {
+                progressSink.accept("正在思考并查看你的记录…");
+            }
+            if (patientAssistantAgent != null) {
+                return runPlanner(userMessage, history, inCare);
+            }
+            return runFallback(topic, inCare);
+        } finally {
+            PatientAssistantTurnContext.close();
+        }
+    }
+
+    private RunResult runPlanner(String userMessage, List<ChatTurn> history, boolean inCare) {
+        PatientAssistantTurnContext turn = PatientAssistantTurnContext.require();
+        try {
+            // topic 芯片：先强制拉对应工具，再让模型基于结果作答（硬数据、软措辞）
+            prefetchTopic(turn.topicHint());
+            String envelope = buildEnvelope(turn, userMessage, history);
+            Result<String> result = patientAssistantAgent.handle(envelope);
+            String content = result == null ? null : result.content();
+            String draft = StringUtils.hasText(content)
+                    ? AgentReplyPlainText.sanitize(content)
+                    : fallbackText(turn);
+            AssistantIntentEnum weak = weakIntentFromTrace(turn.toolTrace(), turn.topicHint());
+            return new RunResult(
+                    draft,
+                    turn.sheet(),
+                    true,
+                    turn.toolTrace(),
+                    weak,
+                    AssistantActionCatalog.forIntent(weak.name(), inCare));
+        } catch (Exception e) {
+            log.warn("[patient-react] planner failed: {}", e.getMessage(), e);
+            return runFallback(turn.topicHint(), inCare);
+        }
+    }
+
+    private RunResult runFallback(String topic, boolean inCare) {
+        PatientAssistantTurnContext turn = PatientAssistantTurnContext.require();
+        prefetchTopic(topic);
+        String draft;
+        if (hasOkFacts(turn.sheet())) {
+            draft = fallbackText(turn);
+        } else {
+            draft = patientAssistantTools.listCapabilities();
+        }
+        AssistantIntentEnum weak = weakIntentFromTrace(turn.toolTrace(), topic);
+        return new RunResult(
+                draft,
+                turn.sheet(),
+                false,
+                turn.toolTrace(),
+                weak,
+                AssistantActionCatalog.forIntent(weak.name(), inCare));
+    }
+
+    private void prefetchTopic(String topic) {
+        AssistantIntentEnum e = AssistantIntentEnum.ofOrNull(topic);
+        if (e == null) {
+            return;
+        }
+        switch (e) {
+            case STATUS, EXERCISE, DIET, SLEEP, MEDICATION -> patientAssistantTools.getVitalTrends();
+            case GOAL, PLAN -> patientAssistantTools.getPlanAndGoals();
+            case CAPABILITY, CHITCHAT -> patientAssistantTools.listCapabilities();
+            case SERVICE -> patientAssistantTools.getServiceMode();
+            default -> {
+                // BLOCKED 等不在此预取
+            }
+        }
+    }
+
+    private static boolean hasOkFacts(AssistantFactSheet sheet) {
+        if (sheet == null || sheet.getSlices() == null) {
+            return false;
+        }
+        for (AssistantFactSheet.Slice slice : sheet.getSlices()) {
+            if (slice == null || !"OK".equals(slice.getStatus()) || slice.getFacts() == null) {
+                continue;
+            }
+            for (var f : slice.getFacts()) {
+                if (f != null && StringUtils.hasText(f.value())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static String fallbackText(PatientAssistantTurnContext turn) {
+        AssistantFactSheet sheet = turn.sheet();
+        StringBuilder sb = new StringBuilder();
+        int n = 0;
+        if (sheet != null) {
+            for (AssistantFactSheet.Slice slice : sheet.getSlices()) {
+                if (slice == null || !"OK".equals(slice.getStatus()) || slice.getFacts() == null) {
+                    continue;
+                }
+                for (var f : slice.getFacts()) {
+                    if (f == null || !StringUtils.hasText(f.value())) {
+                        continue;
+                    }
+                    if (++n > 6) {
+                        break;
+                    }
+                    if (n == 1) {
+                        sb.append("根据你目前的记录：\n");
+                    }
+                    sb.append("· ")
+                            .append(StringUtils.hasText(f.label()) ? f.label() : "记录")
+                            .append("：")
+                            .append(f.value());
+                    if (StringUtils.hasText(f.unit())) {
+                        sb.append(f.unit());
+                    }
+                    sb.append('\n');
+                }
+            }
+        }
+        if (n == 0) {
+            return "还没有足够的个人记录供我参考。去「记录」补几条后，我就能结合你的数据来说明。";
+        }
+        sb.append("\n以上数字来自你的健康记录。若要更细趋势，可打开健康页查看。");
+        return sb.toString().trim();
+    }
+
+    static String buildEnvelope(PatientAssistantTurnContext turn, String userMessage, List<ChatTurn> history) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("inCare=").append(turn.inCare() ? "yes" : "no").append('\n');
+        sb.append("peopleId=").append(turn.peopleId()).append('\n');
+        sb.append("patientName=")
+                .append(StringUtils.hasText(turn.displayName()) ? turn.displayName() : "家人")
+                .append('\n');
+        if (StringUtils.hasText(turn.topicHint())) {
+            sb.append("topicHint=").append(turn.topicHint()).append('\n');
+        }
+        if (!turn.toolTrace().isEmpty()) {
+            sb.append("prefetchedTools=").append(String.join(",", turn.toolTrace())).append('\n');
+            sb.append("prefetchedFacts:\n");
+            sb.append(summarizeSheetBrief(turn.sheet())).append('\n');
+        }
+        if (history != null && !history.isEmpty()) {
+            sb.append("recentHistory:\n");
+            int from = Math.max(0, history.size() - 4);
+            for (int i = from; i < history.size(); i++) {
+                ChatTurn t = history.get(i);
+                if (StringUtils.hasText(t.user())) {
+                    sb.append("- user: ").append(trim(t.user(), 200)).append('\n');
+                }
+                if (StringUtils.hasText(t.assistant())) {
+                    sb.append("- assistant: ").append(trim(t.assistant(), 200)).append('\n');
+                }
+            }
+        }
+        sb.append("---\n");
+        sb.append(userMessage == null ? "" : userMessage.trim());
+        return sb.toString();
+    }
+
+    private static String summarizeSheetBrief(AssistantFactSheet sheet) {
+        if (sheet == null || sheet.getSlices() == null) {
+            return "(none)";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (AssistantFactSheet.Slice s : sheet.getSlices()) {
+            if (s == null) {
+                continue;
+            }
+            sb.append('[').append(s.getCode()).append(' ').append(s.getStatus()).append("] ");
+            int c = s.getFacts() == null ? 0 : s.getFacts().size();
+            sb.append(c).append(" facts; ");
+        }
+        return sb.toString().trim();
+    }
+
+    static AssistantIntentEnum weakIntentFromTrace(List<String> trace, String topic) {
+        AssistantIntentEnum fromTopic = AssistantIntentEnum.ofOrNull(topic);
+        if (fromTopic != null && fromTopic != AssistantIntentEnum.BLOCKED) {
+            return fromTopic;
+        }
+        if (trace == null || trace.isEmpty()) {
+            return AssistantIntentEnum.CHITCHAT;
+        }
+        // 以最后一次工具为准
+        String last = trace.get(trace.size() - 1);
+        return switch (last) {
+            case "listCapabilities" -> AssistantIntentEnum.CAPABILITY;
+            case "getVitalTrends" -> AssistantIntentEnum.STATUS;
+            case "getPlanAndGoals" -> AssistantIntentEnum.PLAN;
+            case "getServiceMode" -> AssistantIntentEnum.SERVICE;
+            default -> AssistantIntentEnum.CHITCHAT;
+        };
+    }
+
+    private static String trim(String text, int max) {
+        if (text == null) {
+            return "";
+        }
+        String t = text.trim();
+        return t.length() <= max ? t : t.substring(0, max) + "…";
+    }
+}

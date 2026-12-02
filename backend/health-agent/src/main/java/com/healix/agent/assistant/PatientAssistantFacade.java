@@ -1,6 +1,7 @@
 package com.healix.agent.assistant;
 
 import com.healix.agent.assistant.model.AssistantFactSheet;
+import com.healix.agent.assistant.react.PatientReActRunner;
 import com.healix.agent.llm.LlmClient;
 import com.healix.agent.support.AiUsageGuard;
 import com.healix.common.exception.BusinessException;
@@ -61,13 +62,13 @@ public class PatientAssistantFacade {
     private final TrendSummaryService trendSummaryService;
     private final CareServiceEntryService careServiceEntryService;
     private final IdentityService identityService;
-    private final AssistantContextBuilder contextBuilder;
     private final AssistantPromptComposer promptComposer;
     private final AssistantInputGuard inputGuard;
     private final AssistantReplyGuard replyGuard;
     private final PatientAssistantDailyCap dailyCap;
     private final LlmClient llmClient;
     private final AiUsageGuard aiUsageGuard;
+    private final PatientReActRunner patientReActRunner;
 
     @Value("${healix.agent.patient-enabled:true}")
     private boolean patientEnabled;
@@ -212,7 +213,6 @@ public class PatientAssistantFacade {
 
         long started = System.currentTimeMillis();
         AssistantInputGuard.Result blocked = inputGuard.check(content);
-        AssistantIntentEnum intent = resolveIntent(cmd.topic(), content, blocked);
 
         if (blocked.kind() != AssistantInputGuard.Kind.NONE) {
             AiMessage finished = conversationService.finishAssistant(
@@ -228,7 +228,7 @@ public class PatientAssistantFacade {
             saveAudit(
                     cmd,
                     turn,
-                    intent,
+                    AssistantIntentEnum.BLOCKED,
                     null,
                     null,
                     blocked.fixedReply(),
@@ -245,15 +245,23 @@ public class PatientAssistantFacade {
                     "assistantMessage", asst);
         }
 
-        AssistantFactSheet sheet = contextBuilder.build(cmd.accountId(), cmd.peopleId(), intent);
-        String system = promptComposer.composeSystem(sheet);
+        String displayName = "家人";
+        try {
+            PeopleProfile p = identityService.requirePeople(cmd.peopleId());
+            if (StringUtils.hasText(p.getDisplayName())) {
+                displayName = p.getDisplayName().trim();
+            }
+        } catch (Exception ignored) {
+            // 称呼降级
+        }
+
         List<HistoryTurn> history = conversationService.recentTurns(session.getId(), turn.userMessage().getId(), 3);
         List<LlmClient.ChatTurn> llmHistory = new ArrayList<>();
         for (HistoryTurn h : history) {
             llmHistory.add(new LlmClient.ChatTurn(h.user(), h.assistant()));
         }
 
-        String draft;
+        String draft = null;
         boolean modelUsed = false;
         Integer tokenIn = null;
         Integer tokenOut = null;
@@ -261,42 +269,32 @@ public class PatientAssistantFacade {
         AiMessageStatusEnum status;
         String finalText;
         String errorCode = null;
+        AssistantFactSheet sheet = null;
+        AssistantIntentEnum intent = AssistantIntentEnum.CHITCHAT;
+        List<String> toolTrace = List.of();
 
         try {
             conversationService.markStreaming(turn.assistantMessage().getId());
-            // 能力说明走确定性模板，避免模型过度拒答后触发安全误拦
-            boolean preferTemplate = intent == AssistantIntentEnum.CAPABILITY;
-            boolean canCallModel = !preferTemplate && llmClient.isEnabled();
-            if (canCallModel) {
+            if (patientReActRunner.plannerReady() || llmClient.isEnabled()) {
                 dailyCap.assertWithinCap(cmd.accountId());
                 aiUsageGuard.check(cmd.tenantId(), FeatureFlagKeyEnum.AI_PATIENT_AGENT, QuotaKeyEnum.AI_CALL_MONTHLY);
-                // 先缓冲模型输出，通过接地/安全校验后再下发，避免「先出全文再变失败」
-                StringBuilder buf = new StringBuilder();
-                var llm = llmClient.streamChat(
-                        "patient-assistant",
-                        system,
-                        content,
-                        llmHistory,
-                        token -> {
-                            if (token != null) {
-                                buf.append(token);
-                            }
-                        });
-                if (llm.fromLlm() && StringUtils.hasText(llm.content())) {
-                    draft = llm.content();
-                    modelUsed = true;
-                    tokenIn = llm.promptTokens();
-                    tokenOut = llm.completionTokens();
-                } else if (StringUtils.hasText(buf)) {
-                    draft = buf.toString();
-                    modelUsed = true;
-                } else {
-                    draft = templateReply(sheet, intent);
-                    modelUsed = false;
-                }
-            } else {
-                draft = templateReply(sheet, intent);
             }
+
+            PatientReActRunner.RunResult react = patientReActRunner.run(
+                    cmd.accountId(),
+                    cmd.peopleId(),
+                    cmd.tenantId(),
+                    displayName,
+                    inCare,
+                    content,
+                    cmd.topic(),
+                    llmHistory,
+                    text -> emit(sse, "progress", Map.of("text", text == null ? "" : text)));
+            draft = react.draft();
+            sheet = react.sheet();
+            modelUsed = react.modelUsed();
+            intent = react.weakIntent() == null ? AssistantIntentEnum.CHITCHAT : react.weakIntent();
+            toolTrace = react.toolTrace() == null ? List.of() : react.toolTrace();
 
             AssistantReplyGuard.Result guarded = replyGuard.validate(cmd.tenantId(), cmd.peopleId(), draft, sheet);
             safetyAction = guarded.safetyAction();
@@ -306,14 +304,29 @@ public class PatientAssistantFacade {
                 errorCode = "GROUNDING_FAIL";
                 emit(sse, "error", Map.of("code", "GROUNDING_FAIL", "message", "回答未通过数据核对，请重试"));
             } else if (guarded.outcome() == AssistantReplyGuard.Outcome.PHRASE_BLOCK) {
-                status = AiMessageStatusEnum.BLOCKED;
-                finalText = guarded.text();
+                // 能力说明被禁词误伤时，回落正面清单，绝不展示用药拒答套话
+                if (intent == AssistantIntentEnum.CAPABILITY
+                        || toolTrace.contains("listCapabilities")) {
+                    status = AiMessageStatusEnum.COMPLETED;
+                    intent = AssistantIntentEnum.CAPABILITY;
+                    finalText = capabilityFallback(inCare);
+                    safetyAction = AssistantConstants.SAFETY_NONE;
+                } else {
+                    status = AiMessageStatusEnum.BLOCKED;
+                    finalText = guarded.text();
+                }
                 emit(sse, "replace", Map.of("text", finalText));
             } else {
                 status = AiMessageStatusEnum.COMPLETED;
                 finalText = guarded.text();
-                // 校验通过后再一次性推送（流式体验用 replace，避免半截失败）
                 emit(sse, "replace", Map.of("text", finalText));
+            }
+            if (!toolTrace.isEmpty()) {
+                log.info(
+                        "patient-assistant tools session={} peopleId={} tools={}",
+                        session.getId(),
+                        cmd.peopleId(),
+                        toolTrace);
             }
         } catch (BusinessException ex) {
             status = AiMessageStatusEnum.FAILED;
@@ -360,7 +373,9 @@ public class PatientAssistantFacade {
                 tokenIn,
                 tokenOut,
                 errorCode);
-        conversationService.touchSession(session.getId(), sheet.getContextVersion());
+        conversationService.touchSession(
+                session.getId(),
+                sheet != null ? sheet.getContextVersion() : AssistantConstants.CONTEXT_VERSION);
         saveAudit(
                 cmd,
                 turn,
@@ -369,7 +384,7 @@ public class PatientAssistantFacade {
                 draft,
                 StringUtils.hasText(finalText) ? finalText : null,
                 safetyAction,
-                modelUsed ? "patient-assistant" : null,
+                modelUsed ? "patient-assistant-react" : "patient-assistant-fallback",
                 tokenIn,
                 tokenOut,
                 (int) (System.currentTimeMillis() - started));
@@ -385,112 +400,12 @@ public class PatientAssistantFacade {
 
     // ------------------------------------------------------------------ helpers
 
-    private AssistantIntentEnum resolveIntent(
-            String topic, String content, AssistantInputGuard.Result blocked) {
-        if (blocked.kind() != AssistantInputGuard.Kind.NONE) {
-            return AssistantIntentEnum.BLOCKED;
-        }
-        AssistantIntentEnum fromTopic = AssistantIntentEnum.ofOrNull(topic);
-        if (fromTopic != null && fromTopic != AssistantIntentEnum.BLOCKED) {
-            return fromTopic;
-        }
-        String msg = content == null ? "" : content;
-        if (isCapabilityQuestion(msg)) {
-            return AssistantIntentEnum.CAPABILITY;
-        }
-        if (containsAny(msg, "目标", "进度", "完成还有")) {
-            return AssistantIntentEnum.GOAL;
-        }
-        if (containsAny(msg, "运动", "锻炼", "健身")) {
-            return AssistantIntentEnum.EXERCISE;
-        }
-        if (containsAny(msg, "饮食", "吃", "晚餐", "午餐", "早餐")) {
-            return AssistantIntentEnum.DIET;
-        }
-        if (containsAny(msg, "睡眠", "失眠", "睡不好")) {
-            return AssistantIntentEnum.SLEEP;
-        }
-        if (containsAny(msg, "方案", "打卡", "今日任务")) {
-            return AssistantIntentEnum.PLAN;
-        }
-        if (containsAny(msg, "吃药", "用药", "服药")) {
-            return AssistantIntentEnum.MEDICATION;
-        }
-        if (containsAny(msg, "健管师", "联系", "人工", "沟通")) {
-            return AssistantIntentEnum.SERVICE;
-        }
-        if (containsAny(msg, "状况", "怎么样", "指标", "血压", "血糖", "体重")) {
-            return AssistantIntentEnum.STATUS;
-        }
-        return AssistantIntentEnum.CHITCHAT;
-    }
-
-    /** 「能帮我看什么记录 / 你能做什么」等能力询问 */
-    private static boolean isCapabilityQuestion(String msg) {
-        if (!StringUtils.hasText(msg)) {
-            return false;
-        }
-        boolean asksWhat = containsAny(msg, "什么记录", "哪些记录", "什么数据", "哪些数据", "看什么", "做什么", "帮什么", "能做什么", "可以做什么");
-        boolean asksHelp = containsAny(msg, "能帮", "可以帮", "你会", "你能", "你可以", "支持什么", "有什么功能");
-        return asksWhat || (asksHelp && containsAny(msg, "记录", "数据", "功能", "什么"));
-    }
-
-    private static boolean containsAny(String msg, String... kws) {
-        for (String kw : kws) {
-            if (msg.contains(kw)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private String templateReply(AssistantFactSheet sheet, AssistantIntentEnum intent) {
-        if (intent == AssistantIntentEnum.CAPABILITY) {
-            return capabilityReply(sheet);
-        }
-        StringBuilder sb = new StringBuilder();
-        sb.append("根据你目前的记录：\n");
-        int n = 0;
-        if (sheet != null) {
-            for (AssistantFactSheet.Slice slice : sheet.getSlices()) {
-                if (!AssistantConstants.STATUS_OK.equals(slice.getStatus())) {
-                    continue;
-                }
-                for (var f : slice.getFacts()) {
-                    if (f == null || !StringUtils.hasText(f.value())) {
-                        continue;
-                    }
-                    if (++n > 6) {
-                        break;
-                    }
-                    sb.append("· ")
-                            .append(f.label() == null ? "记录" : f.label())
-                            .append("：")
-                            .append(f.value());
-                    if (StringUtils.hasText(f.unit())) {
-                        sb.append(f.unit());
-                    }
-                    sb.append('\n');
-                }
-            }
-        }
-        if (n == 0) {
-            if (intent == AssistantIntentEnum.GOAL || intent == AssistantIntentEnum.PLAN) {
-                return "当前没有生效的健康管理方案或可见目标。你可以先去记录健康数据，或了解机构健管服务。";
-            }
-            return "还没有足够的个人记录供我参考。去「记录」补几条后，我就能结合你的数据来说明。";
-        }
-        sb.append("\n以上数字来自你的健康记录。若要更细的趋势，可打开健康页查看。");
-        return sb.toString().trim();
-    }
-
-    private String capabilityReply(AssistantFactSheet sheet) {
-        boolean inCare = sheet != null && "CARE".equalsIgnoreCase(sheet.getServiceMode());
+    private static String capabilityFallback(boolean inCare) {
         StringBuilder sb = new StringBuilder();
         sb.append("可以。我能结合你本人的健康记录，帮你看这些内容：\n");
         sb.append("· 身体指标：体重、血压、血糖及近期趋势\n");
         sb.append("· 生活行为：饮食、饮水、睡眠、运动、心情\n");
-        sb.append("· 用药打卡进度（不做停药、换药或调剂量建议）\n");
+        sb.append("· 用药打卡进度说明（只读，不做改药建议）\n");
         if (inCare) {
             sb.append("· 今日方案任务与目标进度\n");
         }

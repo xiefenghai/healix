@@ -39,7 +39,7 @@ public class AssistantReplyGuard {
 
     /** 匹配禁词前若出现这些否定前缀，视为安全拒答说明，不整段替换。 */
     private static final String[] NEGATION_PREFIXES = {
-        "不能", "不可以", "无法", "不会", "不要", "禁止", "勿", "别", "拒绝", "无法提供", "不能提供"
+        "不能", "不可以", "无法", "不会", "不要", "不做", "禁止", "勿", "别", "拒绝", "无法提供", "不能提供"
     };
 
     /** 允许出现、不必落在事实表里的数字（天数窗、完成比等由调用方再补白名单）。 */
@@ -84,10 +84,17 @@ public class AssistantReplyGuard {
     }
 
     private static boolean isNegated(String text, int matchStart) {
-        int from = Math.max(0, matchStart - 12);
+        // 覆盖「禁止停药/换药」「不做停药、换药」这类列举：否定词可能在更早的列表项前
+        int from = Math.max(0, matchStart - 24);
         String prefix = text.substring(from, matchStart);
         for (String neg : NEGATION_PREFIXES) {
-            if (prefix.contains(neg)) {
+            int idx = prefix.lastIndexOf(neg);
+            if (idx < 0) {
+                continue;
+            }
+            String between = prefix.substring(idx + neg.length());
+            // 否定词到禁词之间只允许顿号/斜杠/顿号分隔的短列举
+            if (between.matches("[、，,/\\s\\w\\u4e00-\\u9fff]{0,20}")) {
                 return true;
             }
         }

@@ -104,10 +104,12 @@ export interface AssistantBubbleMessage {
   role: 'USER' | 'ASSISTANT'
   status: AssistantMessageStatus
   content: string
-  /** 服务端意图：GOAL / STATUS / PLAN 等；用于分析卡软识别，不做医疗文本拆解 */
+  /** 服务端意图：GOAL / STATUS / PLAN / CAPABILITY 等；用于分析卡软识别，不做医疗文本拆解 */
   intent?: string
   actions?: AssistantAction[]
   errorText?: string
+  /** ReAct 工具进度（流式、尚无正文时展示） */
+  progressHint?: string
   /** 失败后能否用同一 clientMsgId 重试 */
   retryable?: boolean
 }
@@ -440,6 +442,11 @@ function consumeSseText(raw: string, handlers: AssistantStreamHandlers): boolean
       case 'replace':
         handlers.onReplace?.(textOf(b.data))
         break
+      case 'progress': {
+        const t = textOf(b.data) || str(j?.text) || str(j?.message)
+        if (t) handlers.onProgress?.(t)
+        break
+      }
       case 'done':
         terminal = true
         handlers.onDone?.({
@@ -475,6 +482,8 @@ export interface AssistantStreamHandlers {
   onAck?: (d: { userMessageId?: string; assistantMessageId?: string }) => void
   onToken?: (text: string) => void
   onReplace?: (text: string) => void
+  /** ReAct 工具进度（如「正在查看你的体征记录…」） */
+  onProgress?: (text: string) => void
   onDone?: (d: AssistantDonePayload) => void
   onError?: (d: { code?: string; message?: string }) => void
 }
@@ -616,6 +625,11 @@ export async function streamAssistantMessage(
       case 'replace':
         handlers.onReplace?.(textOf(b.data))
         break
+      case 'progress': {
+        const t = textOf(b.data) || str(j?.text) || str(j?.message)
+        if (t) handlers.onProgress?.(t)
+        break
+      }
       case 'done':
         terminal = true
         handlers.onDone?.({

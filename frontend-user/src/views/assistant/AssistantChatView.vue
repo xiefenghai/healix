@@ -248,11 +248,13 @@ async function send(
     asst.intent = undefined
     asst.errorText = undefined
     asst.actions = undefined
+    asst.progressHint = '正在思考并查看你的记录…'
     asst.retryable = false
   } else {
     clientMsgId = newClientMsgId()
     pushLocal('USER', 'COMPLETED', text)
     asst = pushLocal('ASSISTANT', 'STREAMING', '')
+    asst.progressHint = '正在思考并查看你的记录…'
     asst.retry = { content: text, clientMsgId, topic }
   }
   pinned = true
@@ -274,11 +276,19 @@ async function send(
           if (my !== epoch) return
           asst.status = 'STREAMING'
           asst.content += t
+          asst.progressHint = undefined
           scrollBottom()
         },
         onReplace: (t) => {
           if (my !== epoch) return
           asst.content = t
+          asst.progressHint = undefined
+          scrollBottom()
+        },
+        onProgress: (t) => {
+          if (my !== epoch) return
+          asst.status = 'STREAMING'
+          asst.progressHint = t
           scrollBottom()
         },
         onDone: (d) => {
@@ -292,6 +302,7 @@ async function send(
           asst.status = d.status === 'BLOCKED' ? 'BLOCKED' : 'COMPLETED'
           asst.intent = d.intent
           asst.actions = d.actions
+          asst.progressHint = undefined
           asst.errorText = undefined
           scrollBottom()
         },
