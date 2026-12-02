@@ -23,8 +23,8 @@ healix:
     # 开发联调先不限日次数（<=0 关闭）；生产仍走 application.yml 默认 20
     patient-daily-cap: 0
     llm:
-      # 开发环境默认打印 system/user 请求体与模型返回全文
-      log-request: ${AGENT_LLM_LOG_REQUEST:true}
+      # A6：即使开发环境也默认关闭；true 仅追加字符数等元数据，永不写 Prompt/回复原文
+      log-request: ${AGENT_LLM_LOG_REQUEST:false}
     ocr:
       # 验证 OCR 时用 VISION（图→JSON 一步）；生产可改回 TEXT_LLM
       mode: ${AGENT_OCR_MODE:VISION}

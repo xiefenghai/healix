@@ -1,0 +1,765 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Healix C 端健康助手 · 实现现状技术方案</title>
+  <style>
+    :root {
+      --bg: #f6f8fb;
+      --surface: #ffffff;
+      --ink: #0f172a;
+      --muted: #64748b;
+      --line: #e2e8f0;
+      --brand: #0d9488;
+      --brand-deep: #0f766e;
+      --accent: #0369a1;
+      --warn: #b45309;
+      --danger: #b91c1c;
+      --ok: #15803d;
+      --chip: #ecfdf5;
+      --code-bg: #0b1220;
+      --shadow: 0 10px 30px rgba(15, 23, 42, 0.06);
+      --radius: 14px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --sans: "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      color: var(--ink);
+      background:
+        radial-gradient(1200px 600px at 10% -10%, #ccfbf1 0%, transparent 55%),
+        radial-gradient(900px 500px at 100% 0%, #e0f2fe 0%, transparent 50%),
+        var(--bg);
+      line-height: 1.65;
+    }
+    a { color: var(--brand-deep); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .wrap {
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 28px 20px 80px;
+    }
+    .hero {
+      background: linear-gradient(135deg, #0f766e 0%, #0e7490 55%, #0369a1 100%);
+      color: #fff;
+      border-radius: 22px;
+      padding: 36px 32px;
+      box-shadow: var(--shadow);
+      position: relative;
+      overflow: hidden;
+    }
+    .hero::after {
+      content: "";
+      position: absolute;
+      right: -40px; top: -40px;
+      width: 220px; height: 220px;
+      border-radius: 50%;
+      background: rgba(255,255,255,0.08);
+    }
+    .hero .eyebrow {
+      display: inline-flex;
+      gap: 8px;
+      align-items: center;
+      font-size: 12px;
+      letter-spacing: 0.04em;
+      opacity: 0.9;
+      background: rgba(255,255,255,0.12);
+      padding: 6px 10px;
+      border-radius: 999px;
+    }
+    .hero h1 {
+      margin: 14px 0 8px;
+      font-size: clamp(26px, 4vw, 36px);
+      line-height: 1.25;
+      font-weight: 700;
+    }
+    .hero p { margin: 0; max-width: 720px; opacity: 0.92; }
+    .meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 18px;
+    }
+    .meta span, .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      background: rgba(255,255,255,0.14);
+      border: 1px solid rgba(255,255,255,0.18);
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: 220px 1fr;
+      gap: 22px;
+      margin-top: 22px;
+    }
+    @media (max-width: 900px) {
+      .layout { grid-template-columns: 1fr; }
+      .toc { position: static !important; }
+    }
+    .toc {
+      position: sticky;
+      top: 16px;
+      align-self: start;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 16px;
+      box-shadow: var(--shadow);
+    }
+    .toc h2 {
+      margin: 0 0 10px;
+      font-size: 13px;
+      color: var(--muted);
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+    .toc ol {
+      margin: 0;
+      padding-left: 18px;
+      font-size: 13px;
+    }
+    .toc li { margin: 6px 0; }
+    .toc a { color: var(--ink); }
+    .main > section {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 22px 22px 8px;
+      margin-bottom: 16px;
+      box-shadow: var(--shadow);
+    }
+    h2 {
+      margin: 0 0 12px;
+      font-size: 20px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--line);
+    }
+    h3 {
+      margin: 22px 0 10px;
+      font-size: 16px;
+      color: var(--brand-deep);
+    }
+    p, li { color: #1e293b; }
+    .muted { color: var(--muted); }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    @media (max-width: 720px) {
+      .grid-2 { grid-template-columns: 1fr; }
+    }
+    .card {
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 14px;
+      background: #f8fafc;
+    }
+    .card h4 {
+      margin: 0 0 6px;
+      font-size: 14px;
+    }
+    .card p { margin: 0; font-size: 13px; color: var(--muted); }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+      margin: 10px 0 18px;
+    }
+    th, td {
+      border: 1px solid var(--line);
+      padding: 9px 10px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      background: #f1f5f9;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    code, .path {
+      font-family: var(--mono);
+      font-size: 12px;
+      background: #f1f5f9;
+      padding: 1px 5px;
+      border-radius: 5px;
+    }
+    pre {
+      background: var(--code-bg);
+      color: #e2e8f0;
+      border-radius: 12px;
+      padding: 14px 16px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.55;
+      margin: 10px 0 18px;
+    }
+    .flow {
+      display: grid;
+      gap: 8px;
+      margin: 12px 0 18px;
+    }
+    .step {
+      display: grid;
+      grid-template-columns: 36px 1fr;
+      gap: 10px;
+      align-items: start;
+      padding: 10px 12px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: #fff;
+    }
+    .step .n {
+      width: 28px; height: 28px;
+      border-radius: 50%;
+      display: grid; place-items: center;
+      background: var(--chip);
+      color: var(--brand-deep);
+      font-weight: 700;
+      font-size: 12px;
+    }
+    .step strong { display: block; font-size: 13px; }
+    .step span { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .badge {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      vertical-align: middle;
+    }
+    .b-ok { background: #dcfce7; color: var(--ok); }
+    .b-warn { background: #ffedd5; color: var(--warn); }
+    .b-info { background: #e0f2fe; color: var(--accent); }
+    .b-mute { background: #f1f5f9; color: var(--muted); }
+    .callout {
+      border-left: 4px solid var(--brand);
+      background: #f0fdfa;
+      padding: 12px 14px;
+      border-radius: 0 10px 10px 0;
+      margin: 12px 0 18px;
+      font-size: 13px;
+    }
+    .callout.warn {
+      border-left-color: var(--warn);
+      background: #fffbeb;
+    }
+    .arch {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+      margin: 12px 0 18px;
+    }
+    @media (max-width: 720px) {
+      .arch { grid-template-columns: 1fr 1fr; }
+    }
+    .arch .layer {
+      border-radius: 12px;
+      padding: 12px;
+      border: 1px solid var(--line);
+      background: #fff;
+      min-height: 110px;
+    }
+    .arch .layer h4 { margin: 0 0 6px; font-size: 13px; }
+    .arch .layer ul { margin: 0; padding-left: 16px; font-size: 12px; color: var(--muted); }
+    .arch .l1 { border-top: 3px solid #0d9488; }
+    .arch .l2 { border-top: 3px solid #0284c7; }
+    .arch .l3 { border-top: 3px solid #7c3aed; }
+    .arch .l4 { border-top: 3px solid #475569; }
+    footer {
+      margin-top: 8px;
+      color: var(--muted);
+      font-size: 12px;
+      text-align: center;
+    }
+    .mermaid-like {
+      font-family: var(--mono);
+      white-space: pre;
+      background: #0b1220;
+      color: #cbd5e1;
+      border-radius: 12px;
+      padding: 16px;
+      overflow-x: auto;
+      font-size: 11.5px;
+      line-height: 1.45;
+      margin: 10px 0 18px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="hero">
+      <div class="eyebrow">Healix · C 端 · 实现现状文档</div>
+      <h1>健康助手（AI 健管助手）技术方案</h1>
+      <p>
+        基于当前仓库已落地代码整理：产品定位、前后端架构、请求链路、功能清单、数据表与安全边界。
+        对照早期定案稿 <code style="background:rgba(255,255,255,.15);color:#fff">docs/design/HEALIX_AI_HEALTH_ASSISTANT_TECHNICAL_DESIGN.md</code>，本文描述的是<strong>已实现现状</strong>，不是待建蓝图。
+      </p>
+      <div class="meta">
+        <span>版本 · 实现审计 v1.0</span>
+        <span>日期 · 2026-12-01</span>
+        <span>范围 · frontend-user + health-app/agent/core</span>
+        <span>状态 · 一期主链路已上线代码</span>
+      </div>
+    </header>
+
+    <div class="layout">
+      <nav class="toc" aria-label="目录">
+        <h2>目录</h2>
+        <ol>
+          <li><a href="#s1">1. 结论速览</a></li>
+          <li><a href="#s2">2. 产品定位</a></li>
+          <li><a href="#s3">3. 总体架构</a></li>
+          <li><a href="#s4">4. 前端结构</a></li>
+          <li><a href="#s5">5. 后端结构</a></li>
+          <li><a href="#s6">6. 请求链路</a></li>
+          <li><a href="#s7">7. 功能清单</a></li>
+          <li><a href="#s8">8. API 一览</a></li>
+          <li><a href="#s9">9. 数据模型</a></li>
+          <li><a href="#s10">10. 安全与配额</a></li>
+          <li><a href="#s11">11. Free / Care</a></li>
+          <li><a href="#s12">12. 与旧系统关系</a></li>
+          <li><a href="#s13">13. 明确不做</a></li>
+        </ol>
+      </nav>
+
+      <div class="main">
+        <section id="s1">
+          <h2>1. 结论速览</h2>
+          <div class="callout">
+            C 端「健康助手」是一套<strong>独立于人工沟通</strong>的有据问答系统：规则生成今日建议 + 趋势摘要；对话走 JWT 就诊人隔离、同意态、输入拦截、事实表接地、同步/SSE 发送与回合审计。模型关闭时降级为模板回复。
+          </div>
+          <div class="grid-2">
+            <div class="card">
+              <h4>入口</h4>
+              <p>底栏中间位 <code>/assistant</code>；对话 <code>/assistant/chat</code>。<code>/ai</code>、<code>/agent</code>、<code>/discover</code> 均 redirect 到助手首页。</p>
+            </div>
+            <div class="card">
+              <h4>编排核心</h4>
+              <p>后端 <code>PatientAssistantFacade</code>；前端 <code>assistant-api.ts</code> + Home/Chat 两页。人工沟通仍走 <code>/chat</code> + <code>care_chat_*</code>。</p>
+            </div>
+            <div class="card">
+              <h4>有据原则</h4>
+              <p>数字来自领域服务与趋势摘要；模型只解释 FactSheet；接地失败整轮 <code>FAILED</code>，不展示半截医疗建议。</p>
+            </div>
+            <div class="card">
+              <h4>一期边界</h4>
+              <p>只读：不记指标、不改方案、不写 notify、不做急症 P0。转人工仅 CTA → <code>POST /care-chat/contact</code>。</p>
+            </div>
+          </div>
+        </section>
+
+        <section id="s2">
+          <h2>2. 产品定位</h2>
+          <p>
+            Healix C 端面向患者/家属，一个账号可有多张就诊人卡片。助手绑定 JWT 中的当前 <code>patientId</code>（people_id），
+            提供两类能力：
+          </p>
+          <ol>
+            <li><strong>主动服务</strong>：打开首页时同步跑轻量规则，落洞察并投影 ≤3 条「今日建议」；展示近 7 天趋势卡与服务入口。</li>
+            <li><strong>主动提问</strong>：自然语言 / 快捷 topic 进入流式对话；按意图拉取结构化事实切片，模型解释后经安全与接地校验再展示。</li>
+          </ol>
+          <p class="muted">
+            AI 是辅助，不替代健管师和医生；不改已发布方案；不改医生确认状态。产品名称：健康助手（底栏文案「AI助手」）。
+          </p>
+        </section>
+
+        <section id="s3">
+          <h2>3. 总体架构</h2>
+          <h3>3.1 模块分层（Modulith，非微服务）</h3>
+          <div class="arch">
+            <div class="layer l1">
+              <h4>frontend-user</h4>
+              <ul>
+                <li>Vue 3 + Router + Vant</li>
+                <li>views/assistant/*</li>
+                <li>shared/assistant/*</li>
+              </ul>
+            </div>
+            <div class="layer l2">
+              <h4>health-app</h4>
+              <ul>
+                <li>CAssistantController</li>
+                <li>/api/c/v1/me/assistant/**</li>
+                <li>SseEmitter 推流</li>
+              </ul>
+            </div>
+            <div class="layer l3">
+              <h4>health-agent</h4>
+              <ul>
+                <li>PatientAssistantFacade</li>
+                <li>Context / Prompt / Guard</li>
+                <li>LlmClient + 日限额</li>
+              </ul>
+            </div>
+            <div class="layer l4">
+              <h4>health-core</h4>
+              <ul>
+                <li>会话/消息/同意/洞察</li>
+                <li>Trend / Advice 规则</li>
+                <li>MyBatis + 领域复用</li>
+              </ul>
+            </div>
+          </div>
+          <p>
+            依赖方向：<code>health-app → health-agent → health-core → health-common</code>。
+            确定性规则与持久化在 core；模型调用只在 agent。core 不可反向依赖 agent。
+          </p>
+
+          <h3>3.2 运行时技术栈</h3>
+          <table>
+            <thead>
+              <tr><th>层</th><th>技术</th><th>说明</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>前端</td><td>Vue 3 / Vite / Vant 4</td><td>无 Pinia；会话与 pending send 用 sessionStorage</td></tr>
+              <tr><td>后端</td><td>Java 21 / Spring Boot 3.3 / MyBatis</td><td>统一 <code>ApiResult {code,message,data}</code></td></tr>
+              <tr><td>模型</td><td>LangChain4j + DeepSeek（LlmClient）</td><td><code>healix.agent.enabled</code>；关闭则模板回复</td></tr>
+              <tr><td>鉴权</td><td>JWT aud=c</td><td>就诊人只来自 Token，禁止 body 传他人 patientId</td></tr>
+              <tr><td>缓存/锁</td><td>Redis</td><td>洞察计算短锁；账号日限额计数</td></tr>
+              <tr><td>存储</td><td>MySQL 8</td><td><code>c_ai_*</code> 六张表；schema.sql + SchemaEnsureRunner</td></tr>
+            </tbody>
+          </table>
+
+          <h3>3.3 逻辑架构示意</h3>
+          <div class="mermaid-like">┌─────────────┐   REST/SSE    ┌──────────────────────┐
+│ Assistant   │──────────────▶│ CAssistantController │
+│ Home / Chat │               └──────────┬───────────┘
+└─────────────┘                          │
+                                         ▼
+                              ┌──────────────────────┐
+                              │ PatientAssistantFacade│
+                              └──┬─────┬─────┬───┬───┘
+                   ensureAdvice  │     │     │   │  send()
+                                 ▼     ▼     ▼   ▼
+                           InsightRule  Trend  Consent  Conversation
+                                 │     │              │
+                                 ▼     ▼              ▼
+                            c_ai_insight / advice   c_ai_session/message
+                                                      │
+                              ContextBuilder → FactSheet
+                                                      │
+                              InputGuard → LlmClient → ReplyGuard
+                                                      │
+                                                 c_ai_turn_audit</div>
+        </section>
+
+        <section id="s4">
+          <h2>4. 前端结构</h2>
+          <h3>4.1 路由与底栏</h3>
+          <table>
+            <thead><tr><th>路由</th><th>组件</th><th>职责</th></tr></thead>
+            <tbody>
+              <tr><td><code>/assistant</code></td><td>AssistantHomeView.vue</td><td>欢迎、今日建议、快捷提问、趋势、服务交接、底部输入</td></tr>
+              <tr><td><code>/assistant/chat</code></td><td>AssistantChatView.vue</td><td>会话历史、流式发送、重试、分析卡渲染</td></tr>
+              <tr><td><code>/ai</code> <code>/agent</code> <code>/discover</code></td><td>redirect</td><td>全部跳到 <code>/assistant</code></td></tr>
+              <tr><td><code>/chat</code></td><td>ChatHubView.vue</td><td>人工沟通；Free 假 AI 保留 + 横幅引导去助手</td></tr>
+            </tbody>
+          </table>
+          <p>底栏五项（现状）：首页 · 健康 · <strong>AI助手</strong> · 沟通 · 我的。记录入口从首页/健康进入，不再占中间位。</p>
+
+          <h3>4.2 关键模块</h3>
+          <table>
+            <thead><tr><th>文件</th><th>职责</th></tr></thead>
+            <tbody>
+              <tr><td><code>assistant-api.ts</code></td><td>唯一 HTTP/SSE 封装；响应归一；动作 path 白名单</td></tr>
+              <tr><td><code>assistant-session.ts</code></td><td>当前 sessionId、pendingSend、clientMsgId、切换就诊人监听</td></tr>
+              <tr><td><code>assistant-consent.ts</code></td><td>政策版本 <code>2026-11-29</code>；先 POST 后端再写 localStorage</td></tr>
+              <tr><td><code>assistant-topics.ts</code></td><td>五个快捷 topic + Free/Care 文案差异</td></tr>
+              <tr><td><code>assistant-care-cta.ts</code></td><td>已入组时是否展示「联系健管师」；沟通页预填</td></tr>
+              <tr><td><code>assistant-markdown.ts</code></td><td>助手 Markdown 轻解析（facts/列表等）</td></tr>
+              <tr><td>UI 组件</td><td>Welcome / QuickTopics / AdviceList / TrendStrip / CareHandoffCard / Composer / MessageBubble / AIHealthAnalysisCard 等</td></tr>
+            </tbody>
+          </table>
+
+          <h3>4.3 前端关键设计点</h3>
+          <ul>
+            <li>首页优先 <code>GET /home</code>；失败则降级并行打 advices / trends / service-entry，块级独立成败，避免整页白屏。</li>
+            <li>发消息默认 SSE；Content-Type 异常或 5xx 可降级同步 <code>POST .../messages</code>。</li>
+            <li>DEV 环境 SSE 直连 <code>http://127.0.0.1:8080</code>，规避代理缓冲。</li>
+            <li>切换就诊人：清空 session / pending，epoch++ 丢弃过期异步结果。</li>
+            <li>GOAL/STATUS/PLAN 意图或含 facts 块时，用分析卡 UI 而非普通气泡。</li>
+          </ul>
+        </section>
+
+        <section id="s5">
+          <h2>5. 后端结构</h2>
+          <h3>5.1 入口与编排</h3>
+          <table>
+            <thead><tr><th>类</th><th>模块</th><th>职责</th></tr></thead>
+            <tbody>
+              <tr><td><code>CAssistantController</code></td><td>app</td><td>REST + SSE；从 SecurityUtils 取 accountId/peopleId</td></tr>
+              <tr><td><code>PatientAssistantFacade</code></td><td>agent</td><td>首页聚合、会话、send 全链路编排</td></tr>
+              <tr><td><code>AssistantContextBuilder</code></td><td>agent</td><td>按意图组装 FactSheet 切片</td></tr>
+              <tr><td><code>AssistantPromptComposer</code></td><td>agent</td><td>系统提示词</td></tr>
+              <tr><td><code>AssistantInputGuard</code></td><td>agent</td><td>停药换药 / 索取诊断 → 固定拒绝</td></tr>
+              <tr><td><code>AssistantReplyGuard</code></td><td>agent</td><td>输出安全词 + 数字接地</td></tr>
+              <tr><td><code>PatientAssistantDailyCap</code></td><td>agent</td><td>账号日限额（默认 20；dev 可为 0）</td></tr>
+            </tbody>
+          </table>
+
+          <h3>5.2 Core 领域服务</h3>
+          <table>
+            <thead><tr><th>类</th><th>职责</th></tr></thead>
+            <tbody>
+              <tr><td><code>AssistantAccessGuard</code></td><td>账号—就诊人归属；inCare；tenant 解析</td></tr>
+              <tr><td><code>AssistantConsentService</code></td><td>同意态读写（c_ai_consent）</td></tr>
+              <tr><td><code>AssistantConversationService</code></td><td>会话复用/新建、消息幂等、历史、状态机</td></tr>
+              <tr><td><code>InsightRuleService</code></td><td>打开首页同步跑规则；落洞察；投影今日建议</td></tr>
+              <tr><td><code>InsightQueryService</code></td><td>洞察/建议查询与已读/忽略</td></tr>
+              <tr><td><code>TrendSummaryService</code></td><td>近 N 天趋势卡（体重/血压/血糖/BMI/睡眠/运动）</td></tr>
+              <tr><td><code>CareServiceEntryService</code></td><td>Free/Care 服务交接卡 DTO</td></tr>
+              <tr><td><code>AssistantActionCatalog</code></td><td>按意图生成跳转动作（白名单 path）</td></tr>
+            </tbody>
+          </table>
+
+          <h3>5.3 意图枚举</h3>
+          <p>
+            <code>STATUS</code> · <code>GOAL</code> · <code>EXERCISE</code> · <code>DIET</code> · <code>SLEEP</code> ·
+            <code>PLAN</code> · <code>MEDICATION</code> · <code>SERVICE</code> · <code>CHITCHAT</code> · <code>BLOCKED</code>
+          </p>
+          <p class="muted">前五个对应首页快捷提问 topic；也可由用户消息关键词兜底路由。</p>
+        </section>
+
+        <section id="s6">
+          <h2>6. 请求链路</h2>
+
+          <h3>6.1 打开助手首页</h3>
+          <div class="flow">
+            <div class="step"><div class="n">1</div><div><strong>进入 /assistant</strong><span>读 JWT patientId；无就诊人则引导添加；弹同意窗（若尚未同意）</span></div></div>
+            <div class="step"><div class="n">2</div><div><strong>GET /api/c/v1/me/assistant/home</strong><span>可带 refresh=1 强制重算建议</span></div></div>
+            <div class="step"><div class="n">3</div><div><strong>Facade.home</strong><span>校验归属 → 欢迎模板 → consent → ensureTodayAdvices → trends(7) → service-entry</span></div></div>
+            <div class="step"><div class="n">4</div><div><strong>InsightRuleService</strong><span>Redis 短锁；规则命中写 c_ai_insight；投影 ≤3 条 c_ai_daily_advice（上海自然日）</span></div></div>
+            <div class="step"><div class="n">5</div><div><strong>前端分块渲染</strong><span>建议 / 趋势 / 服务卡各自 ready|error；另拉通知未读数</span></div></div>
+          </div>
+
+          <h3>6.2 快捷提问 / 底部输入进对话</h3>
+          <div class="flow">
+            <div class="step"><div class="n">1</div><div><strong>ensureAssistantConsent</strong><span>未同意：弹窗 → POST /consent → 本地标记</span></div></div>
+            <div class="step"><div class="n">2</div><div><strong>setPendingSend</strong><span>预设句或用户输入写入 sessionStorage，带 topic</span></div></div>
+            <div class="step"><div class="n">3</div><div><strong>router → /assistant/chat</strong><span>Chat 页 takePendingSend 后自动发送</span></div></div>
+          </div>
+
+          <h3>6.3 对话发送（同步与流式同一 Facade.send）</h3>
+          <pre>前端 streamAssistantMessage
+  POST /sessions/{id}/messages/stream
+    Accept: text/event-stream
+    body: { content, clientMsgId, topic? }
+
+Controller
+  AgentSseSupport 锁定 text/event-stream
+  异步线程：JwtAuthenticationFilter.wrapAsync → facade.send(cmd, sseSink)
+
+Facade.send
+  ① patient-enabled / 长度 / consent / 会话归属
+  ② prepareTurn（幂等：同 clientMsgId 可 replay）
+  ③ SSE event:ack { userMessageId, assistantMessageId }
+  ④ InputGuard → BLOCKED 则固定话术 + replace + done
+  ⑤ ContextBuilder.build(intent) → FactSheet
+  ⑥ PromptComposer + 近 3 轮历史
+  ⑦ LlmClient.streamChat（或模板）；先缓冲全文
+  ⑧ ReplyGuard（安全替换 / 接地失败）
+  ⑨ 通过后 SSE replace 全文 → done；失败则 error
+  ⑩ finishAssistant + touchSession + c_ai_turn_audit
+
+前端消费
+  ack / token(可选) / replace / done / error
+  断流或无终止事件 → 气泡 FAILED，可用同 clientMsgId 重试</pre>
+
+          <div class="callout warn">
+            <strong>流式策略（现状）：</strong>模型 token 先在服务端缓冲；接地/安全通过后一次性 <code>replace</code> 下发，避免「先出全文再变失败」。前端仍兼容 token 增量。
+          </div>
+
+          <h3>6.4 会话复用</h3>
+          <ul>
+            <li><code>POST /sessions</code> 默认 <code>openLatestOrCreate</code>（最近 ACTIVE）。</li>
+            <li><code>newSession=true</code> 才强制新开。</li>
+            <li>同 people 下 ACTIVE 超过 50 自动 ARCHIVE 最旧。</li>
+            <li>前端列表页会先 <code>listSessions(1)</code> 复用，没有再 create。</li>
+          </ul>
+
+          <h3>6.5 转人工</h3>
+          <pre>助手气泡 CTA「联系我的健管师」
+  →（可选）sessionStorage 预填摘要
+  → POST /api/c/v1/care-chat/contact
+  → router.push('/chat')
+
+不附带 AI 原文进 care_chat_message；不自动写人工会话。</pre>
+        </section>
+
+        <section id="s7">
+          <h2>7. 功能清单</h2>
+          <table>
+            <thead><tr><th>功能</th><th>状态</th><th>说明</th></tr></thead>
+            <tbody>
+              <tr><td>助手首页聚合</td><td><span class="badge b-ok">已实现</span></td><td>欢迎、建议、趋势、服务入口、同意态</td></tr>
+              <tr><td>今日建议（规则）</td><td><span class="badge b-ok">已实现</span></td><td>打开首页同步计算；≤3 条；可 refresh</td></tr>
+              <tr><td>健康洞察落库</td><td><span class="badge b-ok">已实现</span></td><td>METRIC_VS_REF / SPARSE / DELTA / PLAN_* / SLEEP / EXERCISE 等</td></tr>
+              <tr><td>近 7 天趋势卡</td><td><span class="badge b-ok">已实现</span></td><td>方向/差值/陈旧(14天)/参考范围 H/L；跳健康页</td></tr>
+              <tr><td>快捷提问 5 topic</td><td><span class="badge b-ok">已实现</span></td><td>STATUS/GOAL/EXERCISE/DIET/SLEEP；Free 文案差异</td></tr>
+              <tr><td>真流式对话</td><td><span class="badge b-ok">已实现</span></td><td>SSE + 同步降级；幂等 clientMsgId</td></tr>
+              <tr><td>健康分析卡 UI</td><td><span class="badge b-ok">已实现</span></td><td>GOAL/STATUS/PLAN 或 facts 块</td></tr>
+              <tr><td>同意态</td><td><span class="badge b-ok">已实现</span></td><td>前后端双写；政策版本一致才算同意</td></tr>
+              <tr><td>输入拦截</td><td><span class="badge b-ok">已实现</span></td><td>停药换药调量、索取诊断</td></tr>
+              <tr><td>输出接地/安全</td><td><span class="badge b-ok">已实现</span></td><td>GROUNDING_FAIL / OUTPUT_REPLACE</td></tr>
+              <tr><td>账号日限额</td><td><span class="badge b-ok">已实现</span></td><td><code>healix.agent.patient-daily-cap</code> 默认 20</td></tr>
+              <tr><td>Care 转人工 CTA</td><td><span class="badge b-ok">已实现</span></td><td>走现有 care-chat contact</td></tr>
+              <tr><td>洞察已读/忽略 API</td><td><span class="badge b-info">接口有</span></td><td>前端首页主路径未强依赖独立洞察流</td></tr>
+              <tr><td>平台洞察定时 Job</td><td><span class="badge b-mute">未做</span></td><td>定案后置；计算入口可复用</td></tr>
+              <tr><td>急症词表 / 危急 P0</td><td><span class="badge b-mute">未做</span></td><td>一期明确不上</td></tr>
+              <tr><td>对话内记指标/打卡</td><td><span class="badge b-mute">未做</span></td><td>写入类确认卡留在旧 Agent</td></tr>
+              <tr><td>洞察推送 notify</td><td><span class="badge b-mute">未做</span></td><td>纯端内展示</td></tr>
+            </tbody>
+          </table>
+
+          <h3>7.1 洞察规则编码（一期）</h3>
+          <table>
+            <thead><tr><th>rule_code</th><th>含义</th></tr></thead>
+            <tbody>
+              <tr><td>METRIC_VS_REF</td><td>相对参考范围偏高/偏低（文案不写「危急」）</td></tr>
+              <tr><td>METRIC_SPARSE</td><td>记录过少，提示去记录</td></tr>
+              <tr><td>METRIC_DELTA</td><td>窗内首尾变化描述</td></tr>
+              <tr><td>PLAN_PENDING</td><td>方案/任务待完成（Care）</td></tr>
+              <tr><td>PLAN_PROGRESS</td><td>方案执行进度描述</td></tr>
+              <tr><td>SLEEP_LOG / EXERCISE_LOG</td><td>睡眠/运动记录提示类</td></tr>
+            </tbody>
+          </table>
+        </section>
+
+        <section id="s8">
+          <h2>8. API 一览</h2>
+          <p>前缀：<code>/api/c/v1/me/assistant</code>。就诊人一律来自 JWT。</p>
+          <table>
+            <thead><tr><th>方法</th><th>路径</th><th>说明</th></tr></thead>
+            <tbody>
+              <tr><td>GET</td><td>/home</td><td>首页聚合；?refresh=1 强制重算建议</td></tr>
+              <tr><td>GET</td><td>/advices</td><td>今日建议列表；可选 date</td></tr>
+              <tr><td>GET</td><td>/insights</td><td>洞察列表</td></tr>
+              <tr><td>GET</td><td>/trends</td><td>趋势卡；windowDays 默认 7</td></tr>
+              <tr><td>GET</td><td>/service-entry</td><td>Free/Care 服务入口</td></tr>
+              <tr><td>GET/POST</td><td>/consent</td><td>同意态查询 / 授予</td></tr>
+              <tr><td>POST</td><td>/sessions</td><td>复用最近或新建（newSession）</td></tr>
+              <tr><td>GET</td><td>/sessions</td><td>会话列表</td></tr>
+              <tr><td>GET</td><td>/sessions/{id}/messages</td><td>历史消息；before + limit</td></tr>
+              <tr><td>POST</td><td>/sessions/{id}/messages</td><td>同步发送</td></tr>
+              <tr><td>POST</td><td>/sessions/{id}/messages/stream</td><td>SSE 发送</td></tr>
+              <tr><td>POST</td><td>/insights/{id}/read</td><td>标已读</td></tr>
+              <tr><td>POST</td><td>/insights/{id}/dismiss</td><td>忽略</td></tr>
+            </tbody>
+          </table>
+          <p>发送 body：</p>
+          <pre>{
+  "content": "我最近的健康状况怎么样？",
+  "clientMsgId": "uuid-or-snowflake",
+  "topic": "STATUS"
+}</pre>
+          <p>SSE 事件：<code>ack</code> → <code>replace</code>（或 <code>token</code>）→ <code>done</code>；异常 <code>error</code>。</p>
+        </section>
+
+        <section id="s9">
+          <h2>9. 数据模型</h2>
+          <p>表定义见 <code>backend/health-app/src/main/resources/schema.sql</code>。</p>
+          <table>
+            <thead><tr><th>表</th><th>用途</th><th>关键约束</th></tr></thead>
+            <tbody>
+              <tr><td><code>c_ai_session</code></td><td>AI 会话</td><td>绑定 account_id + people_id；ACTIVE/ARCHIVED</td></tr>
+              <tr><td><code>c_ai_message</code></td><td>消息</td><td>UK(session_id, client_msg_id)；状态 PENDING/STREAMING/COMPLETED/FAILED/BLOCKED</td></tr>
+              <tr><td><code>c_ai_insight</code></td><td>主动洞察</td><td>UK(people_id, fingerprint)；evidence_json</td></tr>
+              <tr><td><code>c_ai_daily_advice</code></td><td>今日建议</td><td>按上海 biz_date；≤3；PERSONAL/GENERIC</td></tr>
+              <tr><td><code>c_ai_turn_audit</code></td><td>回合审计</td><td>含 draft/final、safety_action、prompt 版本；不对 B 开放</td></tr>
+              <tr><td><code>c_ai_consent</code></td><td>同意态</td><td>account + people + policy_version</td></tr>
+            </tbody>
+          </table>
+          <div class="callout">
+            不复用 <code>care_chat_*</code>、<code>agent_session/message</code>（B 端驾驶舱）、Redis ChatMemoryStore 作为历史真相。
+          </div>
+        </section>
+
+        <section id="s10">
+          <h2>10. 安全与配额</h2>
+          <div class="grid-2">
+            <div class="card">
+              <h4>输入</h4>
+              <p>停药/换药/调量、索取诊断句式 → 固定拒绝，不调模型，消息状态 BLOCKED，审计 SAFETY_INPUT_BLOCK。</p>
+            </div>
+            <div class="card">
+              <h4>输出</h4>
+              <p>合规词替换；FactSheet 数字接地失败 → FAILED 空正文 + GROUNDING_FAIL，可同 clientMsgId 重试。</p>
+            </div>
+            <div class="card">
+              <h4>同意</h4>
+              <p>未同意发送返回 403「请先确认将使用你的健康数据作答」。政策版本变更需重新确认。</p>
+            </div>
+            <div class="card">
+              <h4>配额</h4>
+              <p>账号日限额 <code>patient-daily-cap</code>（默认 20）+ 租户月配额 <code>AI_CALL_MONTHLY</code> + FeatureFlag <code>AI_PATIENT_AGENT</code>。无租户跳过租户闸门。</p>
+            </div>
+          </div>
+          <p>配置键：</p>
+          <pre>healix.agent.patient-enabled: true
+healix.agent.patient-daily-cap: 20   # application-dev.yml 可为 0（不限）</pre>
+        </section>
+
+        <section id="s11">
+          <h2>11. Free / Care 差异</h2>
+          <table>
+            <thead><tr><th>维度</th><th>Free（未入组）</th><th>Care（已入组）</th></tr></thead>
+            <tbody>
+              <tr><td>能否对话</td><td>能</td><td>能</td></tr>
+              <tr><td>方案/目标切片</td><td>EMPTY/SKIPPED，话术诚实说明</td><td>只读已发布方案与患者可见目标</td></tr>
+              <tr><td>快捷 GOAL 文案</td><td>「如何设定健康目标」等 freePreset</td><td>进度类预设句</td></tr>
+              <tr><td>服务卡</td><td>handoff=JOIN，引导入组</td><td>handoff=CARE_CHAT，联系健管师</td></tr>
+              <tr><td>气泡转人工</td><td>不展示</td><td>按文案/意图软识别补 CTA</td></tr>
+            </tbody>
+          </table>
+          <p class="muted"><code>inCare</code> 来自 ACTIVE membership，不等于 JWT 里有没有 homeTenantId。</p>
+        </section>
+
+        <section id="s12">
+          <h2>12. 与旧系统关系</h2>
+          <table>
+            <thead><tr><th>对象</th><th>关系</th></tr></thead>
+            <tbody>
+              <tr><td>旧 <code>/api/c/v1/agent/chat</code> + 确认卡</td><td>行为保持不动；新助手不接写入类确认卡</td></tr>
+              <tr><td>ChatHubView Free 假 AI</td><td>保留本地占位 + 横幅引导 /assistant</td></tr>
+              <tr><td>指标 / 方案 / 运动饮食睡眠</td><td>只读复用现有领域服务与表，不新建第二套存储</td></tr>
+              <tr><td>B 端 CARE_COPILOT</td><td>独立会话表与编排，不混用</td></tr>
+            </tbody>
+          </table>
+        </section>
+
+        <section id="s13">
+          <h2>13. 一期明确不做（现状仍成立）</h2>
+          <ul>
+            <li>平台级洞察定时 Job、洞察写入 notify / care_chat</li>
+            <li>急症词表、危急值 P0、「自动判定危险并推动就医」</li>
+            <li>对话内记指标、打卡、改药、接确认卡写入</li>
+            <li>模型直接 publish / 改写 care_plan_version</li>
+            <li>把 ChatHubView 改成 AI 首页</li>
+            <li>AssistantNarrativeService 洞察润色（默认关）</li>
+          </ul>
+          <div class="callout">
+            更细的定案表与评审记录仍见
+            <a href="./HEALIX_AI_HEALTH_ASSISTANT_TECHNICAL_DESIGN.md">HEALIX_AI_HEALTH_ASSISTANT_TECHNICAL_DESIGN.md</a>。
+            若该稿仍写「未实施业务代码」，以本文代码审计结论为准。
+          </div>
+        </section>
+
+        <footer>
+          生成自仓库实现审计 · Healix C 端健康助手 · 路径 docs/design/HEALIX_C_ASSISTANT_TECH_IMPLEMENTATION.html
+        </footer>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

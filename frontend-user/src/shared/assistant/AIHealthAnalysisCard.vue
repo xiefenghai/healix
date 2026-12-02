@@ -141,7 +141,7 @@ const partitioned = computed(() => {
 </script>
 
 <template>
-  <div class="card" :class="{ streaming }">
+  <div class="analysis" :class="{ streaming }">
     <span v-if="blocked" class="safe">安全提示</span>
 
     <AIHealthConclusion v-if="partitioned.conclusionHtml" :html="partitioned.conclusionHtml" />
@@ -179,15 +179,9 @@ const partitioned = computed(() => {
 </template>
 
 <style scoped>
-.card {
+.analysis {
   width: 100%;
   max-width: 100%;
-  padding: 14px;
-  border-radius: 16px;
-  border-top-left-radius: 6px;
-  background: var(--as-card);
-  border: 1px solid var(--as-line);
-  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
   color: var(--as-ink);
   box-sizing: border-box;
 }

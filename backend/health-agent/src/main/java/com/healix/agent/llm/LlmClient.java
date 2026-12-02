@@ -1,5 +1,9 @@
 package com.healix.agent.llm;
 
+import com.healix.agent.harness.AgentErrors;
+import com.healix.agent.harness.AgentExecutionContext;
+import com.healix.agent.harness.AgentExecutionLog;
+import com.healix.agent.harness.AgentModelSource;
 import com.healix.common.exception.BusinessException;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
@@ -11,7 +15,9 @@ import dev.langchain4j.model.chat.StreamingChatLanguageModel;
 import dev.langchain4j.model.output.Response;
 import dev.langchain4j.model.output.TokenUsage;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -56,7 +62,10 @@ public class LlmClient {
     @Value("${healix.agent.vision.model:}")
     private String visionModelName;
 
-    /** 为 true 时打印完整 system/user 请求体（含管理方案上下文），仅建议开发环境开启。 */
+    /**
+     * 为 true 时额外打印请求/响应<strong>元数据</strong>（字符数等）。
+     * A6：无论开关如何，普通业务日志均不写入 Prompt / 回复原文。
+     */
     @Value("${healix.agent.llm.log-request:false}")
     private boolean logRequest;
 
@@ -84,16 +93,19 @@ public class LlmClient {
                 length(userMessage),
                 historySize);
         logRequestPayload(scene, "chat", systemPrompt, userMessage, history);
+        AgentModelSource source = beginHarnessModel(chatModelName);
         try {
             List<ChatMessage> messages = buildMessages(systemPrompt, userMessage, history);
-            logLlmRequest(chatModelName, formatMessagesInput(messages));
+            logLlmRequestMeta(chatModelName, messages);
             Response<AiMessage> response = chatModel.generate(messages);
             LlmResponse result = toResponse(response);
-            logLlmReturn(chatModelName, result.content());
+            logLlmReturnMeta(chatModelName, result);
             logSuccess(scene, "chat", started, result);
+            endHarnessModel(source, chatModelName, started, result, null);
             return result;
         } catch (Exception e) {
             logFailure(scene, "chat", started, e);
+            endHarnessModel(source, chatModelName, started, null, e);
             return LlmResponse.disabled();
         }
     }
@@ -136,9 +148,10 @@ public class LlmClient {
         AtomicReference<TokenUsage> usageRef = new AtomicReference<>();
         AtomicReference<Throwable> errorRef = new AtomicReference<>();
         CountDownLatch done = new CountDownLatch(1);
+        AgentModelSource source = beginHarnessModel(chatModelName);
         try {
             List<ChatMessage> messages = buildMessages(systemPrompt, userMessage, history);
-            logLlmRequest(chatModelName, formatMessagesInput(messages));
+            logLlmRequestMeta(chatModelName, messages);
             streamingChatModel.generate(
                     messages,
                     new StreamingResponseHandler<>() {
@@ -184,20 +197,23 @@ public class LlmClient {
                     usage == null ? null : usage.inputTokenCount(),
                     usage == null ? null : usage.outputTokenCount());
             if (!result.fromLlm() || !StringUtils.hasText(result.content())) {
-                logLlmReturn(chatModelName, result.content());
+                logLlmReturnMeta(chatModelName, result);
                 log.warn(
                         "[LLM] empty scene={} mode=stream provider={} model={} elapsedMs={}",
                         scene,
                         provider,
                         chatModelName,
                         System.currentTimeMillis() - started);
+                endHarnessModel(source, chatModelName, started, result, null);
                 return LlmResponse.disabled();
             }
-            logLlmReturn(chatModelName, result.content());
+            logLlmReturnMeta(chatModelName, result);
             logSuccess(scene, "stream", started, result);
+            endHarnessModel(source, chatModelName, started, result, null);
             return result;
         } catch (Exception e) {
             logFailure(scene, "stream", started, e);
+            endHarnessModel(source, chatModelName, started, null, e);
             return LlmResponse.disabled();
         }
     }
@@ -269,6 +285,10 @@ public class LlmClient {
                 images.size(),
                 images.stream().mapToInt(i -> i.base64().length()).sum());
         logRequestPayload(scene, "vision", systemPrompt, userMessage, List.of());
+        AgentExecutionContext ctx = AgentExecutionContext.current();
+        if (ctx != null) {
+            ctx.recordModelRequest(AgentModelSource.TOOL_LLM_VISION, modelLabel, null);
+        }
         try {
             List<String> dataUrls = images.stream()
                     .map(i -> toImageDataUrl(i.base64(), i.mimeType()))
@@ -285,11 +305,24 @@ public class LlmClient {
                         ds.finishReason());
             }
             logSuccess(scene, "vision", started, result, modelLabel);
+            if (ctx != null) {
+                ctx.recordVisionRequest(scene, System.currentTimeMillis() - started, result.fromLlm());
+            }
             return result;
         } catch (BusinessException e) {
+            if (ctx != null) {
+                ctx.recordVisionRequest(scene, System.currentTimeMillis() - started, false);
+                ctx.recordModelError(
+                        AgentModelSource.TOOL_LLM_VISION, modelLabel, System.currentTimeMillis() - started, e.getClass().getName());
+            }
             throw e;
         } catch (Exception e) {
             logFailure(scene, "vision", started, e, modelLabel);
+            if (ctx != null) {
+                ctx.recordVisionRequest(scene, System.currentTimeMillis() - started, false);
+                ctx.recordModelError(
+                        AgentModelSource.TOOL_LLM_VISION, modelLabel, System.currentTimeMillis() - started, e.getClass().getName());
+            }
             throw toVisionBusinessException(e);
         }
     }
@@ -303,88 +336,63 @@ public class LlmClient {
     }
 
     private BusinessException toVisionBusinessException(Exception e) {
-        String message = e.getMessage() == null ? "" : e.getMessage();
+        // A6：固定提示；原文只走受控诊断日志，不进入卡片
+        Map<String, Object> fields = new LinkedHashMap<>();
+        fields.put("exceptionClass", e == null ? "" : e.getClass().getSimpleName());
+        fields.put("errorMessage", com.healix.agent.harness.AgentErrors.sanitizeLogMessage(
+                e == null ? null : e.getMessage()));
+        com.healix.agent.harness.AgentExecutionLog.diag("VISION_LLM_FAILED", fields, e);
+        String message = e == null || e.getMessage() == null ? "" : e.getMessage();
         if (message.contains("does not support image") || message.contains("image")) {
-            return new BusinessException(
-                    "当前识图模型不支持图片输入，请检查 VISION_MODEL 是否为支持视觉的模型，或更换 VISION_BASE_URL / VISION_API_KEY");
+            return new BusinessException("当前识图暂时不可用，请稍后重试或更换识图模型配置。");
         }
-        return new BusinessException("检验单识图失败：" + message);
+        return new BusinessException("检验单识图暂时失败，请稍后重试。");
     }
 
-    private static void logLlmRequest(String model, String input) {
-        log.info("请求LLM，模型名称： {},输入：{}", model, input == null ? "" : input);
-    }
-
-    private static void logLlmReturn(String model, String content) {
-        log.info("模型：{},返回:{}", model, content == null ? "" : content);
-    }
-
-    private static String formatMessagesInput(List<ChatMessage> messages) {
-        if (messages == null || messages.isEmpty()) {
-            return "";
-        }
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < messages.size(); i++) {
-            ChatMessage msg = messages.get(i);
-            if (i > 0) {
-                sb.append('\n');
+    /** 普通日志仅元数据；禁止写入 Prompt 原文。 */
+    private static void logLlmRequestMeta(String model, List<ChatMessage> messages) {
+        int chars = 0;
+        int turns = messages == null ? 0 : messages.size();
+        if (messages != null) {
+            for (ChatMessage msg : messages) {
+                if (msg instanceof SystemMessage sm) {
+                    chars += length(sm.text());
+                } else if (msg instanceof UserMessage um) {
+                    chars += length(um.singleText());
+                } else if (msg instanceof AiMessage am) {
+                    chars += length(am.text());
+                }
             }
-            String role;
-            String text;
-            if (msg instanceof SystemMessage sm) {
-                role = "system";
-                text = sm.text();
-            } else if (msg instanceof UserMessage um) {
-                role = "user";
-                text = um.singleText();
-            } else if (msg instanceof AiMessage am) {
-                role = "assistant";
-                text = am.text();
-            } else {
-                role = "unknown";
-                text = String.valueOf(msg);
-            }
-            sb.append('[').append(role).append("] ").append(text == null ? "" : text);
         }
-        return sb.toString();
+        log.info("[LLM] request-meta model={} messageTurns={} inputChars={}", model, turns, chars);
     }
 
+    /** 普通日志仅元数据；禁止写入模型回复原文。 */
+    private static void logLlmReturnMeta(String model, LlmResponse result) {
+        log.info(
+                "[LLM] response-meta model={} responseChars={} promptTokens={} completionTokens={} fromLlm={}",
+                model,
+                result == null ? 0 : length(result.content()),
+                result == null ? null : result.promptTokens(),
+                result == null ? null : result.completionTokens(),
+                result != null && result.fromLlm());
+    }
+
+    /**
+     * log-request=true 时仅追加元数据；<strong>永不</strong>把 system/user/history/回复原文写入普通业务日志。
+     */
     private void logRequestPayload(
             String scene, String mode, String systemPrompt, String userMessage, List<ChatTurn> history) {
         if (!logRequest) {
             return;
         }
         log.info(
-                "[LLM] request scene={} mode={} --- system ---\n{}",
+                "[LLM] request-meta scene={} mode={} systemChars={} userChars={} historyTurns={} note=raw_payload_suppressed",
                 scene,
                 mode,
-                systemPrompt == null ? "" : systemPrompt);
-        if (history != null) {
-            for (int i = 0; i < history.size(); i++) {
-                ChatTurn turn = history.get(i);
-                if (StringUtils.hasText(turn.user())) {
-                    log.info(
-                            "[LLM] request scene={} mode={} --- history[{}].user ---\n{}",
-                            scene,
-                            mode,
-                            i,
-                            turn.user());
-                }
-                if (StringUtils.hasText(turn.assistant())) {
-                    log.info(
-                            "[LLM] request scene={} mode={} --- history[{}].assistant ---\n{}",
-                            scene,
-                            mode,
-                            i,
-                            turn.assistant());
-                }
-            }
-        }
-        log.info(
-                "[LLM] request scene={} mode={} --- user ---\n{}",
-                scene,
-                mode,
-                userMessage == null ? "" : userMessage);
+                length(systemPrompt),
+                length(userMessage),
+                history == null ? 0 : history.size());
     }
 
     private void logResponsePayload(String scene, String mode, LlmResponse result) {
@@ -392,10 +400,10 @@ public class LlmClient {
             return;
         }
         log.info(
-                "[LLM] response scene={} mode={} --- content ---\n{}",
+                "[LLM] response-meta scene={} mode={} responseChars={} note=raw_payload_suppressed",
                 scene,
                 mode,
-                result.content() == null ? "" : result.content());
+                length(result.content()));
     }
 
     private void logSuccess(String scene, String mode, long startedMs, LlmResponse result) {
@@ -421,15 +429,28 @@ public class LlmClient {
     }
 
     private void logFailure(String scene, String mode, long startedMs, Exception e, String model) {
+        Throwable root = e == null ? null : AgentErrors.unwrap(e);
+        String safeMessage = root == null ? "" : AgentErrors.sanitizeLogMessage(root.getMessage());
+        String exceptionClass = root == null ? "" : root.getClass().getSimpleName();
         log.warn(
-                "[LLM] failed scene={} mode={} provider={} model={} elapsedMs={} error={}",
+                "[LLM] failed scene={} mode={} provider={} model={} elapsedMs={} exceptionClass={} errorMessage={} causeChain={}",
                 scene,
                 mode,
                 provider,
                 model,
                 System.currentTimeMillis() - startedMs,
-                e.getMessage(),
-                e);
+                exceptionClass,
+                safeMessage,
+                e == null ? "" : AgentErrors.sanitizeCauseChain(e));
+        Map<String, Object> fields = new LinkedHashMap<>();
+        fields.put("scene", scene);
+        fields.put("mode", mode);
+        fields.put("model", model == null ? "" : model);
+        fields.put("exceptionClass", exceptionClass);
+        if (StringUtils.hasText(safeMessage)) {
+            fields.put("errorMessage", safeMessage);
+        }
+        AgentExecutionLog.diag("LLM_FAILED", fields, e);
     }
 
     private static int length(String text) {
@@ -439,6 +460,52 @@ public class LlmClient {
     private static String stripDataUrl(String base64) {
         int comma = base64.indexOf(',');
         return comma >= 0 ? base64.substring(comma + 1) : base64;
+    }
+
+    /**
+     * A1：有执行上下文时，将 LlmClient 调用记为工具内 LLM（非 Planner；Planner 走 AiServices）。
+     * A3 起由执行器压入工具帧后，以栈顶为准。
+     */
+    private static AgentModelSource beginHarnessModel(String model) {
+        AgentExecutionContext ctx = AgentExecutionContext.current();
+        if (ctx == null) {
+            return AgentModelSource.GENERAL_LLM;
+        }
+        AgentModelSource source = ctx.currentSource();
+        if (source == AgentModelSource.GENERAL_LLM) {
+            source = AgentModelSource.TOOL_LLM_TEXT;
+        }
+        if (source == AgentModelSource.TOOL_LLM_TEXT) {
+            ctx.noteNestedTextLlm();
+        } else if (source == AgentModelSource.TOOL_LLM_VISION) {
+            ctx.noteVisionLlm();
+        } else if (source == AgentModelSource.AGENT_PLANNER) {
+            // 不应经 LlmClient；若误入则只记日志不计入 plannerRequests
+            source = AgentModelSource.TOOL_LLM_TEXT;
+            ctx.noteNestedTextLlm();
+        }
+        ctx.recordModelRequest(source, model, null);
+        return source;
+    }
+
+    private static void endHarnessModel(
+            AgentModelSource source, String model, long startedMs, LlmResponse result, Exception error) {
+        AgentExecutionContext ctx = AgentExecutionContext.current();
+        if (ctx == null || source == AgentModelSource.GENERAL_LLM) {
+            return;
+        }
+        long latency = System.currentTimeMillis() - startedMs;
+        if (error != null) {
+            ctx.recordModelError(source, model, latency, error.getClass().getName());
+            return;
+        }
+        ctx.recordModelResponse(
+                source,
+                model,
+                latency,
+                result == null ? null : result.promptTokens(),
+                result == null ? null : result.completionTokens(),
+                null);
     }
 
     public record ChatTurn(String user, String assistant) {}

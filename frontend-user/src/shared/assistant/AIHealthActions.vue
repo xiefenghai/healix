@@ -46,26 +46,23 @@ const ranked = computed(() => {
 
 <style scoped>
 .actions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  margin-top: 4px;
-  padding-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+  padding-top: 10px;
   border-top: 1px solid var(--as-line);
-}
-.actions:has(.act:only-child) {
-  grid-template-columns: 1fr;
 }
 .act {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  min-height: 40px;
-  padding: 0 12px;
-  border-radius: 12px;
-  font-size: 13px;
-  font-weight: 700;
+  gap: 4px;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 650;
   line-height: 1.2;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
@@ -76,21 +73,16 @@ const ranked = computed(() => {
   color: #fff;
 }
 .act.secondary {
-  border: 1.5px solid #239b72;
-  background: #fff;
+  border: 1px solid rgba(35, 155, 114, 0.55);
+  background: transparent;
   color: #239b72;
 }
 .act:active {
   transform: scale(0.98);
 }
 .ic {
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   flex: none;
-}
-@media (max-width: 340px) {
-  .actions {
-    grid-template-columns: 1fr;
-  }
 }
 </style>

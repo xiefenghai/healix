@@ -89,6 +89,18 @@ public class MetricService {
                 .toList();
     }
 
+    /**
+     * B2 体重进度专用：归属校验后返回 14 天窗内 WEIGHT 全量候选（无固定 LIMIT）。
+     * 排序：recorded_at DESC, pk_id DESC。有效性筛选由调用方在计算前完成。
+     */
+    public List<MetricViewDto> listWeightForGoalProgress(
+            String tenantId, String peopleId, LocalDateTime from, LocalDateTime to) {
+        archiveAccessService.requirePeopleInTenant(tenantId, peopleId);
+        return vitalRecordMapper.listWeightForGoalProgress(tenantId, peopleId, from, to).stream()
+                .map(this::toView)
+                .toList();
+    }
+
     public List<MetricLatestSlotDto> latest(String tenantId, String orgId, String peopleId) {
         archiveAccessService.assertStaffCanAccessPeople(tenantId, orgId, peopleId);
         return buildLatestSlots(tenantId, peopleId);

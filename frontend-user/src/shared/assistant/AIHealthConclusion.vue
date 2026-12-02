@@ -26,56 +26,32 @@ const parts = computed(() => {
 
 <template>
   <section class="concl" aria-label="AI 分析结论">
-    <div class="concl-main">
-      <span class="ico" aria-hidden="true">
-        <svg viewBox="0 0 24 24">
-          <circle cx="12" cy="12" r="10" fill="currentColor" opacity="0.15" />
-          <path
-            d="M7.5 12.2l3 3 6-6.5"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2.2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
-      </span>
-      <div class="txt">
-        <h3 v-if="parts.title" class="t">{{ parts.title }}</h3>
-        <div class="d" :class="{ alone: !parts.title }" v-html="parts.bodyHtml" />
-      </div>
-    </div>
-    <span class="deco" aria-hidden="true">
-      <svg viewBox="0 0 48 40">
-        <rect x="6" y="22" width="6" height="12" rx="1.5" fill="currentColor" opacity="0.25" />
-        <rect x="16" y="14" width="6" height="20" rx="1.5" fill="currentColor" opacity="0.35" />
-        <rect x="26" y="8" width="6" height="26" rx="1.5" fill="currentColor" opacity="0.45" />
-        <path d="M8 28l12-10 8 4 12-12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" opacity="0.5" />
+    <span class="ico" aria-hidden="true">
+      <svg viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="10" fill="currentColor" opacity="0.15" />
+        <path
+          d="M7.5 12.2l3 3 6-6.5"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2.2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
       </svg>
     </span>
+    <div class="txt">
+      <h3 v-if="parts.title" class="t">{{ parts.title }}</h3>
+      <div class="d" :class="{ alone: !parts.title }" v-html="parts.bodyHtml" />
+    </div>
   </section>
 </template>
 
 <style scoped>
 .concl {
-  position: relative;
-  display: flex;
-  align-items: stretch;
-  gap: 8px;
-  margin: 0 0 14px;
-  padding: 12px 12px 12px 10px;
-  border-radius: 14px;
-  background: var(--as-brand-soft);
-  overflow: hidden;
-}
-.concl-main {
-  position: relative;
-  z-index: 1;
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  min-width: 0;
-  flex: 1;
+  margin: 0 0 14px;
 }
 .ico {
   flex: none;
@@ -101,7 +77,7 @@ const parts = computed(() => {
   color: var(--as-ink);
 }
 .d {
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.55;
   color: var(--as-muted);
   font-weight: 500;
@@ -115,18 +91,5 @@ const parts = computed(() => {
 .d :deep(strong) {
   font-weight: 800;
   color: var(--as-brand-deep);
-}
-.deco {
-  flex: none;
-  align-self: center;
-  width: 44px;
-  height: 36px;
-  color: var(--as-brand);
-  opacity: 0.85;
-}
-.deco svg {
-  display: block;
-  width: 100%;
-  height: 100%;
 }
 </style>

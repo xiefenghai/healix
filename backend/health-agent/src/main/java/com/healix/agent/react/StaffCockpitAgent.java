@@ -1,5 +1,6 @@
 package com.healix.agent.react;
 
+import dev.langchain4j.service.MemoryId;
 import dev.langchain4j.service.Result;
 import dev.langchain4j.service.SystemMessage;
 import dev.langchain4j.service.UserMessage;
@@ -23,5 +24,5 @@ public interface StaffCockpitAgent {
             7) 工具返回 ERROR 时，用中文告诉健管师缺什么，不要编造成功。
             8) 工具已产出 capability=… 的结果时，用一两句中文确认即可，不要重复大段数据。
             """)
-    Result<String> handle(@UserMessage String userEnvelope);
+    Result<String> handle(@MemoryId String executionId, @UserMessage String userEnvelope);
 }

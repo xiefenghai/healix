@@ -1,5 +1,6 @@
 package com.healix.agent.assistant.react;
 
+import dev.langchain4j.service.MemoryId;
 import dev.langchain4j.service.Result;
 import dev.langchain4j.service.SystemMessage;
 import dev.langchain4j.service.UserMessage;
@@ -23,5 +24,5 @@ public interface PatientAssistantAgent {
             8) 工具返回 ERROR 时，用中文说明暂时取不到，不要编造。
             9) 回答「能看什么」时必须正面列能力清单，不要输出「安全提示」或拒答套话。
             """)
-    Result<String> handle(@UserMessage String userEnvelope);
+    Result<String> handle(@MemoryId String executionId, @UserMessage String userEnvelope);
 }

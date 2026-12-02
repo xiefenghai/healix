@@ -1,13 +1,22 @@
 package com.healix.agent.assistant.react;
 
+import com.healix.agent.assistant.ToolCallFactContribution;
 import com.healix.agent.assistant.model.AssistantFactSheet;
+import com.healix.agent.harness.AgentAbortReason;
+import com.healix.agent.harness.AgentErrors;
+import com.healix.agent.harness.AgentExecutionAbortedException;
+import com.healix.agent.harness.AgentExecutionContext;
+import com.healix.agent.harness.AgentExecutionLog;
+import com.healix.agent.harness.AgentToolInvoker;
 import com.healix.agent.llm.LlmClient.ChatTurn;
 import com.healix.agent.support.AgentReplyPlainText;
 import com.healix.core.assistant.enums.AssistantIntentEnum;
 import com.healix.core.assistant.support.AssistantActionCatalog;
 import com.healix.core.assistant.dto.ActionDto;
 import dev.langchain4j.service.Result;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
@@ -16,19 +25,18 @@ import org.springframework.util.StringUtils;
 
 /**
  * C 端健康助手执行入口：对齐健管端 {@code StaffReActRunner}。
- * 软入口由 AiServices 选工具；topic 芯片作软提示；无 Planner 时回落 listCapabilities / 趋势工具。
+ * A6：中断类不吞为普通失败串；上下文类上抛由 Facade 映射；其他中断走确定性回落。
  */
 @Slf4j
 @Service
 public class PatientReActRunner {
 
-    private final PatientAssistantTools patientAssistantTools;
+    private final AgentToolInvoker toolInvoker;
     private final ObjectProvider<PatientAssistantAgent> patientAssistantAgent;
 
     public PatientReActRunner(
-            PatientAssistantTools patientAssistantTools,
-            ObjectProvider<PatientAssistantAgent> patientAssistantAgent) {
-        this.patientAssistantTools = patientAssistantTools;
+            AgentToolInvoker toolInvoker, ObjectProvider<PatientAssistantAgent> patientAssistantAgent) {
+        this.toolInvoker = toolInvoker;
         this.patientAssistantAgent = patientAssistantAgent;
     }
 
@@ -46,7 +54,8 @@ public class PatientReActRunner {
             boolean modelUsed,
             List<String> toolTrace,
             AssistantIntentEnum weakIntent,
-            List<ActionDto> actions) {}
+            List<ActionDto> actions,
+            List<ToolCallFactContribution> factContributions) {}
 
     public RunResult run(
             String accountId,
@@ -81,7 +90,8 @@ public class PatientReActRunner {
             // topic 芯片：先强制拉对应工具，再让模型基于结果作答（硬数据、软措辞）
             prefetch(turn.topicHint(), userMessage);
             String envelope = buildEnvelope(turn, userMessage, history);
-            Result<String> result = agent().handle(envelope);
+            String executionId = AgentExecutionContext.require().executionId();
+            Result<String> result = agent().handle(executionId, envelope);
             String content = result == null ? null : result.content();
             String draft = StringUtils.hasText(content)
                     ? AgentReplyPlainText.sanitize(content)
@@ -93,21 +103,48 @@ public class PatientReActRunner {
                     true,
                     turn.toolTrace(),
                     weak,
-                    AssistantActionCatalog.forIntent(weak.name(), inCare));
+                    AssistantActionCatalog.forIntent(weak.name(), inCare),
+                    turn.factContributions());
+        } catch (AgentExecutionAbortedException abort) {
+            logAbort(abort);
+            if (abort.reason() == AgentAbortReason.CONTEXT_MISSING
+                    || abort.reason() == AgentAbortReason.CONTEXT_MISMATCH) {
+                throw abort;
+            }
+            // DEADLINE / 预算 / 工具拒绝等：确定性回落，不回落另一路模型问答
+            return runFallback(turn.topicHint(), userMessage, inCare);
         } catch (Exception e) {
-            log.warn("[patient-react] planner failed: {}", e.getMessage(), e);
+            Map<String, Object> fields = new LinkedHashMap<>();
+            AgentExecutionContext ctx = AgentExecutionContext.current();
+            if (ctx != null) {
+                fields.putAll(AgentExecutionLog.base(ctx));
+            }
+            fields.put("exceptionClass", e.getClass().getSimpleName());
+            fields.put("errorMessage", AgentErrors.sanitizeLogMessage(e.getMessage()));
+            AgentExecutionLog.warn("PATIENT_PLANNER_FAILED", fields);
+            AgentExecutionLog.diag("PATIENT_PLANNER_FAILED", fields, e);
             return runFallback(turn.topicHint(), userMessage, inCare);
         }
     }
 
     private RunResult runFallback(String topic, String userMessage, boolean inCare) {
         PatientAssistantTurnContext turn = PatientAssistantTurnContext.require();
-        prefetch(topic, userMessage);
+        try {
+            prefetch(topic, userMessage);
+        } catch (AgentExecutionAbortedException abort) {
+            logAbort(abort);
+            // 回落预取也被中断：尽量用已有事实
+        }
         String draft;
         if (hasOkFacts(turn.sheet())) {
             draft = fallbackText(turn);
         } else {
-            draft = patientAssistantTools.listCapabilities();
+            try {
+                draft = toolInvoker.invokeDirect("listCapabilities");
+            } catch (AgentExecutionAbortedException abort) {
+                logAbort(abort);
+                draft = AgentErrors.PATIENT_UNAVAILABLE;
+            }
         }
         AssistantIntentEnum weak = weakIntentFromTrace(turn.toolTrace(), topic);
         return new RunResult(
@@ -116,7 +153,19 @@ public class PatientReActRunner {
                 false,
                 turn.toolTrace(),
                 weak,
-                AssistantActionCatalog.forIntent(weak.name(), inCare));
+                AssistantActionCatalog.forIntent(weak.name(), inCare),
+                turn.factContributions());
+    }
+
+    private static void logAbort(AgentExecutionAbortedException abort) {
+        Map<String, Object> fields = new LinkedHashMap<>();
+        AgentExecutionContext ctx = AgentExecutionContext.current();
+        if (ctx != null) {
+            fields.putAll(AgentExecutionLog.base(ctx));
+        }
+        fields.put("abortReason", abort.reason() == null ? "" : abort.reason().name());
+        fields.put("exceptionClass", abort.getClass().getSimpleName());
+        AgentExecutionLog.warn("EXECUTION_ABORTED", fields);
     }
 
     /** topic 芯片优先；否则按用户原话轻量选工具，避免无 Planner 时一律落能力清单。 */
@@ -129,10 +178,10 @@ public class PatientReActRunner {
             return;
         }
         switch (e) {
-            case STATUS, EXERCISE, DIET, SLEEP, MEDICATION -> patientAssistantTools.getVitalTrends();
-            case GOAL, PLAN -> patientAssistantTools.getPlanAndGoals();
-            case CAPABILITY, CHITCHAT -> patientAssistantTools.listCapabilities();
-            case SERVICE -> patientAssistantTools.getServiceMode();
+            case STATUS, EXERCISE, DIET, SLEEP, MEDICATION -> toolInvoker.invokeDirect("getVitalTrends");
+            case GOAL, PLAN -> toolInvoker.invokeDirect("getPlanAndGoals");
+            case CAPABILITY, CHITCHAT -> toolInvoker.invokeDirect("listCapabilities");
+            case SERVICE -> toolInvoker.invokeDirect("getServiceMode");
             default -> {
                 // BLOCKED 等不在此预取
             }

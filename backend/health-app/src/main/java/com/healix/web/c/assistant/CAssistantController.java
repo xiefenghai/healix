@@ -2,6 +2,7 @@ package com.healix.web.c.assistant;
 
 import com.healix.agent.assistant.AssistantSendCommand;
 import com.healix.agent.assistant.PatientAssistantFacade;
+import com.healix.agent.harness.AgentErrors;
 import com.healix.common.result.ApiResult;
 import com.healix.common.util.JsonUtils;
 import com.healix.core.assistant.dto.AdviceDto;
@@ -22,7 +23,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -135,13 +135,10 @@ public class CAssistantController {
         AgentSseSupport.prepareSseResponse(response);
         SseEmitter emitter = AgentSseSupport.createEmitter(SSE_TIMEOUT_MS);
         AgentSseSupport.openStream(emitter, response);
-        AtomicBoolean closed = new AtomicBoolean(false);
-        emitter.onCompletion(() -> closed.set(true));
-        emitter.onTimeout(() -> closed.set(true));
-        emitter.onError(e -> closed.set(true));
+        AgentSseSupport.SseLifecycle life = AgentSseSupport.SseChannel.lifecycleOnly(emitter);
 
         Consumer<Map<String, Object>> sink = envelope -> {
-            if (closed.get() || envelope == null) {
+            if (life.isClosed() || envelope == null) {
                 return;
             }
             String event = String.valueOf(envelope.getOrDefault("event", "message"));
@@ -153,27 +150,32 @@ public class CAssistantController {
                         .data(data == null ? "{}" : JsonUtils.toJson(data), MediaType.TEXT_PLAIN));
                 response.flushBuffer();
             } catch (Exception e) {
-                closed.set(true);
+                life.markSendFailed();
             }
         };
 
         CompletableFuture.runAsync(JwtAuthenticationFilter.wrapAsync(() -> {
             try {
-                facade.send(cmd, sink);
+                facade.send(
+                        cmd,
+                        sink,
+                        life.abortiveClosed(),
+                        life.closeReason(),
+                        life::bindExecution);
+                life.markServerCompleted();
             } catch (Exception ex) {
-                if (!closed.get()) {
+                // 兜底：仅 Facade 未处理的异常到达此处；禁止原始 getMessage 下发（A6）
+                if (!life.isClosed()) {
                     try {
-                        Map<String, Object> err = new LinkedHashMap<>();
-                        err.put("code", "ERROR");
-                        err.put("message", ex.getMessage() == null ? "stream failed" : ex.getMessage());
                         emitter.send(SseEmitter.event()
                                 .name("error")
-                                .data(JsonUtils.toJson(err), MediaType.TEXT_PLAIN));
+                                .data(JsonUtils.toJson(streamCatchErrorData(ex)), MediaType.TEXT_PLAIN));
                     } catch (Exception ignored) {
                         // client gone
                     }
                 }
             } finally {
+                life.markServerCompleted();
                 AgentSseSupport.completeQuietly(emitter);
             }
         }));
@@ -212,6 +214,17 @@ public class CAssistantController {
 
     private static String peopleId() {
         return SecurityUtils.requirePatientId();
+    }
+
+    /**
+     * 流式外层 catch 的用户可见 error 载荷（A6：经 {@link AgentErrors#userText}，禁止原始 getMessage）。
+     * package 可见供单测。
+     */
+    static Map<String, Object> streamCatchErrorData(Throwable ex) {
+        Map<String, Object> err = new LinkedHashMap<>();
+        err.put("code", "ERROR");
+        err.put("message", AgentErrors.userText(ex, "助手"));
+        return err;
     }
 
     public record NewSessionBody(String title, Boolean newSession) {}

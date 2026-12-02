@@ -96,6 +96,19 @@
         ORDER BY recorded_at DESC
     </select>
 
+    <!-- B2 进度专用：无 LIMIT，避免截断 14 天内有效候选；并列按 pk_id DESC -->
+    <select id="listWeightForGoalProgress" resultType="com.healix.core.vitals.domain.VitalRecord">
+        SELECT <include refid="cols"/>
+        FROM vital_record
+        WHERE tenant_id = #{tenantId}
+          AND people_id = #{peopleId}
+          AND metric_type = 'WEIGHT'
+          AND recorded_at &gt;= #{from}
+          AND recorded_at &lt;= #{to}
+          AND is_deleted = 0
+        ORDER BY recorded_at DESC, pk_id DESC
+    </select>
+
     <select id="listByGroupId" resultType="com.healix.core.vitals.domain.VitalRecord">
         SELECT <include refid="cols"/>
         FROM vital_record

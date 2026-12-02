@@ -1,10 +1,18 @@
 package com.healix.agent.assistant.react;
 
 import com.healix.agent.assistant.AssistantContextBuilder;
+import com.healix.agent.assistant.GroundingFallbackFacts;
+import com.healix.agent.assistant.ToolCallFactContribution;
+import com.healix.agent.harness.AgentToolCategory;
+import com.healix.agent.harness.AgentToolDedupe;
+import com.healix.agent.harness.AgentToolEffect;
+import com.healix.agent.harness.AgentToolMeta;
+import com.healix.core.agent.enums.AgentTypeEnum;
 import com.healix.agent.assistant.model.AssistantFactSheet;
 import com.healix.core.assistant.dto.EvidenceFact;
 import com.healix.core.assistant.enums.AssistantIntentEnum;
 import com.healix.core.assistant.support.AssistantConstants;
+import java.util.List;
 import dev.langchain4j.agent.tool.Tool;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -21,6 +29,12 @@ public class PatientAssistantTools {
 
     private final AssistantContextBuilder contextBuilder;
 
+    @AgentToolMeta(
+            toolCode = "listCapabilities",
+            agentType = AgentTypeEnum.PATIENT,
+            category = AgentToolCategory.READ,
+            effect = AgentToolEffect.READ_ONLY,
+            dedupe = AgentToolDedupe.SAME_TURN)
     @Tool("""
             说明助手能看哪些个人记录/能做什么（能力清单）。
             用户问「能看什么记录」「你可以做什么」「支持哪些」时优先调用。
@@ -44,6 +58,12 @@ public class PatientAssistantTools {
         return sb.toString();
     }
 
+    @AgentToolMeta(
+            toolCode = "getVitalTrends",
+            agentType = AgentTypeEnum.PATIENT,
+            category = AgentToolCategory.READ,
+            effect = AgentToolEffect.READ_ONLY,
+            dedupe = AgentToolDedupe.SAME_TURN)
     @Tool("""
             查询当前就诊人近期体征趋势与最新值（体重/血压/血糖等）。
             用户问身体状况、指标、血压、血糖、体重、趋势时调用。
@@ -52,6 +72,12 @@ public class PatientAssistantTools {
         return loadAndSummarize("getVitalTrends", AssistantIntentEnum.STATUS, "TREND", "INSIGHT", "PROFILE");
     }
 
+    @AgentToolMeta(
+            toolCode = "getPlanAndGoals",
+            agentType = AgentTypeEnum.PATIENT,
+            category = AgentToolCategory.READ,
+            effect = AgentToolEffect.READ_ONLY,
+            dedupe = AgentToolDedupe.SAME_TURN)
     @Tool("""
             查询已入组就诊人的健康目标与今日方案打卡进度。
             未入组时会返回说明。用户问目标、方案、打卡、今日任务时调用。
@@ -65,6 +91,12 @@ public class PatientAssistantTools {
         return loadAndSummarize("getPlanAndGoals", AssistantIntentEnum.PLAN, "GOALS", "PLAN_TODAY", "PROFILE");
     }
 
+    @AgentToolMeta(
+            toolCode = "getServiceMode",
+            agentType = AgentTypeEnum.PATIENT,
+            category = AgentToolCategory.READ,
+            effect = AgentToolEffect.READ_ONLY,
+            dedupe = AgentToolDedupe.SAME_TURN)
     @Tool("""
             查询当前就诊人是否已入组（在管/自用）及基础称呼信息。
             """)
@@ -72,18 +104,41 @@ public class PatientAssistantTools {
         return loadAndSummarize("getServiceMode", AssistantIntentEnum.SERVICE, "SERVICE", "PROFILE");
     }
 
+    /**
+     * 执行顺序：nextCallId → trace → build → mergeSheet → tryBuildContribution → summarize →
+     * <b>仅成功返回前</b> registerFactContribution。
+     *
+     * <p>任一阶段抛错（含 build/merge 后、summarize 前/中）→ 返回 ERROR 字符串且<b>不登记</b>贡献。
+     * merge 可能已写入累计 sheet（供数字接地），但 B3 选择器只认贡献表，失败调用事实不得作为有效贡献。
+     * DEDUPED：方法体不进入，无新 callId、无登记。
+     */
     private String loadAndSummarize(String toolName, AssistantIntentEnum intent, String... sliceCodes) {
         PatientAssistantTurnContext turn = PatientAssistantTurnContext.require();
+        String callId = turn.nextCallId();
         turn.trace(toolName);
         turn.progress(progressLabel(toolName));
         try {
             AssistantFactSheet built =
                     contextBuilder.build(turn.accountId(), turn.peopleId(), intent);
             turn.mergeSheet(built);
-            return summarizeSlices(built, sliceCodes);
+            List<String> allowed = GroundingFallbackFacts.allowedSliceCodesForTool(toolName);
+            ToolCallFactContribution contribution =
+                    GroundingFallbackFacts.tryBuildContribution(callId, toolName, allowed, built);
+            String summary = summarizeSlices(built, sliceCodes);
+            // 仅工具成功返回摘要时登记；失败/异常路径不登记
+            if (contribution != null) {
+                if (!turn.registerFactContribution(contribution)) {
+                    log.warn("B3 contribution register rejected tool={} callId={}", toolName, callId);
+                }
+            } else {
+                log.warn("B3 contribution build failed tool={} callId={}", toolName, callId);
+            }
+            return summary;
+        } catch (com.healix.agent.harness.AgentExecutionAbortedException abort) {
+            throw abort;
         } catch (Exception e) {
-            log.warn("patient tool {} failed: {}", toolName, e.getMessage());
-            return "ERROR: 暂时取不到数据，请稍后重试。";
+            // 不登记贡献（即使 merge 已发生）；返回 ERROR 给模型，不把失败调用当成功贡献
+            return com.healix.agent.harness.AgentErrors.toolResult(e, "取数据");
         }
     }
 

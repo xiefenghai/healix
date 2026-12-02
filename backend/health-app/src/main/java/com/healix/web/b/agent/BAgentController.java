@@ -158,16 +158,23 @@ public class BAgentController {
         AgentSseSupport.prepareSseResponse(response);
         SseEmitter emitter = AgentSseSupport.createEmitter(SSE_TIMEOUT_MS);
         AgentSseSupport.openStream(emitter, response);
+        AgentSseSupport.SseChannel channel = AgentSseSupport.sseChannel(emitter, response);
         AgentChatCommand cmd = toCommand(request);
         CompletableFuture.runAsync(JwtAuthenticationFilter.wrapAsync(() -> {
             try {
-                staffAgentGateway.streamChat(cmd, AgentSseSupport.sseSink(emitter, response));
+                staffAgentGateway.streamChat(
+                        cmd,
+                        channel.sink(),
+                        channel.abortiveClosed(),
+                        channel.closeReason(),
+                        channel::bindExecution);
+                channel.markServerCompleted();
                 AgentSseSupport.completeQuietly(emitter);
             } catch (Exception ex) {
                 try {
                     emitter.send(SseEmitter.event()
                             .data(AgentStreamEvent.error(
-                                            ex.getMessage() == null ? "stream failed" : ex.getMessage())
+                                            com.healix.agent.harness.AgentErrors.userText(ex, "助手"))
                                     .toJsonLine()));
                 } catch (Exception ignored) {
                     // ignore

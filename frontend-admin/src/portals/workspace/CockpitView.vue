@@ -3798,6 +3798,27 @@ async function openHistorySession(row: SessionSummaryRow) {
   }
 }
 
+/** 方案 R：SSE 异常结束后从会话找回已落库结果 */
+async function reloadCurrentAgentSession() {
+  const peopleId = focusPeopleId.value
+  const id = peopleId ? patientSessionId.value : orgSessionId.value
+  if (!id) {
+    ElMessage.info('当前没有可刷新的会话')
+    return
+  }
+  try {
+    const res = await api<{ data: SessionBundlePayload }>(
+      `/api/b/v1/agent/sessions/${encodeURIComponent(id)}`,
+    )
+    revokeMessageBlobs()
+    applySessionBundle(res.data, peopleId, { force: true })
+    await scrollToBottom()
+    ElMessage.success('已刷新会话')
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '刷新会话失败')
+  }
+}
+
 /** 新建会话：归档当前 ACTIVE，开启空白会话 */
 async function startNewChat() {
   if (sending.value || historyBusy.value) return
@@ -5863,7 +5884,7 @@ async function sendMessage(
   }
 
   try {
-    await postSse('/api/b/v1/agent/chat/stream', body, {
+    const outcome = await postSse('/api/b/v1/agent/chat/stream', body, {
       signal: ac.signal,
       onProgress: (msg) => {
         if (!stillBound()) return
@@ -6182,6 +6203,22 @@ async function sendMessage(
         ElMessage.error(msg)
       },
     })
+    // 方案 R：无 result/error/done 的异常结束（超时/断连），提示并可刷新会话找回
+    if (!outcome.terminal && stillBound()) {
+      flushStreamUi()
+      const row = rowAt()
+      if (!(row.content || '').trim() && (row.streamContent || '').trim()) {
+        row.content = row.streamContent || ''
+        row.streamContent = ''
+      }
+      if (!(row.content || '').trim()) {
+        row.content = '连接已结束，结果生成后会保存在本会话，可稍后刷新查看'
+      }
+      row.actions = [{ type: 'RELOAD_SESSION', label: '刷新会话' }]
+      row.streaming = false
+      finishAllActivity(row.activity)
+      cacheActiveSession()
+    }
   } catch (e) {
     flushStreamUi()
     paintStreamText()
@@ -6326,6 +6363,10 @@ function runAction(action: AgentAction) {
     } else {
       go()
     }
+    return
+  }
+  if (action.type === 'RELOAD_SESSION') {
+    void reloadCurrentAgentSession()
     return
   }
   if (action.type === 'REFRESH') {

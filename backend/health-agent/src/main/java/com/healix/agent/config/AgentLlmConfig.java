@@ -1,10 +1,13 @@
 package com.healix.agent.config;
 
+import com.healix.agent.harness.AgentModelTraceListener;
 import dev.langchain4j.model.chat.ChatLanguageModel;
 import dev.langchain4j.model.chat.StreamingChatLanguageModel;
 import dev.langchain4j.model.openai.OpenAiChatModel;
 import dev.langchain4j.model.openai.OpenAiStreamingChatModel;
 import java.time.Duration;
+import java.util.List;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.context.annotation.Bean;
@@ -31,8 +34,9 @@ public class AgentLlmConfig {
                     String baseUrl,
             @Value("${healix.agent.models.chat:${DEEPSEEK_CHAT_MODEL:deepseek-chat}}") String model,
             @Value("${healix.agent.max-tokens:8192}") int maxTokens,
-            @Value("${spring.ai.openai.chat.options.temperature:0.3}") double temperature) {
-        return OpenAiChatModel.builder()
+            @Value("${spring.ai.openai.chat.options.temperature:0.3}") double temperature,
+            @Autowired(required = false) AgentModelTraceListener traceListener) {
+        var builder = OpenAiChatModel.builder()
                 .apiKey(apiKey)
                 .baseUrl(normalizeBaseUrl(baseUrl))
                 .modelName(model)
@@ -40,8 +44,11 @@ public class AgentLlmConfig {
                 .maxTokens(maxTokens)
                 .timeout(Duration.ofSeconds(90))
                 .logRequests(false)
-                .logResponses(false)
-                .build();
+                .logResponses(false);
+        if (traceListener != null) {
+            builder.listeners(List.of(traceListener));
+        }
+        return builder.build();
     }
 
     @Bean(name = "healixStreamingChatModel")
@@ -52,8 +59,9 @@ public class AgentLlmConfig {
                     String baseUrl,
             @Value("${healix.agent.models.chat:${DEEPSEEK_CHAT_MODEL:deepseek-chat}}") String model,
             @Value("${healix.agent.max-tokens:8192}") int maxTokens,
-            @Value("${spring.ai.openai.chat.options.temperature:0.3}") double temperature) {
-        return OpenAiStreamingChatModel.builder()
+            @Value("${spring.ai.openai.chat.options.temperature:0.3}") double temperature,
+            @Autowired(required = false) AgentModelTraceListener traceListener) {
+        var builder = OpenAiStreamingChatModel.builder()
                 .apiKey(apiKey)
                 .baseUrl(normalizeBaseUrl(baseUrl))
                 .modelName(model)
@@ -61,8 +69,11 @@ public class AgentLlmConfig {
                 .maxTokens(maxTokens)
                 .timeout(Duration.ofSeconds(120))
                 .logRequests(false)
-                .logResponses(false)
-                .build();
+                .logResponses(false);
+        if (traceListener != null) {
+            builder.listeners(List.of(traceListener));
+        }
+        return builder.build();
     }
 
     private static String normalizeBaseUrl(String baseUrl) {

@@ -60,11 +60,19 @@ function sseUrl(path: string): string {
   return path
 }
 
+export interface PostSseOutcome {
+  /** 是否收到 result / error / done 之一（正常业务收尾） */
+  terminal: boolean
+  gotResult: boolean
+  gotError: boolean
+  gotDone: boolean
+}
+
 export async function postSse(
   path: string,
   body: unknown,
   handlers: StreamHandlers,
-): Promise<void> {
+): Promise<PostSseOutcome> {
   const headers = new Headers({
     'Content-Type': 'application/json',
     Accept: 'text/event-stream',
@@ -106,9 +114,28 @@ export async function postSse(
   const decoder = new TextDecoder()
   let buffer = ''
   let progressIndex = 0
+  let gotResult = false
+  let gotError = false
+  let gotDone = false
+
+  const tracked: StreamHandlers = {
+    ...handlers,
+    onResult: (payload) => {
+      gotResult = true
+      handlers.onResult?.(payload)
+    },
+    onError: (message) => {
+      gotError = true
+      handlers.onError?.(message)
+    },
+    onDone: (meta) => {
+      gotDone = true
+      handlers.onDone?.(meta)
+    },
+  }
 
   const handleEvent = (event: StreamEnvelope) => {
-    dispatch(event, handlers, () => {
+    dispatch(event, tracked, () => {
       progressIndex += 1
       return progressIndex
     })
@@ -144,6 +171,13 @@ export async function postSse(
       throw e instanceof DOMException ? e : new DOMException('Aborted', 'AbortError')
     }
     throw e
+  }
+
+  return {
+    terminal: gotResult || gotError || gotDone,
+    gotResult,
+    gotError,
+    gotDone,
   }
 }
 

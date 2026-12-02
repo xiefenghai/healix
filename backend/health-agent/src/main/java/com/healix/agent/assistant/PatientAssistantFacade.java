@@ -2,9 +2,20 @@ package com.healix.agent.assistant;
 
 import com.healix.agent.assistant.model.AssistantFactSheet;
 import com.healix.agent.assistant.react.PatientReActRunner;
+import com.healix.agent.assistant.ToolCallFactContribution;
+import com.healix.agent.harness.AgentAbortReason;
+import com.healix.agent.harness.AgentErrors;
+import com.healix.agent.harness.AgentExecutionAbortedException;
+import com.healix.agent.harness.AgentExecutionBudget;
+import com.healix.agent.harness.AgentExecutionContext;
+import com.healix.agent.harness.AgentExecutionLog;
+import com.healix.agent.harness.AgentHarnessProperties;
+import com.healix.agent.harness.AgentToolPolicy;
+import com.healix.agent.harness.AgentToolSnapshot;
 import com.healix.agent.llm.LlmClient;
 import com.healix.agent.support.AiUsageGuard;
 import com.healix.common.exception.BusinessException;
+import com.healix.core.agent.enums.AgentTypeEnum;
 import com.healix.common.util.JsonUtils;
 import com.healix.core.assistant.domain.AiDailyAdvice;
 import com.healix.core.assistant.domain.AiMessage;
@@ -39,7 +50,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -69,6 +82,8 @@ public class PatientAssistantFacade {
     private final LlmClient llmClient;
     private final AiUsageGuard aiUsageGuard;
     private final PatientReActRunner patientReActRunner;
+    private final AgentToolPolicy toolPolicy;
+    private final AgentHarnessProperties harnessProperties;
 
     @Value("${healix.agent.patient-enabled:true}")
     private boolean patientEnabled;
@@ -178,6 +193,18 @@ public class PatientAssistantFacade {
      * @return userMessage + assistantMessage
      */
     public Map<String, Object> send(AssistantSendCommand cmd, Consumer<Map<String, Object>> sse) {
+        return send(cmd, sse, null, null, null);
+    }
+
+    /**
+     * A7：可选 SSE 生命周期信号。{@code onExecutionOpened} 用于通道 bindExecution。
+     */
+    public Map<String, Object> send(
+            AssistantSendCommand cmd,
+            Consumer<Map<String, Object>> sse,
+            BooleanSupplier clientGone,
+            Supplier<String> closeReason,
+            Consumer<String> onExecutionOpened) {
         if (!patientEnabled) {
             throw new BusinessException(403, "健康助手暂未开放");
         }
@@ -212,190 +239,350 @@ public class PatientAssistantFacade {
         }
 
         long started = System.currentTimeMillis();
-        AssistantInputGuard.Result blocked = inputGuard.check(content);
-
-        if (blocked.kind() != AssistantInputGuard.Kind.NONE) {
-            AiMessage finished = conversationService.finishAssistant(
-                    turn.assistantMessage().getId(),
-                    AiMessageStatusEnum.BLOCKED,
-                    blocked.fixedReply(),
-                    AssistantIntentEnum.BLOCKED.name(),
-                    false,
-                    null,
-                    null,
-                    blocked.kind().name());
-            conversationService.touchSession(session.getId(), AssistantConstants.CONTEXT_VERSION);
-            saveAudit(
-                    cmd,
-                    turn,
-                    AssistantIntentEnum.BLOCKED,
-                    null,
-                    null,
-                    blocked.fixedReply(),
-                    AssistantConstants.SAFETY_INPUT_BLOCK,
-                    null,
-                    null,
-                    null,
-                    (int) (System.currentTimeMillis() - started));
-            MessageDto asst = conversationService.toMessageDto(finished, inCare);
-            emit(sse, "replace", Map.of("text", blocked.fixedReply()));
-            emitDone(sse, asst);
-            return Map.of(
-                    "userMessage", conversationService.toMessageDto(turn.userMessage(), inCare),
-                    "assistantMessage", asst);
+        boolean enforce = harnessProperties != null && harnessProperties.isEnforce();
+        boolean clientGoneGuard = harnessProperties == null || harnessProperties.isClientGoneGuard();
+        AgentExecutionContext.Builder execBuilder = AgentExecutionContext.builder()
+                .agentType(AgentTypeEnum.PATIENT.name())
+                .budget(AgentExecutionBudget.forPatient(enforce))
+                .clientGoneGuard(clientGoneGuard)
+                .tenantId(cmd.tenantId())
+                .accountId(cmd.accountId())
+                .peopleId(cmd.peopleId())
+                .sessionId(session.getId())
+                .inCare(inCare)
+                .topic(cmd.topic())
+                .startedAtMs(started);
+        if (clientGone != null) {
+            execBuilder.clientGoneSignal(clientGone);
         }
-
-        String displayName = "家人";
-        try {
-            PeopleProfile p = identityService.requirePeople(cmd.peopleId());
-            if (StringUtils.hasText(p.getDisplayName())) {
-                displayName = p.getDisplayName().trim();
+        if (closeReason != null) {
+            execBuilder.clientCloseReason(closeReason);
+        }
+        AgentExecutionContext exec = AgentExecutionContext.open(execBuilder);
+        if (onExecutionOpened != null) {
+            try {
+                onExecutionOpened.accept(exec.executionId());
+            } catch (Exception ignored) {
+                // bind 失败不阻断
             }
-        } catch (Exception ignored) {
-            // 称呼降级
         }
-
-        List<HistoryTurn> history = conversationService.recentTurns(session.getId(), turn.userMessage().getId(), 3);
-        List<LlmClient.ChatTurn> llmHistory = new ArrayList<>();
-        for (HistoryTurn h : history) {
-            llmHistory.add(new LlmClient.ChatTurn(h.user(), h.assistant()));
+        if (sse != null) {
+            exec.attachProgressEmitter(text -> emit(sse, "progress", Map.of("text", text == null ? "" : text)));
         }
-
-        String draft = null;
-        boolean modelUsed = false;
-        Integer tokenIn = null;
-        Integer tokenOut = null;
-        String safetyAction = AssistantConstants.SAFETY_NONE;
-        AiMessageStatusEnum status;
-        String finalText;
-        String errorCode = null;
-        AssistantFactSheet sheet = null;
-        AssistantIntentEnum intent = AssistantIntentEnum.CHITCHAT;
-        List<String> toolTrace = List.of();
-
+        // open 之后任何出口都 close，避免公共线程池复用时 ThreadLocal / 登记表残留
         try {
-            conversationService.markStreaming(turn.assistantMessage().getId());
-            if (patientReActRunner.plannerReady() || llmClient.isEnabled()) {
-                dailyCap.assertWithinCap(cmd.accountId());
-                aiUsageGuard.check(cmd.tenantId(), FeatureFlagKeyEnum.AI_PATIENT_AGENT, QuotaKeyEnum.AI_CALL_MONTHLY);
+            AgentToolSnapshot snapshot = toolPolicy.resolve(
+                    exec.agentType(), exec.peopleId(), false, exec.inCare(), exec.roles());
+            exec.replaceAllowedTools(snapshot.allowedTools(), snapshot.allowedDirect());
+            AssistantInputGuard.Result blocked = inputGuard.check(content);
+
+            if (blocked.kind() != AssistantInputGuard.Kind.NONE) {
+                AiMessage finished = conversationService.finishAssistant(
+                        turn.assistantMessage().getId(),
+                        AiMessageStatusEnum.BLOCKED,
+                        blocked.fixedReply(),
+                        AssistantIntentEnum.BLOCKED.name(),
+                        false,
+                        null,
+                        null,
+                        blocked.kind().name());
+                conversationService.touchSession(session.getId(), AssistantConstants.CONTEXT_VERSION);
+                saveAudit(
+                        cmd,
+                        turn,
+                        AssistantIntentEnum.BLOCKED,
+                        null,
+                        null,
+                        blocked.fixedReply(),
+                        AssistantConstants.SAFETY_INPUT_BLOCK,
+                        null,
+                        null,
+                        null,
+                        (int) (System.currentTimeMillis() - started));
+                MessageDto asst = conversationService.toMessageDto(finished, inCare);
+                emit(sse, "replace", Map.of("text", blocked.fixedReply()));
+                emitDone(sse, asst);
+                closePatientExecution(exec, AgentAbortReason.EARLY_RETURN, blocked.kind().name());
+                return Map.of(
+                        "userMessage", conversationService.toMessageDto(turn.userMessage(), inCare),
+                        "assistantMessage", asst);
             }
 
-            PatientReActRunner.RunResult react = patientReActRunner.run(
-                    cmd.accountId(),
-                    cmd.peopleId(),
-                    cmd.tenantId(),
-                    displayName,
-                    inCare,
-                    content,
-                    cmd.topic(),
-                    llmHistory,
-                    text -> emit(sse, "progress", Map.of("text", text == null ? "" : text)));
-            draft = react.draft();
-            sheet = react.sheet();
-            modelUsed = react.modelUsed();
-            intent = react.weakIntent() == null ? AssistantIntentEnum.CHITCHAT : react.weakIntent();
-            toolTrace = react.toolTrace() == null ? List.of() : react.toolTrace();
+            String displayName = "家人";
+            try {
+                PeopleProfile p = identityService.requirePeople(cmd.peopleId());
+                if (StringUtils.hasText(p.getDisplayName())) {
+                    displayName = p.getDisplayName().trim();
+                }
+            } catch (Exception ignored) {
+                // 称呼降级
+            }
 
-            AssistantReplyGuard.Result guarded = replyGuard.validate(cmd.tenantId(), cmd.peopleId(), draft, sheet);
-            safetyAction = guarded.safetyAction();
-            if (guarded.outcome() == AssistantReplyGuard.Outcome.GROUNDING_FAIL) {
+            List<HistoryTurn> history = conversationService.recentTurns(session.getId(), turn.userMessage().getId(), 3);
+            List<LlmClient.ChatTurn> llmHistory = new ArrayList<>();
+            for (HistoryTurn h : history) {
+                llmHistory.add(new LlmClient.ChatTurn(h.user(), h.assistant()));
+            }
+
+            String draft = null;
+            boolean modelUsed = false;
+            Integer tokenIn = null;
+            Integer tokenOut = null;
+            String safetyAction = AssistantConstants.SAFETY_NONE;
+            AiMessageStatusEnum status;
+            String finalText;
+            String errorCode = null;
+            AssistantFactSheet sheet = null;
+            AssistantIntentEnum intent = AssistantIntentEnum.CHITCHAT;
+            List<String> toolTrace = List.of();
+            List<ToolCallFactContribution> factContributions = List.of();
+            // 同步 send（sse==null）：统一收尾后再抛，恢复 GlobalExceptionHandler HTTP 契约；流式禁止 throw
+            BusinessException syncBusinessRethrow = null;
+
+            try {
+                conversationService.markStreaming(turn.assistantMessage().getId());
+                if (patientReActRunner.plannerReady() || llmClient.isEnabled()) {
+                    dailyCap.assertWithinCap(cmd.accountId());
+                    aiUsageGuard.check(cmd.tenantId(), FeatureFlagKeyEnum.AI_PATIENT_AGENT, QuotaKeyEnum.AI_CALL_MONTHLY);
+                }
+
+                PatientReActRunner.RunResult react = patientReActRunner.run(
+                        cmd.accountId(),
+                        cmd.peopleId(),
+                        cmd.tenantId(),
+                        displayName,
+                        inCare,
+                        content,
+                        cmd.topic(),
+                        llmHistory,
+                        text -> emit(sse, "progress", Map.of("text", text == null ? "" : text)));
+                draft = react.draft();
+                sheet = react.sheet();
+                modelUsed = react.modelUsed();
+                intent = react.weakIntent() == null ? AssistantIntentEnum.CHITCHAT : react.weakIntent();
+                toolTrace = react.toolTrace() == null ? List.of() : react.toolTrace();
+                factContributions =
+                        react.factContributions() == null ? List.of() : react.factContributions();
+
+                AnswerRequirement requirement = AnswerRequirementResolver.resolve(content);
+                AssistantReplyGuard.Result guarded = replyGuard.validate(
+                        cmd.tenantId(),
+                        cmd.peopleId(),
+                        draft,
+                        sheet,
+                        requirement,
+                        factContributions);
+                safetyAction = guarded.safetyAction();
+                if (guarded.outcome() == AssistantReplyGuard.Outcome.GROUNDING_FAIL) {
+                    GroundingDegradeResult degraded = applyGroundingDegrade(
+                            cmd, content, draft, sheet, factContributions, requirement, sse);
+                    status = degraded.status();
+                    finalText = degraded.finalText();
+                    safetyAction = degraded.safetyAction();
+                    errorCode = degraded.errorCode();
+                } else if (guarded.outcome() == AssistantReplyGuard.Outcome.PHRASE_BLOCK) {
+                    // 能力说明被禁词误伤时，回落正面清单，绝不展示用药拒答套话
+                    if (intent == AssistantIntentEnum.CAPABILITY
+                            || toolTrace.contains("listCapabilities")) {
+                        status = AiMessageStatusEnum.COMPLETED;
+                        intent = AssistantIntentEnum.CAPABILITY;
+                        finalText = capabilityFallback(inCare);
+                        safetyAction = AssistantConstants.SAFETY_NONE;
+                    } else {
+                        status = AiMessageStatusEnum.BLOCKED;
+                        finalText = guarded.text();
+                    }
+                    emit(sse, "replace", Map.of("text", finalText));
+                } else {
+                    status = AiMessageStatusEnum.COMPLETED;
+                    finalText = guarded.text();
+                    emit(sse, "replace", Map.of("text", finalText));
+                }
+                if (!toolTrace.isEmpty()) {
+                    log.info(
+                            "patient-assistant tools session={} peopleId={} tools={}",
+                            session.getId(),
+                            cmd.peopleId(),
+                            toolTrace);
+                }
+            } catch (AgentExecutionAbortedException abort) {
                 status = AiMessageStatusEnum.FAILED;
                 finalText = "";
-                errorCode = "GROUNDING_FAIL";
-                emit(sse, "error", Map.of("code", "GROUNDING_FAIL", "message", "回答未通过数据核对，请重试"));
-            } else if (guarded.outcome() == AssistantReplyGuard.Outcome.PHRASE_BLOCK) {
-                // 能力说明被禁词误伤时，回落正面清单，绝不展示用药拒答套话
-                if (intent == AssistantIntentEnum.CAPABILITY
-                        || toolTrace.contains("listCapabilities")) {
-                    status = AiMessageStatusEnum.COMPLETED;
-                    intent = AssistantIntentEnum.CAPABILITY;
-                    finalText = capabilityFallback(inCare);
-                    safetyAction = AssistantConstants.SAFETY_NONE;
+                errorCode = abort.reason() == AgentAbortReason.CONTEXT_MISSING
+                                || abort.reason() == AgentAbortReason.CONTEXT_MISMATCH
+                        ? "CONTEXT_ERROR"
+                        : abort.reason() == null ? "ABORTED" : abort.reason().name();
+                emit(sse, "error", Map.of(
+                        "code",
+                        errorCode,
+                        "message",
+                        AgentErrors.abortUserTextPatient(abort.reason())));
+                draft = null;
+            } catch (BusinessException ex) {
+                // 统一设 FAILED 并进入下方收尾；流式发一次安全 error 且不 throw；同步收尾后再 throw
+                status = AiMessageStatusEnum.FAILED;
+                finalText = "";
+                errorCode = String.valueOf(ex.getCode());
+                draft = null;
+                if (sse != null) {
+                    emit(sse, "error", Map.of("code", errorCode, "message", AgentErrors.userText(ex, "助手")));
                 } else {
-                    status = AiMessageStatusEnum.BLOCKED;
-                    finalText = guarded.text();
+                    syncBusinessRethrow = ex;
                 }
-                emit(sse, "replace", Map.of("text", finalText));
-            } else {
-                status = AiMessageStatusEnum.COMPLETED;
-                finalText = guarded.text();
-                emit(sse, "replace", Map.of("text", finalText));
-            }
-            if (!toolTrace.isEmpty()) {
-                log.info(
-                        "patient-assistant tools session={} peopleId={} tools={}",
+            } catch (Exception ex) {
+                log.warn(
+                        "assistant send failed session={} errClass={} err={}",
                         session.getId(),
-                        cmd.peopleId(),
-                        toolTrace);
+                        ex.getClass().getSimpleName(),
+                        AgentErrors.sanitizeLogMessage(ex.getMessage()));
+                AgentExecutionLog.diag(
+                        "PATIENT_SEND_FAILED",
+                        Map.of(
+                                "sessionId",
+                                session.getId(),
+                                "exceptionClass",
+                                ex.getClass().getSimpleName()),
+                        ex);
+                status = AiMessageStatusEnum.FAILED;
+                finalText = "";
+                errorCode = "LLM_ERROR";
+                emit(sse, "error", Map.of("code", "LLM_ERROR", "message", AgentErrors.PATIENT_UNAVAILABLE));
+                draft = null;
             }
-        } catch (BusinessException ex) {
-            status = AiMessageStatusEnum.FAILED;
-            finalText = "";
-            errorCode = String.valueOf(ex.getCode());
-            emit(sse, "error", Map.of("code", errorCode, "message", ex.getMessage()));
+
             AiMessage finished = conversationService.finishAssistant(
                     turn.assistantMessage().getId(),
                     status,
                     finalText,
                     intent.name(),
-                    false,
-                    null,
-                    null,
+                    modelUsed,
+                    tokenIn,
+                    tokenOut,
                     errorCode);
+            conversationService.touchSession(
+                    session.getId(),
+                    sheet != null ? sheet.getContextVersion() : AssistantConstants.CONTEXT_VERSION);
             saveAudit(
                     cmd,
                     turn,
                     intent,
                     sheet,
-                    null,
-                    null,
+                    draft,
+                    StringUtils.hasText(finalText) ? finalText : null,
                     safetyAction,
-                    null,
-                    null,
-                    null,
+                    modelUsed ? "patient-assistant-react" : "patient-assistant-fallback",
+                    tokenIn,
+                    tokenOut,
                     (int) (System.currentTimeMillis() - started));
+
+            MessageDto asst = conversationService.toMessageDto(finished, inCare);
+            if (status != AiMessageStatusEnum.FAILED) {
+                emitDone(sse, asst);
+            }
+            closePatientExecution(
+                    exec,
+                    status == AiMessageStatusEnum.FAILED ? AgentAbortReason.FAILED : AgentAbortReason.COMPLETED,
+                    errorCode);
+            if (syncBusinessRethrow != null) {
+                throw syncBusinessRethrow;
+            }
+            return Map.of(
+                    "userMessage", conversationService.toMessageDto(turn.userMessage(), inCare),
+                    "assistantMessage", asst);
+        } catch (RuntimeException ex) {
+            closePatientExecution(exec, AgentAbortReason.FAILED, ex.getClass().getSimpleName());
             throw ex;
-        } catch (Exception ex) {
-            log.warn("assistant send failed session={} err={}", session.getId(), ex.getMessage());
-            status = AiMessageStatusEnum.FAILED;
-            finalText = "";
-            errorCode = "LLM_ERROR";
-            emit(sse, "error", Map.of("code", "LLM_ERROR", "message", "助手暂时无法回答，请稍后重试"));
-            draft = null;
+        } finally {
+            if (!exec.isClosed()) {
+                closePatientExecution(exec, AgentAbortReason.FAILED, null);
+            }
+        }
+    }
+
+    private static void closePatientExecution(AgentExecutionContext exec, AgentAbortReason reason, String detail) {
+        if (exec == null || exec.isClosed()) {
+            return;
+        }
+        if (exec.isClientGone()) {
+            String cr = exec.clientCloseReasonValue();
+            exec.close("SSE_TIMEOUT".equals(cr) ? AgentAbortReason.SSE_TIMEOUT : AgentAbortReason.CLIENT_GONE, detail);
+            return;
+        }
+        if (exec.isPastDeadline() && reason == AgentAbortReason.COMPLETED) {
+            exec.close(AgentAbortReason.DEADLINE, detail);
+            return;
+        }
+        exec.close(reason, detail);
+    }
+
+    // ------------------------------------------------------------------ B3 grounding degrade
+
+    private record GroundingDegradeResult(
+            AiMessageStatusEnum status, String finalText, String safetyAction, String errorCode) {}
+
+    /**
+     * §10.4 / B3：GROUNDING_FAIL → 相关事实说明 → P13 → FAILED。禁止二次模型生成。
+     *
+     * <p>AD-FACT-01 Round 2：Requirement 无法被 Theme 罗列证明匹配时，跳过 {@link GroundingFallbackFacts#build}，直接 P13。
+     */
+    private GroundingDegradeResult applyGroundingDegrade(
+            AssistantSendCommand cmd,
+            String userMessage,
+            String draft,
+            AssistantFactSheet sheet,
+            List<ToolCallFactContribution> contributions,
+            AnswerRequirement requirement,
+            Consumer<Map<String, Object>> sse) {
+        String groundingTrigger = StringUtils.hasText(draft) ? "NUMBER_MISMATCH" : "EMPTY_DRAFT";
+        AgentExecutionLog.info(
+                "PATIENT_GROUNDING_DEGRADE",
+                Map.of(
+                        "groundingTrigger",
+                        groundingTrigger,
+                        "peopleId",
+                        cmd.peopleId() == null ? "" : cmd.peopleId(),
+                        "contributionCalls",
+                        contributions == null ? 0 : contributions.size(),
+                        "requirement",
+                        requirement == null ? "null" : requirement.name()));
+
+        // Round 2 闸门：无法证明 Theme 罗列服务当前 Requirement → 不调用 build
+        String factsText = null;
+        if (GroundingFallbackFacts.canProveRequirementMatch(
+                requirement, contributions, userMessage, cmd.topic())) {
+            factsText = GroundingFallbackFacts.build(contributions, userMessage, cmd.topic());
+        }
+        if (StringUtils.hasText(factsText)) {
+            AssistantReplyGuard.Result second =
+                    replyGuard.validate(cmd.tenantId(), cmd.peopleId(), factsText, sheet);
+            if (second.outcome() == AssistantReplyGuard.Outcome.OK) {
+                emit(sse, "replace", Map.of("text", second.text()));
+                return new GroundingDegradeResult(
+                        AiMessageStatusEnum.COMPLETED,
+                        second.text(),
+                        AssistantConstants.SAFETY_GROUNDING_FALLBACK,
+                        null);
+            }
         }
 
-        AiMessage finished = conversationService.finishAssistant(
-                turn.assistantMessage().getId(),
-                status,
-                finalText,
-                intent.name(),
-                modelUsed,
-                tokenIn,
-                tokenOut,
-                errorCode);
-        conversationService.touchSession(
-                session.getId(),
-                sheet != null ? sheet.getContextVersion() : AssistantConstants.CONTEXT_VERSION);
-        saveAudit(
-                cmd,
-                turn,
-                intent,
-                sheet,
-                draft,
-                StringUtils.hasText(finalText) ? finalText : null,
-                safetyAction,
-                modelUsed ? "patient-assistant-react" : "patient-assistant-fallback",
-                tokenIn,
-                tokenOut,
-                (int) (System.currentTimeMillis() - started));
-
-        MessageDto asst = conversationService.toMessageDto(finished, inCare);
-        if (status != AiMessageStatusEnum.FAILED) {
-            emitDone(sse, asst);
+        AssistantReplyGuard.Result safe =
+                replyGuard.validate(
+                        cmd.tenantId(), cmd.peopleId(), AssistantConstants.P13_SAFE_REPLY, sheet);
+        if (safe.outcome() == AssistantReplyGuard.Outcome.OK) {
+            emit(sse, "replace", Map.of("text", safe.text()));
+            return new GroundingDegradeResult(
+                    AiMessageStatusEnum.COMPLETED,
+                    safe.text(),
+                    AssistantConstants.SAFETY_GROUNDING_SAFE_REPLY,
+                    null);
         }
-        return Map.of(
-                "userMessage", conversationService.toMessageDto(turn.userMessage(), inCare),
-                "assistantMessage", asst);
+
+        emit(sse, "error", Map.of("code", "GROUNDING_FAIL", "message", "回答未通过数据核对，请重试"));
+        return new GroundingDegradeResult(
+                AiMessageStatusEnum.FAILED,
+                "",
+                AssistantConstants.SAFETY_GROUNDING_FAIL,
+                "GROUNDING_FAIL");
     }
 
     // ------------------------------------------------------------------ helpers

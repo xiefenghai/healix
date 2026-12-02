@@ -61,11 +61,7 @@ const kind = computed((): IconKind => {
   align-items: flex-start;
   gap: 8px;
   min-width: 0;
-  padding: 10px;
-  border-radius: 12px;
-  background: #fff;
-  border: 1px solid var(--as-line);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  padding: 2px 0;
 }
 .ico {
   flex: none;
@@ -74,7 +70,7 @@ const kind = computed((): IconKind => {
   border-radius: 8px;
   display: grid;
   place-items: center;
-  background: var(--as-brand-soft);
+  background: transparent;
   color: var(--as-brand);
 }
 .ico.bp {

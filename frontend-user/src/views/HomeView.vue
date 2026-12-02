@@ -1891,6 +1891,10 @@ type StageGoalCard = {
   tone: 'bp' | 'ex' | 'glu' | 'weight'
   /** 与记录入口同源切图 */
   icon: RecordIconName
+  /** 「当前 → 目标」结构化展示；占位符/缺基线时为 null，回退到 value 整句 */
+  pair: { current: string; target: string; targetPrefix: string; unit: string } | null
+  /** 运动周进度（分钟）；非运动项或无周目标时为 null */
+  week: { done: number; target: number } | null
 }
 
 function goalTitleOf(chip: GoalChip, preferredName?: string): string {
@@ -1972,6 +1976,32 @@ function stageGoalGapHint(chip: GoalChip): string | null {
   const remain = Math.max(0, Math.round((tgt - cur) * 10) / 10)
   if (remain <= 0) return `已达目标`
   return `距目标 ${formatNum(remain)} ${unit}`
+}
+
+const GAUGE_PLACEHOLDERS = new Set(['', '—', '待确认', '监测中', '补测'])
+
+/** 核心目标进度环：r=29 的周长，用于 stroke-dasharray */
+const STAGE_RING_LEN = 2 * Math.PI * 29
+
+/** 「当前 → 目标」拆成两个数字渲染；仅在 gauge 给出真实数值时返回 */
+function stageGoalPair(chip: GoalChip): StageGoalCard['pair'] {
+  const g = healthGauge.value
+  if (!g || (g as { needsBaseline?: boolean }).needsBaseline) return null
+  const current = String(g.current ?? '').trim()
+  const target = String(g.target ?? '').trim()
+  if (GAUGE_PLACEHOLDERS.has(current) || GAUGE_PLACEHOLDERS.has(target)) return null
+  if (chip.tone === 'weight') {
+    if (g.mode !== 'lose' && g.mode !== 'gain') return null
+    if (!Number.isFinite(Number(current)) || !Number.isFinite(Number(target))) return null
+    return { current, target, targetPrefix: '', unit: g.unit || 'kg' }
+  }
+  if (chip.tone === 'bp' && g.mode === 'bp') {
+    return { current, target, targetPrefix: target.startsWith('<') ? '' : '< ', unit: g.unit || 'mmHg' }
+  }
+  if (chip.tone === 'glu' && g.mode === 'glucose') {
+    return { current, target, targetPrefix: '上限 ', unit: g.unit || 'mmol/L' }
+  }
+  return null
 }
 
 /** 展示层：数值与单位粘连，避免「2700 / ml」被拆行（不改任务源数据） */
@@ -2112,6 +2142,11 @@ const stageGoalsDuo = computed(() => {
       gapHint: stageGoalGapHint(chip),
       tone: chip.tone,
       icon: stageGoalIcon(chip.tone),
+      pair: stageGoalPair(chip),
+      week:
+        chip.tone === 'ex' && exerciseWeekTargetMin() > 0
+          ? { done: exerciseWeekDoneMin(), target: exerciseWeekTargetMin() }
+          : null,
     }
   }
 
@@ -3075,57 +3110,88 @@ async function offerScience() {
             本阶段健康目标
           </h3>
           <button type="button" class="sg-more" @click="goHealthGoalsOverview">
-            完整方案 ›
+            完整方案
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
           </button>
         </div>
 
-        <!-- 核心目标：白卡内浅底条，进度百分比只出现一次 -->
+        <!-- 核心目标：进度环 + 右侧「当前 → 目标」 -->
         <button type="button" class="sg-core" @click="goHealthGoalsOverview">
-          <div class="sg-core-main">
-            <RecordIcon :name="stageGoalsDuo.core.icon" :size="36" />
+          <span class="sg-core-body">
+            <span
+              class="sg-ring"
+              role="progressbar"
+              :aria-valuenow="stageGoalsDuo.core.pct ?? 0"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              :aria-label="stageGoalsDuo.core.pctLabel"
+            >
+              <svg viewBox="0 0 68 68" width="68" height="68" aria-hidden="true">
+                <circle class="sg-ring-bg" cx="34" cy="34" r="29" />
+                <circle
+                  v-if="stageGoalsDuo.core.pct != null"
+                  class="sg-ring-fg"
+                  cx="34"
+                  cy="34"
+                  r="29"
+                  :style="{
+                    strokeDasharray: `${((stageGoalsDuo.core.pct / 100) * STAGE_RING_LEN).toFixed(2)} ${STAGE_RING_LEN.toFixed(2)}`,
+                  }"
+                />
+              </svg>
+              <span class="sg-ring-tx">{{ stageGoalsDuo.core.pct != null ? `${stageGoalsDuo.core.pct}%` : '—' }}</span>
+            </span>
+
             <span class="sg-core-tx">
-              <span class="sg-tag">核心目标</span>
-              <em>{{ stageGoalsDuo.core.title }}</em>
-              <span class="sg-core-meta">
-                <b>{{ stageGoalsDuo.core.value }}</b>
-                <small v-if="stageGoalsDuo.core.gapHint">{{ stageGoalsDuo.core.gapHint }}</small>
+              <em class="sg-core-title">{{ stageGoalsDuo.core.title }}</em>
+
+              <span
+                v-if="stageGoalsDuo.core.pair"
+                class="sg-core-nums"
+                :class="{ 'is-compact': stageGoalsDuo.core.pair.current.length > 3 || stageGoalsDuo.core.pair.unit.length > 2 }"
+              >
+                <b>{{ stageGoalsDuo.core.pair.current }}</b>
+                <small>{{ stageGoalsDuo.core.pair.unit }}</small>
+                <svg class="sg-core-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h13M13 7l5 5-5 5" /></svg>
+                <b>{{ stageGoalsDuo.core.pair.targetPrefix }}{{ stageGoalsDuo.core.pair.target }}</b>
+                <small>{{ stageGoalsDuo.core.pair.unit }}</small>
+              </span>
+              <span v-else class="sg-core-fallback">{{ stageGoalsDuo.core.value }}</span>
+
+              <span v-if="stageGoalsDuo.core.gapHint" class="sg-core-gap">{{ stageGoalsDuo.core.gapHint }}</span>
+              <span v-else-if="stageGoalsDuo.core.pct == null" class="sg-core-gap is-muted">
+                {{ stageGoalsDuo.core.pctLabel }}
               </span>
             </span>
-          </div>
-          <div
-            v-if="stageGoalsDuo.core.pct != null"
-            class="sg-bar"
-            role="progressbar"
-            :aria-valuenow="stageGoalsDuo.core.pct"
-            aria-valuemin="0"
-            aria-valuemax="100"
-            :aria-label="stageGoalsDuo.core.pctLabel"
-          >
-            <span class="sg-bar-track">
-              <i class="sg-bar-fill" :style="{ width: `${stageGoalsDuo.core.pct}%` }" />
-            </span>
-            <strong>{{ stageGoalsDuo.core.pct }}%</strong>
-          </div>
-          <p v-else-if="stageGoalsDuo.core.pct == null" class="sg-core-status">
-            {{ stageGoalsDuo.core.pctLabel }}
-          </p>
+          </span>
         </button>
 
-        <!-- 次要目标：轻量列表；运动项不重复展示右侧百分比 -->
+        <!-- 次要目标：同构轨道降一级，保持与核心项对齐 -->
         <ul v-if="stageGoalsDuo.side" class="sg-list">
           <li>
             <button type="button" class="sg-row" @click="goHealthGoalsOverview">
-              <RecordIcon :name="stageGoalsDuo.side.icon" :size="28" />
-              <span class="sg-row-tx">
-                <em>{{ stageGoalsDuo.side.title }}</em>
-                <b>{{ stageGoalsDuo.side.value }}</b>
+              <span class="sg-row-ico" aria-hidden="true">
+                <RecordIcon :name="stageGoalsDuo.side.icon" :size="18" />
               </span>
-              <span
-                v-if="stageGoalsDuo.side.tone !== 'ex' && stageGoalsDuo.side.pctLabel !== '—'"
-                class="sg-row-status"
-              >
-                <template v-if="stageGoalsDuo.side.pct != null">{{ stageGoalsDuo.side.pct }}%</template>
-                <template v-else>{{ stageGoalsDuo.side.pctLabel }}</template>
+              <span class="sg-row-body">
+                <span class="sg-row-top">
+                  <em>{{ stageGoalsDuo.side.title }}</em>
+                  <b v-if="stageGoalsDuo.side.week">
+                    {{ stageGoalsDuo.side.week.done }} / {{ stageGoalsDuo.side.week.target }} 分钟
+                  </b>
+                  <b v-else>{{ stageGoalsDuo.side.value }}</b>
+                </span>
+                <span
+                  v-if="stageGoalsDuo.side.pct != null"
+                  class="sg-track"
+                  role="progressbar"
+                  :aria-valuenow="stageGoalsDuo.side.pct"
+                  aria-valuemin="0"
+                  aria-valuemax="100"
+                  :aria-label="stageGoalsDuo.side.title"
+                >
+                  <i class="sg-track-fill" :style="{ width: `${stageGoalsDuo.side.pct}%` }" />
+                </span>
               </span>
             </button>
           </li>
@@ -4554,12 +4620,12 @@ async function offerScience() {
 .join-cta-tx b { font-size: 14px; font-weight: 800; color: var(--hx-ink); }
 .join-cta-tx em { font-style: normal; font-size: 12px; font-weight: 500; color: var(--hx-n-600); }
 
-/* ---- 本阶段健康目标：统一白卡 · 核心浅底 + 次要列表 ---- */
+/* ---- 本阶段健康目标：统一白卡 · 大数字「当前 → 目标」+ 进度轨道 ---- */
 .stage-goals {
   margin: -14px 0 0;
   position: relative;
   z-index: 3;
-  padding: 14px;
+  padding: 16px 16px 2px;
   border-radius: 18px;
   background: #fff;
   box-shadow: 0 8px 24px rgba(19, 78, 58, 0.06);
@@ -4570,7 +4636,7 @@ async function offerScience() {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin-bottom: 10px;
+  margin-bottom: 12px;
 }
 .sg-hd h3 {
   margin: 0;
@@ -4582,18 +4648,18 @@ async function offerScience() {
   gap: 8px;
 }
 .sg-hd-ico {
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  background: #e8f6f1;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: #eaf7f2;
   color: #239b72;
   display: grid;
   place-items: center;
   flex: none;
 }
 .sg-hd-ico .ico {
-  width: 15px;
-  height: 15px;
+  width: 13px;
+  height: 13px;
 }
 .stage-goals .ico.solid {
   fill: currentColor;
@@ -4601,160 +4667,29 @@ async function offerScience() {
 }
 .sg-more {
   flex: none;
-  height: 26px;
-  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 28px;
+  padding: 0 0 0 8px;
   border: 0;
-  border-radius: 999px;
-  background: #e8f6f1;
+  background: transparent;
   color: #239b72;
   font-size: 12px;
   font-weight: 700;
   font-family: inherit;
   cursor: pointer;
   white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
 }
-.sg-tag {
-  align-self: flex-start;
-  height: 18px;
-  padding: 0 7px;
-  border-radius: 6px;
-  background: rgba(35, 155, 114, 0.12);
-  color: #239b72;
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 18px;
-  display: inline-flex;
-  align-items: center;
-  box-sizing: border-box;
+.sg-more .ico {
+  width: 13px;
+  height: 13px;
 }
-/* 核心区：浅底条压缩约 10% 高度，保留左边线与浅绿底 */
 .sg-core {
   width: 100%;
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px 8px 12px;
-  border: 0;
-  border-radius: 12px;
-  border-left: 3px solid #239b72;
-  background: #f3faf7;
-  box-shadow: none;
-  text-align: left;
-  font-family: inherit;
-  cursor: pointer;
-  box-sizing: border-box;
-  -webkit-tap-highlight-color: transparent;
-}
-.sg-core-status {
-  margin: 0;
-  font-size: 12px;
-  font-weight: 600;
-  color: #627d98;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  box-sizing: border-box;
-}
-.sg-core-main {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  min-width: 0;
-}
-.sg-core-tx {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.sg-core-tx em {
-  margin: 0;
-  font-style: normal;
-  font-size: 15px;
-  font-weight: 800;
-  color: #102a43;
-  line-height: 1.2;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.sg-core-meta {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-  width: 100%;
-}
-.sg-core-meta b {
-  margin: 0;
-  min-width: 0;
-  flex: 1;
-  font-size: 13px;
-  font-weight: 600;
-  color: #334e68;
-  line-height: 1.35;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-variant-numeric: tabular-nums;
-}
-.sg-core-meta small {
-  flex: none;
-  margin: 0;
-  font-size: 12px;
-  font-weight: 500;
-  color: #52606d;
-  line-height: 1.35;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-.sg-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  box-sizing: border-box;
-}
-.sg-bar-track {
-  flex: 1;
-  min-width: 0;
-  height: 5px;
-  border-radius: 999px;
-  background: rgba(35, 155, 114, 0.14);
-  overflow: hidden;
-}
-.sg-bar-fill {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  min-width: 0;
-  background: #239b72;
-}
-.sg-bar strong {
-  flex: none;
-  min-width: 2.6em;
-  text-align: right;
-  font-size: 12px;
-  font-weight: 800;
-  color: #134e3a;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.sg-list {
-  margin: 2px 0 0;
   padding: 0;
-  list-style: none;
-}
-.sg-list li + li {
-  border-top: 1px solid #eef2f6;
-}
-.sg-row {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 2px 2px;
   border: 0;
   background: transparent;
   text-align: left;
@@ -4763,40 +4698,193 @@ async function offerScience() {
   box-sizing: border-box;
   -webkit-tap-highlight-color: transparent;
 }
-.sg-row-tx {
+.sg-core-body {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+.sg-ring {
+  position: relative;
+  width: 68px;
+  height: 68px;
+  flex: none;
+}
+.sg-ring svg {
+  display: block;
+  transform: rotate(-90deg);
+}
+.sg-ring-bg,
+.sg-ring-fg {
+  fill: none;
+  stroke-width: 7;
+}
+.sg-ring-bg {
+  stroke: #e4f1ec;
+}
+.sg-ring-fg {
+  stroke: #239b72;
+  stroke-linecap: round;
+}
+.sg-ring-tx {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  font-weight: 800;
+  color: #102a43;
+  letter-spacing: -0.4px;
+  font-variant-numeric: tabular-nums;
+}
+.sg-core-tx {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
 }
-.sg-row-tx em {
-  margin: 0;
+.sg-core-title {
+  min-width: 0;
   font-style: normal;
   font-size: 13px;
-  font-weight: 700;
-  color: #102a43;
-  line-height: 1.25;
+  font-weight: 600;
+  color: #334e68;
+  line-height: 1.3;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.sg-row-tx b {
-  margin: 0;
+.sg-core-nums {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  margin-top: 4px;
+  min-width: 0;
+}
+.sg-core-nums b {
+  font-size: 22px;
+  font-weight: 800;
+  color: #102a43;
+  letter-spacing: -0.8px;
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.sg-core-nums small {
+  font-size: 11px;
+  font-weight: 500;
+  color: #9aa8b6;
+  white-space: nowrap;
+}
+.sg-core-arrow {
+  width: 14px;
+  height: 14px;
+  margin: 0 1px;
+  color: #bccdc9;
+  flex: none;
+}
+.sg-core-nums.is-compact b {
+  font-size: 19px;
+  letter-spacing: -0.6px;
+}
+.sg-core-gap {
+  margin-top: 5px;
   font-size: 12px;
   font-weight: 500;
   color: #627d98;
-  line-height: 1.35;
-  white-space: normal;
-  word-break: break-word;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
 }
-.sg-row-status {
+.sg-core-gap.is-muted {
+  color: #9aa8b6;
+}
+.sg-core-fallback {
+  display: block;
+  margin-top: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #334e68;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+.sg-track {
+  position: relative;
+  display: block;
+  height: 4px;
+  border-radius: 999px;
+  background: #eef2f6;
+}
+.sg-track-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: #239b72;
+}
+.sg-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.sg-list li {
+  border-top: 1px solid #eef2f6;
+}
+.sg-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 0 14px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+.sg-row-ico {
+  width: 26px;
+  height: 26px;
+  border-radius: 9px;
+  background: #f1f7f5;
+  display: grid;
+  place-items: center;
   flex: none;
-  max-width: 4.5em;
-  font-size: 12px;
+}
+.sg-row-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.sg-row-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.sg-row-top em {
+  min-width: 0;
+  font-style: normal;
+  font-size: 13px;
   font-weight: 700;
+  color: #102a43;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sg-row-top b {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
   color: #627d98;
-  text-align: right;
+  line-height: 1.3;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }

@@ -121,7 +121,7 @@ public class ReportSummaryHandler {
                     draft.insights(),
                     draft.highlights());
         } catch (BusinessException e) {
-            AgentStreamEvent.safeEmit(sink, AgentStreamEvent.progress("点评已生成，但草稿暂未写入：" + e.getMessage()));
+            AgentStreamEvent.safeEmit(sink, AgentStreamEvent.progress("点评已生成，但草稿暂未写入。仍可点审阅按钮使用。"));
         } catch (Exception e) {
             AgentStreamEvent.safeEmit(sink, AgentStreamEvent.progress("点评已生成，草稿写入失败，仍可点审阅按钮使用。"));
         }

@@ -1,16 +1,19 @@
 package com.healix.agent.assistant.react;
 
+import com.healix.agent.assistant.ToolCallFactContribution;
 import com.healix.agent.assistant.model.AssistantFactSheet;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Consumer;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.util.StringUtils;
 
 /**
- * C 端助手单轮 ThreadLocal：供 {@code @Tool} 读取身份，并累积事实表 / 工具轨迹供接地与审计。
+ * C 端助手单轮 ThreadLocal：供 {@code @Tool} 读取身份，并累积事实表 / 工具轨迹 / B3 调用级贡献供接地与审计。
  */
+@Slf4j
 public final class PatientAssistantTurnContext {
 
     private static final ThreadLocal<PatientAssistantTurnContext> HOLDER = new ThreadLocal<>();
@@ -24,6 +27,8 @@ public final class PatientAssistantTurnContext {
     private final Consumer<String> progressSink;
     private final AssistantFactSheet sheet = new AssistantFactSheet();
     private final List<String> toolTrace = new ArrayList<>();
+    private final List<ToolCallFactContribution> factContributions = new ArrayList<>();
+    private int callSeq = 0;
 
     private PatientAssistantTurnContext(
             String accountId,
@@ -108,6 +113,87 @@ public final class PatientAssistantTurnContext {
     public void trace(String toolName) {
         if (StringUtils.hasText(toolName)) {
             toolTrace.add(toolName.trim());
+        }
+    }
+
+    /** 单次 turn 内唯一 callId（每次实际进入工具方法体时分配）。 */
+    public String nextCallId() {
+        callSeq++;
+        return "c" + callSeq;
+    }
+
+    public List<ToolCallFactContribution> factContributions() {
+        return List.copyOf(factContributions);
+    }
+
+    /**
+     * 登记调用级贡献。入口强制 I1–I5；任一破坏则整条不入表（禁止部分登记）。
+     *
+     * <p>I1 size 一致；I2 同序 id 相等；I3 无重复 factId；I4 无孤儿 id/快照；I5 快照来自贡献自身（不回扫 sheet）。
+     */
+    public boolean registerFactContribution(ToolCallFactContribution contribution) {
+        if (contribution == null || !contribution.success()) {
+            return false;
+        }
+        if (!StringUtils.hasText(contribution.callId()) || !StringUtils.hasText(contribution.toolCode())) {
+            log.warn("B3 contribution rejected reason=missingCallOrTool");
+            return false;
+        }
+        try {
+            List<String> ids = contribution.factIds();
+            List<com.healix.core.assistant.dto.EvidenceFact> facts = contribution.contributedFacts();
+            if (ids == null || facts == null || ids.size() != facts.size()) {
+                log.warn(
+                        "B3 contribution rejected callId={} tool={} reason=I1_sizeMismatch",
+                        contribution.callId(),
+                        contribution.toolCode());
+                return false;
+            }
+            java.util.HashSet<String> seen = new java.util.HashSet<>();
+            for (int i = 0; i < ids.size(); i++) {
+                String id = ids.get(i);
+                com.healix.core.assistant.dto.EvidenceFact f = facts.get(i);
+                if (!StringUtils.hasText(id) || f == null || !StringUtils.hasText(f.factId())) {
+                    log.warn(
+                            "B3 contribution rejected callId={} tool={} reason=I4_orphan",
+                            contribution.callId(),
+                            contribution.toolCode());
+                    return false;
+                }
+                if (!id.equals(f.factId())) {
+                    log.warn(
+                            "B3 contribution rejected callId={} tool={} reason=I2_orderMismatch",
+                            contribution.callId(),
+                            contribution.toolCode());
+                    return false;
+                }
+                if (!seen.add(id)) {
+                    log.warn(
+                            "B3 contribution rejected callId={} tool={} reason=I3_duplicateFactId",
+                            contribution.callId(),
+                            contribution.toolCode());
+                    return false;
+                }
+            }
+            // 同一 callId 不得重复登记（避免重复贡献）
+            for (ToolCallFactContribution existing : factContributions) {
+                if (existing != null && contribution.callId().equals(existing.callId())) {
+                    log.warn(
+                            "B3 contribution rejected callId={} tool={} reason=duplicateCallId",
+                            contribution.callId(),
+                            contribution.toolCode());
+                    return false;
+                }
+            }
+            factContributions.add(contribution);
+            return true;
+        } catch (Exception e) {
+            log.warn(
+                    "B3 contribution register failed callId={} tool={}: {}",
+                    contribution.callId(),
+                    contribution.toolCode(),
+                    e.toString());
+            return false;
         }
     }
 

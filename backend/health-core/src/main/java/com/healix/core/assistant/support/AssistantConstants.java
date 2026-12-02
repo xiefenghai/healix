@@ -65,4 +65,12 @@ public final class AssistantConstants {
     public static final String SAFETY_INPUT_BLOCK = "INPUT_BLOCK";
     public static final String SAFETY_OUTPUT_REPLACE = "OUTPUT_REPLACE";
     public static final String SAFETY_GROUNDING_FAIL = "GROUNDING_FAIL";
+    /** B3：有相关 OK 事实说明成功 */
+    public static final String SAFETY_GROUNDING_FALLBACK = "GROUNDING_FALLBACK";
+    /** B3：P13 安全文案成功 */
+    public static final String SAFETY_GROUNDING_SAFE_REPLY = "GROUNDING_SAFE_REPLY";
+
+    /** B3 / P13：无相关事实时的固定安全文案（不得改字） */
+    public static final String P13_SAFE_REPLY =
+            "这个问题我暂时没法结合你的记录准确回答，可以换个问法，或到健康页查看具体数据。";
 }

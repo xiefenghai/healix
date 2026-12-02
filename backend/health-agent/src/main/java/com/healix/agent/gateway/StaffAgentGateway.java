@@ -1,6 +1,12 @@
 package com.healix.agent.gateway;
 
 import com.healix.agent.extract.ChatExtractCard;
+import com.healix.agent.harness.AgentAbortReason;
+import com.healix.agent.harness.AgentExecutionBudget;
+import com.healix.agent.harness.AgentExecutionContext;
+import com.healix.agent.harness.AgentHarnessProperties;
+import com.healix.agent.harness.AgentToolPolicy;
+import com.healix.agent.harness.AgentToolSnapshot;
 import com.healix.agent.log.AgentInteractionLog;
 import com.healix.agent.log.AgentInteractionLogMapper;
 import com.healix.agent.memory.AgentConversationService;
@@ -9,6 +15,8 @@ import com.healix.agent.react.StaffReActRunner;
 import com.healix.agent.stream.AgentStreamEvent;
 import com.healix.agent.support.AgentSessionIds;
 import com.healix.agent.support.AiUsageGuard;
+import com.healix.common.context.RequestContext;
+import com.healix.common.context.RequestContextHolder;
 import com.healix.common.domain.EntityMeta;
 import com.healix.common.util.JsonUtils;
 import com.healix.core.agent.enums.AgentTypeEnum;
@@ -21,7 +29,10 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -40,6 +51,8 @@ public class StaffAgentGateway {
     private final AgentInteractionLogMapper interactionLogMapper;
     private final AiUsageGuard aiUsageGuard;
     private final StaffReActRunner staffReActRunner;
+    private final AgentToolPolicy toolPolicy;
+    private final AgentHarnessProperties harnessProperties;
 
     public List<CapabilityView> capabilities() {
         List<CapabilityView> views = new ArrayList<>();
@@ -53,19 +66,37 @@ public class StaffAgentGateway {
 
     @Transactional
     public AgentResponse chat(AgentChatCommand cmd) {
-        return doChat(cmd, null);
+        return doChat(cmd, null, null, null, null);
     }
 
     public void streamChat(AgentChatCommand cmd, Consumer<AgentStreamEvent> sink) {
+        streamChat(cmd, sink, null, null, null);
+    }
+
+    /**
+     * A7：SSE 流式入口。{@code clientGone}/{@code closeReason} 接入 execution；
+     * {@code onExecutionOpened} 用于通道 bindExecution（推送 markClientGone）。
+     */
+    public void streamChat(
+            AgentChatCommand cmd,
+            Consumer<AgentStreamEvent> sink,
+            BooleanSupplier clientGone,
+            Supplier<String> closeReason,
+            Consumer<String> onExecutionOpened) {
         try {
-            doChat(cmd, sink);
+            doChat(cmd, sink, clientGone, closeReason, onExecutionOpened);
         } catch (Exception e) {
-            AgentStreamEvent.safeEmit(sink, AgentStreamEvent.error(e.getMessage()));
+            AgentStreamEvent.safeEmit(sink, AgentStreamEvent.error(com.healix.agent.harness.AgentErrors.userText(e, "助手")));
             AgentStreamEvent.safeEmit(sink, AgentStreamEvent.done());
         }
     }
 
-    private AgentResponse doChat(AgentChatCommand cmd, Consumer<AgentStreamEvent> sink) {
+    private AgentResponse doChat(
+            AgentChatCommand cmd,
+            Consumer<AgentStreamEvent> sink,
+            BooleanSupplier clientGone,
+            Supplier<String> closeReason,
+            Consumer<String> onExecutionOpened) {
         long startedAt = System.currentTimeMillis();
         if (isChatExtract(cmd)) {
             String problem = chatExtractProblem(cmd);
@@ -103,73 +134,149 @@ public class StaffAgentGateway {
             forced = AgentCapability.GENERAL_CHAT;
         }
 
-        AgentResponse response = staffReActRunner.run(cmd, sessionId, history, displayName, sink, forced);
-        if (orgSession
-                && response != null
-                && !AgentCapability.GENERAL_CHAT.name().equals(response.capability())
-                && !AgentCapability.CREATE_ARCHIVE.name().equals(response.capability())) {
-            response = new AgentResponse(
-                    sessionId,
-                    AgentCapability.GENERAL_CHAT.name(),
-                    "GENERAL_CHAT",
-                    "机构会话里请先建档或选择患者，再做方案/整理/识单。",
-                    List.of(),
-                    List.of(),
-                    null);
+        AgentExecutionContext.Builder execBuilder = staffExecutionBuilder(cmd, sessionId, startedAt);
+        if (clientGone != null) {
+            execBuilder.clientGoneSignal(clientGone);
         }
-
-        if (StringUtils.hasText(response.reply())) {
-            if (response.extracted() instanceof ChatExtractCard card) {
-                String preview = response.reply();
-                String storedUser = StringUtils.hasText(card.getSourceText()) ? card.getSourceText() : cmd.message();
-                sessionStore.appendTurn(sessionId, preview, preview);
-                conversationService.appendChatExtract(sessionId, storedUser, preview, card);
-                Map<String, Object> payload =
-                        JsonUtils.mapper().convertValue(card, new com.fasterxml.jackson.core.type.TypeReference<>() {});
-                response = new AgentResponse(
-                        sessionId,
-                        response.capability(),
-                        response.intent(),
-                        preview,
-                        List.of(new AgentAction("chat_extract", card.getTitle(), null, card.getPeopleId(), payload)),
-                        response.safetyFlags(),
-                        card);
-            } else {
-                sessionStore.appendTurn(sessionId, cmd.message(), response.reply());
-                conversationService.appendUser(sessionId, cmd.message());
-                conversationService.appendAssistant(sessionId, response.reply(), response.actions());
+        if (closeReason != null) {
+            execBuilder.clientCloseReason(closeReason);
+        }
+        AgentExecutionContext exec = AgentExecutionContext.open(execBuilder);
+        if (onExecutionOpened != null) {
+            try {
+                onExecutionOpened.accept(exec.executionId());
+            } catch (Exception ignored) {
+                // bind 失败不阻断执行
             }
         }
-        persistLog(cmd, sessionId, response);
         if (sink != null) {
-            boolean keepExtracted =
-                    AgentCapability.OCR_LAB.name().equals(response.capability())
-                            || AgentCapability.OCR_EXAM.name().equals(response.capability())
-                            || AgentCapability.OCR_MED.name().equals(response.capability())
-                            || AgentCapability.REPORT_SUMMARY.name().equals(response.capability())
-                            || AgentCapability.CARE_PLAN.name().equals(response.capability())
-                            || AgentCapability.CHAT_EXTRACT.name().equals(response.capability());
-            AgentStreamEvent.safeEmit(
-                    sink,
-                    AgentStreamEvent.result(
-                            new AgentResponse(
-                                    sessionId,
-                                    response.capability(),
-                                    response.intent(),
-                                    response.reply(),
-                                    response.actions(),
-                                    response.safetyFlags(),
-                                    keepExtracted ? response.extracted() : null)));
+            exec.attachProgressEmitter(msg -> AgentStreamEvent.safeEmit(sink, AgentStreamEvent.progress(msg)));
         }
-        AgentStreamEvent.safeEmit(sink, AgentStreamEvent.done(System.currentTimeMillis() - startedAt));
-        return new AgentResponse(
-                sessionId,
-                response.capability(),
-                response.intent(),
-                response.reply(),
-                response.actions(),
-                response.safetyFlags(),
-                response.extracted());
+        try {
+            applyToolSnapshot(exec, StringUtils.hasText(cmd.imageBase64()));
+            AgentResponse response = staffReActRunner.run(cmd, sessionId, history, displayName, sink, forced);
+            if (orgSession
+                    && response != null
+                    && !AgentCapability.GENERAL_CHAT.name().equals(response.capability())
+                    && !AgentCapability.CREATE_ARCHIVE.name().equals(response.capability())) {
+                response = new AgentResponse(
+                        sessionId,
+                        AgentCapability.GENERAL_CHAT.name(),
+                        "GENERAL_CHAT",
+                        "机构会话里请先建档或选择患者，再做方案/整理/识单。",
+                        List.of(),
+                        List.of(),
+                        null);
+            }
+
+            if (StringUtils.hasText(response.reply())) {
+                if (response.extracted() instanceof ChatExtractCard card) {
+                    String preview = response.reply();
+                    String storedUser = StringUtils.hasText(card.getSourceText()) ? card.getSourceText() : cmd.message();
+                    sessionStore.appendTurn(sessionId, preview, preview);
+                    conversationService.appendChatExtract(sessionId, storedUser, preview, card);
+                    Map<String, Object> payload = JsonUtils.mapper()
+                            .convertValue(card, new com.fasterxml.jackson.core.type.TypeReference<>() {});
+                    response = new AgentResponse(
+                            sessionId,
+                            response.capability(),
+                            response.intent(),
+                            preview,
+                            List.of(new AgentAction(
+                                    "chat_extract", card.getTitle(), null, card.getPeopleId(), payload)),
+                            response.safetyFlags(),
+                            card);
+                } else {
+                    sessionStore.appendTurn(sessionId, cmd.message(), response.reply());
+                    conversationService.appendUser(sessionId, cmd.message());
+                    conversationService.appendAssistant(sessionId, response.reply(), response.actions());
+                }
+            }
+            persistLog(cmd, sessionId, response);
+            if (sink != null) {
+                boolean keepExtracted = AgentCapability.OCR_LAB.name().equals(response.capability())
+                        || AgentCapability.OCR_EXAM.name().equals(response.capability())
+                        || AgentCapability.OCR_MED.name().equals(response.capability())
+                        || AgentCapability.REPORT_SUMMARY.name().equals(response.capability())
+                        || AgentCapability.CARE_PLAN.name().equals(response.capability())
+                        || AgentCapability.CHAT_EXTRACT.name().equals(response.capability());
+                AgentStreamEvent.safeEmit(
+                        sink,
+                        AgentStreamEvent.result(
+                                new AgentResponse(
+                                        sessionId,
+                                        response.capability(),
+                                        response.intent(),
+                                        response.reply(),
+                                        response.actions(),
+                                        response.safetyFlags(),
+                                        keepExtracted ? response.extracted() : null)));
+            }
+            AgentStreamEvent.safeEmit(sink, AgentStreamEvent.done(System.currentTimeMillis() - startedAt));
+            closeExecution(exec, AgentAbortReason.COMPLETED, null);
+            return new AgentResponse(
+                    sessionId,
+                    response.capability(),
+                    response.intent(),
+                    response.reply(),
+                    response.actions(),
+                    response.safetyFlags(),
+                    response.extracted());
+        } catch (RuntimeException e) {
+            closeExecution(exec, AgentAbortReason.FAILED, e.getClass().getSimpleName());
+            throw e;
+        } finally {
+            if (exec != null && !exec.isClosed()) {
+                closeExecution(exec, AgentAbortReason.COMPLETED, null);
+            }
+        }
+    }
+
+    private AgentExecutionContext.Builder staffExecutionBuilder(
+            AgentChatCommand cmd, String sessionId, long startedAt) {
+        RequestContext req = RequestContextHolder.get();
+        Set<String> roles = req == null || req.getRoles() == null ? Set.of() : Set.copyOf(req.getRoles());
+        boolean enforce = harnessProperties != null && harnessProperties.isEnforce();
+        boolean clientGoneGuard = harnessProperties == null || harnessProperties.isClientGoneGuard();
+        return AgentExecutionContext.builder()
+                .agentType(AgentTypeEnum.CARE_COPILOT.name())
+                .budget(AgentExecutionBudget.forCareCopilot(enforce))
+                .clientGoneGuard(clientGoneGuard)
+                .tenantId(cmd.tenantId())
+                .orgId(cmd.orgId())
+                .staffId(cmd.staffId())
+                .peopleId(cmd.peopleId())
+                .sessionId(sessionId)
+                .roles(roles)
+                .hasImage(StringUtils.hasText(cmd.imageBase64()))
+                .capabilityHint(cmd.capabilityHint())
+                .startedAtMs(startedAt);
+    }
+
+    private void applyToolSnapshot(AgentExecutionContext exec, boolean hasImage) {
+        AgentToolSnapshot snapshot = toolPolicy.resolve(
+                exec.agentType(), exec.peopleId(), hasImage, exec.inCare(), exec.roles());
+        exec.replaceAllowedTools(snapshot.allowedTools(), snapshot.allowedDirect());
+    }
+
+    private static void closeExecution(AgentExecutionContext exec, AgentAbortReason reason, String detail) {
+        if (exec == null || exec.isClosed()) {
+            return;
+        }
+        if (exec.isClientGone()) {
+            String cr = exec.clientCloseReasonValue();
+            if ("SSE_TIMEOUT".equals(cr)) {
+                exec.close(AgentAbortReason.SSE_TIMEOUT, detail);
+                return;
+            }
+            exec.close(AgentAbortReason.CLIENT_GONE, detail);
+            return;
+        }
+        if (exec.isPastDeadline() && reason == AgentAbortReason.COMPLETED) {
+            exec.close(AgentAbortReason.DEADLINE, detail);
+            return;
+        }
+        exec.close(reason, detail);
     }
 
     private void persistLog(AgentChatCommand cmd, String sessionId, AgentResponse response) {

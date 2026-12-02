@@ -1,6 +1,11 @@
 package com.healix.agent.react;
 
 import com.healix.agent.careplan.CarePlanAgentService;
+import com.healix.agent.harness.AgentToolCategory;
+import com.healix.agent.harness.AgentToolDedupe;
+import com.healix.agent.harness.AgentToolEffect;
+import com.healix.agent.harness.AgentToolMeta;
+import com.healix.core.agent.enums.AgentTypeEnum;
 import com.healix.agent.careplan.CarePlanStreamSummary;
 import com.healix.agent.extract.ChatExtractCard;
 import com.healix.agent.extract.ChatExtractService;
@@ -52,11 +57,24 @@ public class StaffAgentTools {
     private final ChatExtractService chatExtractService;
     private final StaffBizTools staffBizTools;
 
+    @AgentToolMeta(
+            toolCode = "createArchiveDraft",
+            agentType = AgentTypeEnum.CARE_COPILOT,
+            category = AgentToolCategory.READ,
+            effect = AgentToolEffect.READ_ONLY,
+            dedupe = AgentToolDedupe.SAME_TURN)
     @Tool("新建患者档案。用户粘贴含姓名+手机号/年龄或生日/性别的建档稿（如「18758222123 李默 35岁 男」），或明确要登记/建档新患者时调用；系统会抽取并预填右侧表单。用户说「建组」「创建健管组」「新建组」是建健管组不是建档，禁止调用本工具。不要把已选患者的补血压/体重当成建档。")
     public String createArchiveDraft() {
         return runPrimary("患者建档", () -> createArchiveHandler.execute(StaffAgentTurnContext.require().handlerContext()));
     }
 
+    @AgentToolMeta(
+            toolCode = "extractChatRecords",
+            agentType = AgentTypeEnum.CARE_COPILOT,
+            category = AgentToolCategory.LLM_TEXT,
+            effect = AgentToolEffect.TEMPORARY_WRITE,
+            requiresPatient = true,
+            missingPatientMessage = "ERROR: 未选患者，不能整理记录。若是新患者建档请改用 createArchiveDraft。")
     @Tool("从面诊或聊天长文提取指标/病史/用药/过敏等，生成核对卡。必须已选中患者；机构会话不要调用。")
     public String extractChatRecords() {
         StaffAgentTurnContext turn = StaffAgentTurnContext.require();
@@ -66,6 +84,13 @@ public class StaffAgentTools {
         return runPrimary("整理这段记录", () -> chatExtractHandler.execute(turn.handlerContext()));
     }
 
+    @AgentToolMeta(
+            toolCode = "generateCarePlan",
+            agentType = AgentTypeEnum.CARE_COPILOT,
+            category = AgentToolCategory.LLM_TEXT,
+            effect = AgentToolEffect.DRAFT_WRITE,
+            requiresPatient = true,
+            missingPatientMessage = "ERROR: 未选患者，不能生成方案。")
     @Tool("整包生成健康管理方案（新建或重新生成）。必须已选中患者。用户说生成/制定/重新生成方案时调用。")
     public String generateCarePlan() {
         StaffAgentTurnContext turn = StaffAgentTurnContext.require();
@@ -75,6 +100,13 @@ public class StaffAgentTools {
         return runPrimary("制定管理方案", () -> streamCarePlan(turn, false));
     }
 
+    @AgentToolMeta(
+            toolCode = "reviseCarePlan",
+            agentType = AgentTypeEnum.CARE_COPILOT,
+            category = AgentToolCategory.LLM_TEXT,
+            effect = AgentToolEffect.DRAFT_WRITE,
+            requiresPatient = true,
+            missingPatientMessage = "ERROR: 未选患者，不能修订方案。")
     @Tool("在现有方案草稿上修订（改运动/饮食/任务等）。无草稿时会自动改为整包生成。必须已选中患者。")
     public String reviseCarePlan() {
         StaffAgentTurnContext turn = StaffAgentTurnContext.require();
@@ -87,21 +119,51 @@ public class StaffAgentTools {
     /**
      * 芯片硬入口：优先修订（有草稿则改，无草稿则服务内回退生成），避免再靠关键词猜意图。
      */
+    @AgentToolMeta(
+            toolCode = "carePlanFromChip",
+            agentType = AgentTypeEnum.CARE_COPILOT,
+            modelVisible = false,
+            category = AgentToolCategory.LLM_TEXT,
+            effect = AgentToolEffect.DRAFT_WRITE,
+            requiresPatient = true,
+            missingPatientMessage = "ERROR: 未选患者，不能修订方案。")
     public String carePlanFromChip() {
         return reviseCarePlan();
     }
 
+    @AgentToolMeta(
+            toolCode = "generateReportSummary",
+            agentType = AgentTypeEnum.CARE_COPILOT,
+            category = AgentToolCategory.LLM_TEXT,
+            effect = AgentToolEffect.DRAFT_WRITE,
+            requiresPatient = true,
+            missingPatientMessage = "ERROR: 未选患者，不能写报告点评。")
     @Tool("新生成管理报告点评寄语。必须已选中患者。")
     public String generateReportSummary() {
         return runReportSummary(ReportSummaryHandler.ReviseMode.FORCE_GENERATE, "管理报告点评");
     }
 
+    @AgentToolMeta(
+            toolCode = "reviseReportSummary",
+            agentType = AgentTypeEnum.CARE_COPILOT,
+            category = AgentToolCategory.LLM_TEXT,
+            effect = AgentToolEffect.DRAFT_WRITE,
+            requiresPatient = true,
+            missingPatientMessage = "ERROR: 未选患者，不能写报告点评。")
     @Tool("修订已有报告点评/寄语。必须已选中患者且已有点评草稿。")
     public String reviseReportSummary() {
         return runReportSummary(ReportSummaryHandler.ReviseMode.FORCE_REVISE, "修订报告点评");
     }
 
     /** 芯片硬入口：有点评则修订，否则新生成（不靠关键词）。 */
+    @AgentToolMeta(
+            toolCode = "reportSummaryFromChip",
+            agentType = AgentTypeEnum.CARE_COPILOT,
+            modelVisible = false,
+            category = AgentToolCategory.LLM_TEXT,
+            effect = AgentToolEffect.DRAFT_WRITE,
+            requiresPatient = true,
+            missingPatientMessage = "ERROR: 未选患者，不能写报告点评。")
     public String reportSummaryFromChip() {
         return runReportSummary(ReportSummaryHandler.ReviseMode.AUTO, "管理报告点评");
     }
@@ -117,21 +179,57 @@ public class StaffAgentTools {
                 () -> reportSummaryHandler.executeStream(turn.handlerContext(), sink, mode));
     }
 
+    @AgentToolMeta(
+            toolCode = "ocrLab",
+            agentType = AgentTypeEnum.CARE_COPILOT,
+            category = AgentToolCategory.LLM_VISION,
+            effect = AgentToolEffect.TEMPORARY_WRITE,
+            requiresPatient = true,
+            requiresImage = true,
+            missingPatientMessage = "ERROR: 未选患者，不能识别单据。",
+            missingImageMessage = "ERROR: 当前消息没有图片。请让用户上传后再识别。")
     @Tool("识别当前消息附带的检验单图片。需要已选患者且消息带图。")
     public String ocrLab() {
         return runOcr(AgentCapability.OCR_LAB, ocrLabHandler::execute);
     }
 
+    @AgentToolMeta(
+            toolCode = "ocrExam",
+            agentType = AgentTypeEnum.CARE_COPILOT,
+            category = AgentToolCategory.LLM_VISION,
+            effect = AgentToolEffect.TEMPORARY_WRITE,
+            requiresPatient = true,
+            requiresImage = true,
+            missingPatientMessage = "ERROR: 未选患者，不能识别单据。",
+            missingImageMessage = "ERROR: 当前消息没有图片。请让用户上传后再识别。")
     @Tool("识别当前消息附带的检查单图片。需要已选患者且消息带图。")
     public String ocrExam() {
         return runOcr(AgentCapability.OCR_EXAM, ocrExamHandler::execute);
     }
 
+    @AgentToolMeta(
+            toolCode = "ocrMed",
+            agentType = AgentTypeEnum.CARE_COPILOT,
+            category = AgentToolCategory.LLM_VISION,
+            effect = AgentToolEffect.TEMPORARY_WRITE,
+            requiresPatient = true,
+            requiresImage = true,
+            missingPatientMessage = "ERROR: 未选患者，不能识别单据。",
+            missingImageMessage = "ERROR: 当前消息没有图片。请让用户上传后再识别。")
     @Tool("识别当前消息附带的用药单图片。需要已选患者且消息带图。")
     public String ocrMed() {
         return runOcr(AgentCapability.OCR_MED, ocrMedHandler::execute);
     }
 
+    @AgentToolMeta(
+            toolCode = "ocrAutoClassify",
+            agentType = AgentTypeEnum.CARE_COPILOT,
+            category = AgentToolCategory.LLM_VISION,
+            effect = AgentToolEffect.TEMPORARY_WRITE,
+            requiresPatient = true,
+            requiresImage = true,
+            missingPatientMessage = "ERROR: 未选患者，不能识别单据。",
+            missingImageMessage = "ERROR: 当前消息没有图片。")
     @Tool("自动识别上传图片：聊天截图则整理记录，否则按检验/检查/用药单分类。需要已选患者且消息带图。")
     public String ocrAutoClassify() {
         StaffAgentTurnContext turn = StaffAgentTurnContext.require();
@@ -145,6 +243,11 @@ public class StaffAgentTools {
         return runPrimary("单据自动识别", () -> executeOcrAuto(turn));
     }
 
+    @AgentToolMeta(
+            toolCode = "answerGeneralChat",
+            agentType = AgentTypeEnum.CARE_COPILOT,
+            category = AgentToolCategory.LLM_TEXT,
+            effect = AgentToolEffect.READ_ONLY)
     @Tool("业务问答：解释操作、引导建组/分组、回答驾驶舱问题。无明确建档/整理/方案意图时使用。")
     public String answerGeneralChat() {
         StaffAgentTurnContext turn = StaffAgentTurnContext.require();
@@ -156,6 +259,14 @@ public class StaffAgentTools {
                         : generalChatHandler.execute(turn.handlerContext()));
     }
 
+    @AgentToolMeta(
+            toolCode = "patientContext",
+            agentType = AgentTypeEnum.CARE_COPILOT,
+            category = AgentToolCategory.READ,
+            effect = AgentToolEffect.READ_ONLY,
+            dedupe = AgentToolDedupe.SAME_TURN,
+            requiresPatient = true,
+            missingPatientMessage = "当前是机构会话，没有焦点患者。")
     @Tool("加载当前焦点患者的只读业务快照（任务、方案状态等），用于回答问题。已选患者时可用。")
     public String patientContext() {
         StaffAgentTurnContext turn = StaffAgentTurnContext.require();
@@ -169,12 +280,19 @@ public class StaffAgentTools {
             return bundle == null || !StringUtils.hasText(bundle.text())
                     ? "未取到患者上下文"
                     : bundle.text();
+        } catch (com.healix.agent.harness.AgentExecutionAbortedException abort) {
+            throw abort;
         } catch (Exception e) {
-            log.warn("patientContext failed: {}", e.getMessage());
-            return "加载患者上下文失败：" + e.getMessage();
+            return com.healix.agent.harness.AgentErrors.toolResult(e, "加载患者上下文");
         }
     }
 
+    @AgentToolMeta(
+            toolCode = "orgBrief",
+            agentType = AgentTypeEnum.CARE_COPILOT,
+            category = AgentToolCategory.READ,
+            effect = AgentToolEffect.READ_ONLY,
+            dedupe = AgentToolDedupe.SAME_TURN)
     @Tool("加载机构今日待办与优先名单摘要，用于机构会话问答。")
     public String orgBrief() {
         StaffAgentTurnContext turn = StaffAgentTurnContext.require();
@@ -185,9 +303,10 @@ public class StaffAgentTools {
             return bundle == null || !StringUtils.hasText(bundle.text())
                     ? "未取到机构摘要"
                     : bundle.text();
+        } catch (com.healix.agent.harness.AgentExecutionAbortedException abort) {
+            throw abort;
         } catch (Exception e) {
-            log.warn("orgBrief failed: {}", e.getMessage());
-            return "加载机构摘要失败：" + e.getMessage();
+            return com.healix.agent.harness.AgentErrors.toolResult(e, "加载机构摘要");
         }
     }
 
@@ -220,9 +339,10 @@ public class StaffAgentTools {
                                 label + " · " + (System.currentTimeMillis() - started) + "ms"));
             }
             return summarize(response);
+        } catch (com.healix.agent.harness.AgentExecutionAbortedException abort) {
+            throw abort;
         } catch (Exception e) {
-            log.warn("tool {} failed: {}", label, e.getMessage());
-            return "ERROR: " + label + " 失败：" + e.getMessage();
+            return com.healix.agent.harness.AgentErrors.toolResult(e, label);
         }
     }
 

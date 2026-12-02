@@ -34,6 +34,16 @@ public interface VitalRecordMapper {
             @Param("from") LocalDateTime from,
             @Param("to") LocalDateTime to);
 
+    /**
+     * B2 体重进度专用：14 天窗内 WEIGHT 全量候选，无固定 LIMIT；
+     * {@code ORDER BY recorded_at DESC, pk_id DESC}（AD-3）。
+     */
+    List<VitalRecord> listWeightForGoalProgress(
+            @Param("tenantId") String tenantId,
+            @Param("peopleId") String peopleId,
+            @Param("from") LocalDateTime from,
+            @Param("to") LocalDateTime to);
+
     List<VitalRecord> listByGroupId(@Param("groupId") String groupId);
 
     int countAtMinute(

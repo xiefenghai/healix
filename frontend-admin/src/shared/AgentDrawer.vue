@@ -357,7 +357,7 @@ async function sendMessage(
   }
 
   try {
-    await postSse(
+    const outcome = await postSse(
       '/api/b/v1/agent/chat/stream',
       {
         peopleId: props.peopleId,
@@ -437,6 +437,22 @@ async function sendMessage(
         },
       },
     )
+    // 方案 R：无 result/error/done 的异常结束，提示并可刷新会话找回
+    if (!outcome.terminal) {
+      flushStreamUi()
+      paintStream()
+      const row = messages.value[assistantIdx]
+      if (row) {
+        if (!(row.content || '').trim() && (row.streamContent || '').trim()) {
+          row.content = row.streamContent || ''
+          row.streamContent = ''
+        }
+        if (!(row.content || '').trim()) {
+          row.content = '连接已结束，结果生成后会保存在本会话，可稍后刷新查看'
+        }
+        row.actions = [{ type: 'RELOAD_SESSION', label: '刷新会话' }]
+      }
+    }
   } catch (e) {
     flushStreamUi()
     if (extractMode) input.value = userText
@@ -517,9 +533,32 @@ function readFileAsBase64(file: File): Promise<string> {
   })
 }
 
+async function reloadCurrentSession() {
+  const id = sessionId.value
+  if (!id) {
+    await restoreDrawerSession()
+    ElMessage.success('已刷新会话')
+    return
+  }
+  try {
+    const res = await api<{ data: SessionBundlePayload }>(
+      `/api/b/v1/agent/sessions/${encodeURIComponent(id)}`,
+    )
+    applySessionBundle(res.data)
+    await scrollToBottom()
+    ElMessage.success('已刷新会话')
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '刷新会话失败')
+  }
+}
+
 function runAction(action: AgentAction) {
   if (action.type === 'PREVIEW') {
     void openCarePlanPreview()
+    return
+  }
+  if (action.type === 'RELOAD_SESSION') {
+    void reloadCurrentSession()
     return
   }
   if (action.type === 'REFRESH') {
