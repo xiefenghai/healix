@@ -6,7 +6,9 @@ import { startCareChatRealtime, stopCareChatRealtime, onCareChatEvent } from './
 import {
   getKeyboardInset,
   onKeyboardInsetChange,
+  resetAppViewportBaseline,
   startAppViewportWatch,
+  syncAppViewportHeight,
 } from './shared/app-viewport'
 import { debounce } from './shared/debounce'
 import TransparentCutoutImg from './shared/TransparentCutoutImg.vue'
@@ -24,8 +26,20 @@ const lockViewport = computed(
       route.path === '/assistant' ||
       route.path.startsWith('/assistant/')),
 )
-/** 键盘弹出时隐藏 Dock，把高度让给输入区 */
+/**
+ * 仅在有输入框的沟通/助手页，键盘弹出时才藏 Dock。
+ * 首页等 Tab 页若因 visualViewport 抖动误判「键盘开着」，会导致底栏永久消失。
+ */
+const hideDockForKeyboard = computed(
+  () =>
+    route.path === '/chat' ||
+    route.path.startsWith('/care-chat') ||
+    route.path === '/assistant' ||
+    route.path.startsWith('/assistant/'),
+)
+/** 键盘弹出（且当前页需要让位）时隐藏 Dock */
 const kbOpen = ref(false)
+const dockHiddenByKeyboard = computed(() => hideDockForKeyboard.value && kbOpen.value)
 const plusOpen = ref(false)
 const chatBadge = ref(0)
 let unsubChat: (() => void) | null = null
@@ -158,12 +172,21 @@ onMounted(() => {
 })
 
 watch(
-  () => [route.path, !!route.meta.public] as const,
-  () => {
+  () => [route.path, !!route.meta.public, showTab.value] as const,
+  ([, , tabVisible], prev) => {
     plusOpen.value = false
     syncShellScrollLock()
     syncCareChatRealtime()
     if (showTab.value) void loadChatBadge()
+    // 从隐藏底栏页（如就诊人卡片）回到 Tab 页：重置视口基线，避免 Dock 被 kb-open 误藏
+    const wasHidden = prev ? !prev[2] : false
+    if (tabVisible && wasHidden) {
+      kbOpen.value = false
+      resetAppViewportBaseline()
+    } else {
+      syncAppViewportHeight()
+      kbOpen.value = hideDockForKeyboard.value && getKeyboardInset() > 0
+    }
   },
 )
 
@@ -181,7 +204,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="app-shell" :class="{ 'with-tab': showTab, 'lock-chat': lockViewport, 'kb-open': kbOpen }">
+  <div
+    class="app-shell"
+    :class="{ 'with-tab': showTab, 'lock-chat': lockViewport, 'kb-open': dockHiddenByKeyboard }"
+  >
     <main class="page-body" :class="{ 'lock-viewport': lockViewport }">
       <RouterView />
     </main>

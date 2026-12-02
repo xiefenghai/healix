@@ -45,14 +45,15 @@ export function syncAppViewportHeight() {
   document.documentElement.style.setProperty(HEIGHT_VAR, `${h}px`)
   document.documentElement.style.setProperty(VV_TOP_VAR, `${Math.max(0, offsetTop)}px`)
 
-  // 无键盘时记住稳定可视高度
+  // 无键盘时记住稳定可视高度；高度回升时同步抬高基线，避免误判「键盘常开」
   if (offsetTop <= 2 && (lastStableHeight <= 0 || h >= lastStableHeight - 24)) {
     lastStableHeight = h
   }
 
   const shrunk = lastStableHeight > 0 ? Math.max(0, lastStableHeight - visualH) : Math.max(0, layoutH - visualH)
   const insetByLayout = Math.max(0, layoutH - visualH - offsetTop)
-  const keyboardOpen = offsetTop > 20 || shrunk > 80 || insetByLayout > 48
+  // 仅当 vv 上移或明显收缩时视为键盘；纯 layout 抖动（切页/底栏显隐）不单独触发
+  const keyboardOpen = offsetTop > 20 || (shrunk > 120 && insetByLayout > 80)
 
   // 供 Dock 隐藏；钉住 vv 后聊天页不再用此值垫底（避免双重压缩）
   const nextInset = keyboardOpen ? Math.max(shrunk, insetByLayout, offsetTop > 20 ? lastStableHeight - visualH : 0) : 0
@@ -65,6 +66,18 @@ export function syncAppViewportHeight() {
   } else if (!document.documentElement.style.getPropertyValue(KEYBOARD_VAR)) {
     document.documentElement.style.setProperty(KEYBOARD_VAR, '0px')
   }
+}
+
+/** 从无底栏页回到 Tab 页时重置基线，避免 shrunk 误判把 Dock 永久藏掉 */
+export function resetAppViewportBaseline() {
+  lastStableHeight = 0
+  keyboardInset = 0
+  document.documentElement.style.setProperty(KEYBOARD_VAR, '0px')
+  notifyKeyboard()
+  syncAppViewportHeight()
+  window.requestAnimationFrame(() => syncAppViewportHeight())
+  window.setTimeout(() => syncAppViewportHeight(), 50)
+  window.setTimeout(() => syncAppViewportHeight(), 200)
 }
 
 /** 输入框聚焦后多拍几次，等键盘动画结束再对齐 */

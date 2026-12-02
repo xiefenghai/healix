@@ -327,7 +327,8 @@ async function selectCard(card: PatientCard) {
     })
     setToken(res.data.accessToken)
     showToast(`已切换到 ${card.displayName}`)
-    await router.replace('/home')
+    // 必须进带底栏的 Tab 根页；replace 后由 App 重置视口，避免 Dock 被误藏
+    await router.replace({ path: '/home' })
   } catch (e) {
     showToast(e instanceof Error ? e.message : '切换失败')
   }
