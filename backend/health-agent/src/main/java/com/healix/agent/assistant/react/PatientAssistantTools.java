@@ -1,8 +1,8 @@
 package com.healix.agent.assistant.react;
 
 import com.healix.agent.assistant.AssistantContextBuilder;
-import com.healix.agent.assistant.GroundingFallbackFacts;
 import com.healix.agent.assistant.ToolCallFactContribution;
+import com.healix.agent.assistant.ToolCallFactContributionFactory;
 import com.healix.agent.harness.AgentToolCategory;
 import com.healix.agent.harness.AgentToolDedupe;
 import com.healix.agent.harness.AgentToolEffect;
@@ -69,7 +69,9 @@ public class PatientAssistantTools {
             用户问身体状况、指标、血压、血糖、体重、趋势时调用。
             """)
     public String getVitalTrends() {
-        return loadAndSummarize("getVitalTrends", AssistantIntentEnum.STATUS, "TREND", "INSIGHT", "PROFILE");
+        // 摘要只暴露 TREND(+PROFILE)：INSIGHT 可含过时 METRIC_SPARSE，与本轮 TREND 矛盾时会污染模型回答。
+        // Contribution 白名单本就只有 TREND；摘要口径与之对齐。
+        return loadAndSummarize("getVitalTrends", AssistantIntentEnum.STATUS, "TREND", "PROFILE");
     }
 
     @AgentToolMeta(
@@ -106,11 +108,9 @@ public class PatientAssistantTools {
 
     /**
      * 执行顺序：nextCallId → trace → build → mergeSheet → tryBuildContribution → summarize →
-     * <b>仅成功返回前</b> registerFactContribution。
+     * <b>仅成功返回前</b> registerFactContribution（观测/审计）。
      *
-     * <p>任一阶段抛错（含 build/merge 后、summarize 前/中）→ 返回 ERROR 字符串且<b>不登记</b>贡献。
-     * merge 可能已写入累计 sheet（供数字接地），但 B3 选择器只认贡献表，失败调用事实不得作为有效贡献。
-     * DEDUPED：方法体不进入，无新 callId、无登记。
+     * <p>任一阶段抛错 → 返回 ERROR 字符串且不登记贡献。DEDUPED：方法体不进入，无新 callId、无登记。
      */
     private String loadAndSummarize(String toolName, AssistantIntentEnum intent, String... sliceCodes) {
         PatientAssistantTurnContext turn = PatientAssistantTurnContext.require();
@@ -121,23 +121,35 @@ public class PatientAssistantTools {
             AssistantFactSheet built =
                     contextBuilder.build(turn.accountId(), turn.peopleId(), intent);
             turn.mergeSheet(built);
-            List<String> allowed = GroundingFallbackFacts.allowedSliceCodesForTool(toolName);
+            List<String> allowed = ToolCallFactContributionFactory.allowedSliceCodesForTool(toolName);
             ToolCallFactContribution contribution =
-                    GroundingFallbackFacts.tryBuildContribution(callId, toolName, allowed, built);
+                    ToolCallFactContributionFactory.tryBuildContribution(callId, toolName, allowed, built);
             String summary = summarizeSlices(built, sliceCodes);
             // 仅工具成功返回摘要时登记；失败/异常路径不登记
             if (contribution != null) {
                 if (!turn.registerFactContribution(contribution)) {
-                    log.warn("B3 contribution register rejected tool={} callId={}", toolName, callId);
+                    log.warn("contribution register rejected tool={} callId={}", toolName, callId);
                 }
             } else {
-                log.warn("B3 contribution build failed tool={} callId={}", toolName, callId);
+                log.warn("contribution build failed tool={} callId={}", toolName, callId);
             }
             return summary;
         } catch (com.healix.agent.harness.AgentExecutionAbortedException abort) {
             throw abort;
         } catch (Exception e) {
-            // 不登记贡献（即使 merge 已发生）；返回 ERROR 给模型，不把失败调用当成功贡献
+            // 不登记贡献（即使 merge 已发生）。
+            // A6：BUSINESS → ERROR 字符串（预拉可继续）；PERMISSION / UNKNOWN → 原样抛出，
+            // 供 DIRECT 预拉按 Kind 停机；MODEL 路径仍由 Invoker 内 toolResult 转安全文案。
+            com.healix.agent.harness.AgentErrors.Classified classified =
+                    com.healix.agent.harness.AgentErrors.classify(e);
+            if (classified.kind() == com.healix.agent.harness.AgentErrors.Kind.PERMISSION
+                    || classified.kind() == com.healix.agent.harness.AgentErrors.Kind.UNKNOWN) {
+                Throwable root = classified.root() != null ? classified.root() : e;
+                if (root instanceof RuntimeException runtime) {
+                    throw runtime;
+                }
+                throw new IllegalStateException(root);
+            }
             return com.healix.agent.harness.AgentErrors.toolResult(e, "取数据");
         }
     }

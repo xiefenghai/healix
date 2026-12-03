@@ -146,7 +146,7 @@ public class AssistantContextBuilder {
                             .add(new EvidenceFact(
                                     "trend." + c.getMetric() + ".delta",
                                     c.getTitle() + "近7日变化",
-                                    AssistantNumbers.plain(c.getDelta()),
+                                    AssistantNumbers.plainSigned(c.getDelta()),
                                     c.getUnit(),
                                     asOf,
                                     sourceTable(c.getMetric()),

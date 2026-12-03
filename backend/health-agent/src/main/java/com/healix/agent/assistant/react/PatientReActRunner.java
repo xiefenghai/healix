@@ -2,6 +2,12 @@ package com.healix.agent.assistant.react;
 
 import com.healix.agent.assistant.ToolCallFactContribution;
 import com.healix.agent.assistant.model.AssistantFactSheet;
+import com.healix.agent.assistant.planning.HealthDataRequirementPlan;
+import com.healix.agent.assistant.planning.HealthDataRequirementPlanner;
+import com.healix.agent.assistant.planning.HealthIntentKind;
+import com.healix.agent.assistant.planning.HealthIntentResult;
+import com.healix.agent.assistant.planning.HealthUnderstanding;
+import com.healix.agent.assistant.planning.HealthUnderstandingService;
 import com.healix.agent.harness.AgentAbortReason;
 import com.healix.agent.harness.AgentErrors;
 import com.healix.agent.harness.AgentExecutionAbortedException;
@@ -33,11 +39,15 @@ public class PatientReActRunner {
 
     private final AgentToolInvoker toolInvoker;
     private final ObjectProvider<PatientAssistantAgent> patientAssistantAgent;
+    private final HealthUnderstandingService understandingService;
 
     public PatientReActRunner(
-            AgentToolInvoker toolInvoker, ObjectProvider<PatientAssistantAgent> patientAssistantAgent) {
+            AgentToolInvoker toolInvoker,
+            ObjectProvider<PatientAssistantAgent> patientAssistantAgent,
+            HealthUnderstandingService understandingService) {
         this.toolInvoker = toolInvoker;
         this.patientAssistantAgent = patientAssistantAgent;
+        this.understandingService = understandingService;
     }
 
     public boolean plannerReady() {
@@ -55,7 +65,8 @@ public class PatientReActRunner {
             List<String> toolTrace,
             AssistantIntentEnum weakIntent,
             List<ActionDto> actions,
-            List<ToolCallFactContribution> factContributions) {}
+            List<ToolCallFactContribution> factContributions,
+            HealthUnderstanding understanding) {}
 
     public RunResult run(
             String accountId,
@@ -87,8 +98,8 @@ public class PatientReActRunner {
     private RunResult runPlanner(String userMessage, List<ChatTurn> history, boolean inCare) {
         PatientAssistantTurnContext turn = PatientAssistantTurnContext.require();
         try {
-            // topic 芯片：先强制拉对应工具，再让模型基于结果作答（硬数据、软措辞）
-            prefetch(turn.topicHint(), userMessage);
+            // Phase 2-C.3：意图理解 → 数据需求规划 → 串行预拉；再进入既有 ReAct
+            planAndPrefetch(userMessage);
             String envelope = buildEnvelope(turn, userMessage, history);
             String executionId = AgentExecutionContext.require().executionId();
             Result<String> result = agent().handle(executionId, envelope);
@@ -97,14 +108,7 @@ public class PatientReActRunner {
                     ? AgentReplyPlainText.sanitize(content)
                     : fallbackText(turn);
             AssistantIntentEnum weak = weakIntentFromTrace(turn.toolTrace(), turn.topicHint());
-            return new RunResult(
-                    draft,
-                    turn.sheet(),
-                    true,
-                    turn.toolTrace(),
-                    weak,
-                    AssistantActionCatalog.forIntent(weak.name(), inCare),
-                    turn.factContributions());
+            return toRunResult(draft, turn, true, weak, inCare);
         } catch (AgentExecutionAbortedException abort) {
             logAbort(abort);
             if (abort.reason() == AgentAbortReason.CONTEXT_MISSING
@@ -112,6 +116,23 @@ public class PatientReActRunner {
                 throw abort;
             }
             // DEADLINE / 预算 / 工具拒绝等：确定性回落，不回落另一路模型问答
+            return runFallback(turn.topicHint(), userMessage, inCare);
+        } catch (RuntimeException ex) {
+            // A6 PERMISSION / UNKNOWN：上抛至 Facade 既有安全错误处理，不得回落或进 ReAct
+            AgentErrors.Kind kind = AgentErrors.classify(ex).kind();
+            if (kind == AgentErrors.Kind.PERMISSION || kind == AgentErrors.Kind.UNKNOWN) {
+                throw ex;
+            }
+            Map<String, Object> fields = new LinkedHashMap<>();
+            AgentExecutionContext ctx = AgentExecutionContext.current();
+            if (ctx != null) {
+                fields.putAll(AgentExecutionLog.base(ctx));
+            }
+            fields.put("exceptionClass", ex.getClass().getSimpleName());
+            fields.put("a6Kind", kind.name());
+            fields.put("errorMessage", AgentErrors.sanitizeLogMessage(ex.getMessage()));
+            AgentExecutionLog.warn("PATIENT_PLANNER_FAILED", fields);
+            AgentExecutionLog.diag("PATIENT_PLANNER_FAILED", fields, ex);
             return runFallback(turn.topicHint(), userMessage, inCare);
         } catch (Exception e) {
             Map<String, Object> fields = new LinkedHashMap<>();
@@ -130,10 +151,22 @@ public class PatientReActRunner {
     private RunResult runFallback(String topic, String userMessage, boolean inCare) {
         PatientAssistantTurnContext turn = PatientAssistantTurnContext.require();
         try {
-            prefetch(topic, userMessage);
+            // 回落路径：仅当本轮尚未规划时补一次；已走过 plan 预拉则不再 legacy 重拉（避免 Free 跳过被绕过）
+            if (turn.requirementPlan() == null) {
+                planAndPrefetch(userMessage);
+            }
         } catch (AgentExecutionAbortedException abort) {
             logAbort(abort);
-            // 回落预取也被中断：尽量用已有事实
+            // 回落预取也被中断：尽量用已有事实；CONTEXT 类仍上抛由外层处理
+            if (abort.reason() == AgentAbortReason.CONTEXT_MISSING
+                    || abort.reason() == AgentAbortReason.CONTEXT_MISMATCH) {
+                throw abort;
+            }
+        } catch (RuntimeException ex) {
+            AgentErrors.Kind kind = AgentErrors.classify(ex).kind();
+            if (kind == AgentErrors.Kind.PERMISSION || kind == AgentErrors.Kind.UNKNOWN) {
+                throw ex;
+            }
         }
         String draft;
         if (hasOkFacts(turn.sheet())) {
@@ -147,14 +180,100 @@ public class PatientReActRunner {
             }
         }
         AssistantIntentEnum weak = weakIntentFromTrace(turn.toolTrace(), topic);
+        return toRunResult(draft, turn, false, weak, inCare);
+    }
+
+    private RunResult toRunResult(
+            String draft,
+            PatientAssistantTurnContext turn,
+            boolean modelUsed,
+            AssistantIntentEnum weak,
+            boolean inCare) {
         return new RunResult(
                 draft,
                 turn.sheet(),
-                false,
+                modelUsed,
                 turn.toolTrace(),
                 weak,
                 AssistantActionCatalog.forIntent(weak.name(), inCare),
-                turn.factContributions());
+                turn.factContributions(),
+                turn.understanding());
+    }
+
+    /**
+     * Phase 2-C.3：统一模型理解 → Planner → 串行预拉。
+     * inCare 仅取自可信 TurnContext；规划摘要不是事实。
+     */
+    void planAndPrefetch(String userMessage) {
+        PatientAssistantTurnContext turn = PatientAssistantTurnContext.require();
+        HealthUnderstanding understanding =
+                understandingService.understand(userMessage, turn.topicHint(), List.of());
+        turn.setUnderstanding(understanding);
+        // 可信 inCare：TurnContext，禁止用用户自称覆盖
+        HealthDataRequirementPlan plan =
+                HealthDataRequirementPlanner.plan(understanding, turn.inCare());
+        turn.setRequirementPlan(plan);
+        if (!plan.prefetchTools().isEmpty()) {
+            prefetchByPlan(plan);
+            return;
+        }
+        // 仅当意图 UNKNOWN 且存在 topic 芯片时，保留旧单工具预拉（兼容芯片；不覆盖 Free 跳过计划）
+        if (understanding.intentKind() == HealthIntentKind.UNKNOWN
+                && StringUtils.hasText(turn.topicHint())) {
+            prefetchLegacy(turn.topicHint(), userMessage);
+        }
+    }
+
+    /**
+     * 按 Planner 稳定顺序串行 DIRECT 预拉；失败按 A6 {@link AgentErrors#classify} 决策：
+     *
+     * <ul>
+     *   <li>ABORT → 上抛，终止预拉与本轮后续执行
+     *   <li>BUSINESS → 记录日志，继续后续独立 Tool
+     *   <li>PERMISSION → 上抛，进入 Facade 既有安全错误处理
+     *   <li>UNKNOWN → 上抛，终止预拉与本轮后续执行（不进 ReAct / 不用部分事实作答）
+     * </ul>
+     *
+     * <p>失败侧不登记成功 Contribution（由 Tool 成功路径自行 register）。
+     */
+    void prefetchByPlan(HealthDataRequirementPlan plan) {
+        if (plan == null || plan.prefetchTools().isEmpty()) {
+            return;
+        }
+        for (String toolCode : plan.prefetchTools()) {
+            if (!StringUtils.hasText(toolCode)) {
+                continue;
+            }
+            try {
+                toolInvoker.invokeDirect(toolCode.trim());
+            } catch (AgentExecutionAbortedException abort) {
+                throw abort;
+            } catch (RuntimeException ex) {
+                AgentErrors.Classified classified = AgentErrors.classify(ex);
+                Map<String, Object> fields = new LinkedHashMap<>();
+                AgentExecutionContext ctx = AgentExecutionContext.current();
+                if (ctx != null) {
+                    fields.putAll(AgentExecutionLog.base(ctx));
+                }
+                fields.put("toolCode", toolCode);
+                fields.put("a6Kind", classified.kind().name());
+                fields.put("exceptionClass", ex.getClass().getSimpleName());
+                fields.put("errorMessage", AgentErrors.sanitizeLogMessage(ex.getMessage()));
+                AgentExecutionLog.warn("PATIENT_PREFETCH_TOOL_FAILED", fields);
+                switch (classified.kind()) {
+                    case BUSINESS -> {
+                        // 允许当前 Tool 失败，继续后续独立 Tool
+                    }
+                    case PERMISSION, UNKNOWN -> throw ex;
+                    case ABORT -> {
+                        if (classified.root() instanceof AgentExecutionAbortedException abort) {
+                            throw abort;
+                        }
+                        throw ex;
+                    }
+                }
+            }
+        }
     }
 
     private static void logAbort(AgentExecutionAbortedException abort) {
@@ -168,8 +287,8 @@ public class PatientReActRunner {
         AgentExecutionLog.warn("EXECUTION_ABORTED", fields);
     }
 
-    /** topic 芯片优先；否则按用户原话轻量选工具，避免无 Planner 时一律落能力清单。 */
-    private void prefetch(String topic, String userMessage) {
+    /** 旧单工具预拉：仅作 UNKNOWN+topic 芯片兼容，不覆盖 Planner 的 Free 跳过决策。 */
+    private void prefetchLegacy(String topic, String userMessage) {
         AssistantIntentEnum e = AssistantIntentEnum.ofOrNull(topic);
         if (e == null) {
             e = weakIntentFromMessage(userMessage);
@@ -274,13 +393,14 @@ public class PatientReActRunner {
     static String buildEnvelope(PatientAssistantTurnContext turn, String userMessage, List<ChatTurn> history) {
         StringBuilder sb = new StringBuilder();
         sb.append("inCare=").append(turn.inCare() ? "yes" : "no").append('\n');
-        sb.append("peopleId=").append(turn.peopleId()).append('\n');
+        // Phase 2-C.3：不向模型暴露 peopleId / accountId / 预算等内部标识
         sb.append("patientName=")
                 .append(StringUtils.hasText(turn.displayName()) ? turn.displayName() : "家人")
                 .append('\n');
         if (StringUtils.hasText(turn.topicHint())) {
             sb.append("topicHint=").append(turn.topicHint()).append('\n');
         }
+        appendPlanningSummary(sb, turn.requirementPlan());
         if (!turn.toolTrace().isEmpty()) {
             sb.append("prefetchedTools=").append(String.join(",", turn.toolTrace())).append('\n');
             sb.append("prefetchedFacts:\n");
@@ -302,6 +422,39 @@ public class PatientReActRunner {
         sb.append("---\n");
         sb.append(userMessage == null ? "" : userMessage.trim());
         return sb.toString();
+    }
+
+    /** 规划摘要 ≠ 已查询数据；不含权限/预算/peopleId。 */
+    static void appendPlanningSummary(StringBuilder sb, HealthDataRequirementPlan plan) {
+        if (plan == null || plan.intent() == null) {
+            return;
+        }
+        HealthIntentResult intent = plan.intent();
+        sb.append("planningSummary:\n");
+        sb.append("- intentKind=").append(intent.intentKind()).append('\n');
+        if (!intent.topics().isEmpty()) {
+            sb.append("- topics=")
+                    .append(intent.topics().stream().map(Enum::name).reduce((a, b) -> a + "," + b).orElse(""))
+                    .append('\n');
+        }
+        if (!plan.requiredFacts().isEmpty()) {
+            sb.append("- requiredFacts=").append(String.join(",", plan.requiredFacts())).append('\n');
+        }
+        if (!plan.requiredTools().isEmpty()) {
+            sb.append("- plannedTools=").append(String.join(",", plan.requiredTools())).append('\n');
+        }
+        if (!plan.unsupportedRequirements().isEmpty()) {
+            sb.append("- unsupported=")
+                    .append(String.join(",", plan.unsupportedRequirements()))
+                    .append('\n');
+        }
+        if (!plan.freeCareHints().isEmpty()) {
+            sb.append("- freeCareHints=").append(String.join(",", plan.freeCareHints())).append('\n');
+        }
+        if (plan.clarificationRequired() || intent.clarificationRequired()) {
+            sb.append("- clarificationRequired=true\n");
+        }
+        sb.append("- note=以上为规划摘要，不是已查询到的健康数据；须依据工具有效事实回答。\n");
     }
 
     private static String summarizeSheetBrief(AssistantFactSheet sheet) {

@@ -4,9 +4,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.healix.agent.assistant.AssistantContextBuilder;
+import com.healix.agent.assistant.ToolCallFactContribution;
 import com.healix.agent.assistant.model.AssistantFactSheet;
 import com.healix.core.assistant.dto.EvidenceFact;
 import com.healix.core.assistant.enums.AssistantIntentEnum;
@@ -50,13 +54,60 @@ class PatientAssistantToolsContributionTest {
         assertEquals("getVitalTrends", turn.factContributions().get(0).toolCode());
     }
 
+    /** 时效矛盾修复：摘要不得再注入 INSIGHT（过时 METRIC_SPARSE 会污染增减回答）。 */
     @Test
-    void buildThrows_noContribution() {
+    void getVitalTrends_summaryOmitsInsightSlice() {
+        AssistantFactSheet sheet = trendSheet("trend.WEIGHT.delta", "1");
+        AssistantFactSheet.Slice insight = new AssistantFactSheet.Slice();
+        insight.setCode("INSIGHT");
+        insight.setStatus(AssistantConstants.STATUS_OK);
+        insight.getFacts()
+                .add(new EvidenceFact(
+                        "insight.2",
+                        "记录一下体重",
+                        "近 7 天没有新的体重记录，上一次是 11月25日，记一次就能继续看变化。",
+                        null,
+                        null,
+                        "c_ai_insight",
+                        "sparse-id"));
+        sheet.getSlices().add(insight);
+        when(contextBuilder.build(anyString(), anyString(), any(AssistantIntentEnum.class))).thenReturn(sheet);
+
+        String out = tools.getVitalTrends();
+        assertTrue(out.contains("TREND") || out.contains("1"));
+        org.junit.jupiter.api.Assertions.assertFalse(out.contains("INSIGHT"));
+        org.junit.jupiter.api.Assertions.assertFalse(out.contains("11月25日"));
+        org.junit.jupiter.api.Assertions.assertFalse(out.contains("没有新的体重记录"));
+    }
+
+    @Test
+    void buildThrowsBusiness_returnsError_noContribution() {
+        when(contextBuilder.build(anyString(), anyString(), any(AssistantIntentEnum.class)))
+                .thenThrow(new com.healix.common.exception.BusinessException(422, "患者未入组"));
+
+        String out = tools.getVitalTrends();
+        assertTrue(out.startsWith("ERROR:"));
+        assertTrue(PatientAssistantTurnContext.require().factContributions().isEmpty());
+    }
+
+    @Test
+    void buildThrowsPermission_propagates_noContribution() {
+        when(contextBuilder.build(anyString(), anyString(), any(AssistantIntentEnum.class)))
+                .thenThrow(new com.healix.common.exception.BusinessException(403, "无权访问该就诊人"));
+
+        com.healix.common.exception.BusinessException ex =
+                org.junit.jupiter.api.Assertions.assertThrows(
+                        com.healix.common.exception.BusinessException.class, () -> tools.getVitalTrends());
+        assertEquals(403, ex.getCode());
+        assertTrue(PatientAssistantTurnContext.require().factContributions().isEmpty());
+    }
+
+    @Test
+    void buildThrowsUnknown_propagates_noContribution() {
         when(contextBuilder.build(anyString(), anyString(), any(AssistantIntentEnum.class)))
                 .thenThrow(new RuntimeException("db down"));
 
-        String out = tools.getVitalTrends();
-        assertTrue(out.startsWith("ERROR:") || out.contains("取数据") || out.contains("暂时"));
+        org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class, () -> tools.getVitalTrends());
         assertTrue(PatientAssistantTurnContext.require().factContributions().isEmpty());
     }
 
@@ -72,6 +123,41 @@ class PatientAssistantToolsContributionTest {
         assertEquals(2, contribs.size());
         assertEquals("c1", contribs.get(0).callId());
         assertEquals("c2", contribs.get(1).callId());
+        // Phase 2-B：多成功 Tool 事实累加（各贡献独立 factIds）
+        assertTrue(contribs.get(0).factIds().contains("trend.WEIGHT.latest"));
+        assertTrue(contribs.get(1).factIds().contains("service.inCare"));
+        assertTrue(contribs.stream().allMatch(ToolCallFactContribution::success));
+    }
+
+    /**
+     * Phase 2-B：先成功后失败 —— 失败不登记，且不污染已成功贡献。
+     */
+    @Test
+    void successThenBusinessFailure_keepsOnlySuccessfulContribution() {
+        when(contextBuilder.build(anyString(), anyString(), any(AssistantIntentEnum.class)))
+                .thenReturn(trendSheet("trend.WEIGHT.latest", "70"))
+                .thenThrow(new com.healix.common.exception.BusinessException(422, "second call boom"));
+
+        tools.getVitalTrends();
+        String err = tools.getServiceMode();
+        assertTrue(err.startsWith("ERROR:"));
+
+        var contribs = PatientAssistantTurnContext.require().factContributions();
+        assertEquals(1, contribs.size());
+        assertEquals("getVitalTrends", contribs.get(0).toolCode());
+        assertTrue(contribs.get(0).success());
+        assertTrue(contribs.get(0).factIds().contains("trend.WEIGHT.latest"));
+    }
+
+    /**
+     * Phase 2-B：Tool 无 peopleId 参数；查询身份来自 TurnContext（可信上下文），非模型入参。
+     */
+    @Test
+    void buildUsesTurnContextPeopleId_notToolArguments() {
+        when(contextBuilder.build(anyString(), anyString(), any(AssistantIntentEnum.class)))
+                .thenReturn(trendSheet("trend.WEIGHT.latest", "70"));
+        tools.getVitalTrends();
+        verify(contextBuilder, times(1)).build(eq("a"), eq("p"), any(AssistantIntentEnum.class));
     }
 
     @Test

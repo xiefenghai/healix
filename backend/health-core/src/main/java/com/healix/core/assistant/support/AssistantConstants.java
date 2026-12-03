@@ -64,13 +64,17 @@ public final class AssistantConstants {
     public static final String SAFETY_NONE = "NONE";
     public static final String SAFETY_INPUT_BLOCK = "INPUT_BLOCK";
     public static final String SAFETY_OUTPUT_REPLACE = "OUTPUT_REPLACE";
+    /**
+     * 历史审计值（ARR / 数字接地 / GroundingFallback 已废弃，生产路径不再写入）。
+     * 保留常量便于解读旧 audit 行。
+     */
     public static final String SAFETY_GROUNDING_FAIL = "GROUNDING_FAIL";
-    /** B3：有相关 OK 事实说明成功 */
+    /** @deprecated 历史审计值；数字接地降级已删除 */
     public static final String SAFETY_GROUNDING_FALLBACK = "GROUNDING_FALLBACK";
-    /** B3：P13 安全文案成功 */
+    /** @deprecated 历史审计值；P13 语义降级已删除 */
     public static final String SAFETY_GROUNDING_SAFE_REPLY = "GROUNDING_SAFE_REPLY";
 
-    /** B3 / P13：无相关事实时的固定安全文案（不得改字） */
+    /** @deprecated 历史文案；P13 语义降级已删除，生产路径不再使用 */
     public static final String P13_SAFE_REPLY =
             "这个问题我暂时没法结合你的记录准确回答，可以换个问法，或到健康页查看具体数据。";
 }

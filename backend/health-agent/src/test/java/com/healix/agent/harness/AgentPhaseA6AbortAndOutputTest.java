@@ -105,21 +105,17 @@ class AgentPhaseA6AbortAndOutputTest {
     }
 
     @Test
-    void groundingFailRemainsFailedOutcomeWithoutB3Degrade() {
-        // A6：ReplyGuard 仍返回 GROUNDING_FAIL；Facade 走 FAILED+error（B3 降级已隔离）
+    void replyGuardAllowsNumbers_blocksForbiddenPhrasesOnly() {
+        // 数字接地已删除；ReplyGuard 仅禁词 / SafetyValidator
         SafetyValidator safety = mock(SafetyValidator.class);
         when(safety.validate(any(), any(), anyString())).thenAnswer(inv -> inv.getArgument(2));
         AssistantReplyGuard guard = new AssistantReplyGuard(safety);
         AssistantFactSheet sheet = new AssistantFactSheet();
-        AssistantFactSheet.Slice slice = new AssistantFactSheet.Slice();
-        slice.setCode("TREND");
-        slice.setStatus("OK");
-        slice.setFacts(List.of(new EvidenceFact("weight", "体重", "70", "kg", null, null, null)));
-        sheet.getSlices().add(slice);
         AssistantReplyGuard.Result first = guard.validate("t", "p", "体重大概是 88.5 公斤左右。", sheet);
-        assertEquals(AssistantReplyGuard.Outcome.GROUNDING_FAIL, first.outcome());
-        assertEquals(AssistantConstants.SAFETY_GROUNDING_FAIL, first.safetyAction());
-        assertEquals("", first.text());
+        assertEquals(AssistantReplyGuard.Outcome.OK, first.outcome());
+        assertEquals("体重大概是 88.5 公斤左右。", first.text());
+        AssistantReplyGuard.Result blocked = guard.validate("t", "p", "建议你停药观察两天。", sheet);
+        assertEquals(AssistantReplyGuard.Outcome.PHRASE_BLOCK, blocked.outcome());
     }
 
     @Test

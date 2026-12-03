@@ -43,7 +43,7 @@ class LlmClientLogSafetyTest {
 
     @Test
     void requestAndReturnMetaNeverContainPromptOrReplyBody() throws Exception {
-        LlmClient client = newClient(false);
+        LlmClient client = newClient(false, false);
         Method req = LlmClient.class.getDeclaredMethod("logLlmRequestMeta", String.class, List.class);
         req.setAccessible(true);
         req.invoke(
@@ -66,7 +66,7 @@ class LlmClientLogSafetyTest {
 
     @Test
     void logRequestTrueStillSuppressesRawPayload() throws Exception {
-        LlmClient client = newClient(true);
+        LlmClient client = newClient(true, false);
         Method m = LlmClient.class.getDeclaredMethod(
                 "logRequestPayload", String.class, String.class, String.class, String.class, List.class);
         m.setAccessible(true);
@@ -92,8 +92,35 @@ class LlmClientLogSafetyTest {
     }
 
     @Test
+    void logPayloadTruePrintsRawRequestAndResponse() throws Exception {
+        LlmClient client = newClient(false, true);
+        Method m = LlmClient.class.getDeclaredMethod(
+                "logRequestPayload", String.class, String.class, String.class, String.class, List.class);
+        m.setAccessible(true);
+        m.invoke(
+                client,
+                "HEALTH_UNDERSTANDING",
+                "chat",
+                "SYSTEM_PROMPT_SECRET_HEALIX",
+                "我最近一次体重是多少",
+                List.of(new ChatTurn("历史用户", "历史助手")));
+
+        Method resp = LlmClient.class.getDeclaredMethod(
+                "logResponsePayload", String.class, String.class, LlmResponse.class);
+        resp.setAccessible(true);
+        resp.invoke(client, "HEALTH_UNDERSTANDING", "chat", new LlmResponse("完整模型业务回复原文", true, 1, 2));
+
+        String joined = joinedMessages();
+        assertTrue(joined.contains("request-payload"));
+        assertTrue(joined.contains("response-payload"));
+        assertTrue(joined.contains("SYSTEM_PROMPT_SECRET_HEALIX"));
+        assertTrue(joined.contains("我最近一次体重是多少"));
+        assertTrue(joined.contains("完整模型业务回复原文"));
+    }
+
+    @Test
     void logFailureOrdinaryLogHasNoStackOrRawMessage() throws Exception {
-        LlmClient client = newClient(false);
+        LlmClient client = newClient(false, false);
         Method m = LlmClient.class.getDeclaredMethod(
                 "logFailure", String.class, String.class, long.class, Exception.class, String.class);
         m.setAccessible(true);
@@ -120,16 +147,21 @@ class LlmClientLogSafetyTest {
         String yml = Files.readString(appYml);
         assertTrue(yml.contains("log-request: ${AGENT_LLM_LOG_REQUEST:false}")
                 || yml.contains("log-request: false"));
+        assertTrue(yml.contains("log-payload: ${AGENT_LLM_LOG_PAYLOAD:false}")
+                || yml.contains("log-payload: false"));
         String dev = Files.readString(devYml);
         assertTrue(dev.contains("log-request: ${AGENT_LLM_LOG_REQUEST:false}"));
         assertFalse(dev.contains("AGENT_LLM_LOG_REQUEST:true"));
-        LlmClient client = newClient(false);
+        assertTrue(dev.contains("log-payload: ${AGENT_LLM_LOG_PAYLOAD:true}"));
+        LlmClient client = newClient(false, false);
         assertFalse((Boolean) ReflectionTestUtils.getField(client, "logRequest"));
+        assertFalse((Boolean) ReflectionTestUtils.getField(client, "logPayload"));
     }
 
-    private static LlmClient newClient(boolean logRequest) {
+    private static LlmClient newClient(boolean logRequest, boolean logPayload) {
         LlmClient client = new LlmClient(null, null, null);
         ReflectionTestUtils.setField(client, "logRequest", logRequest);
+        ReflectionTestUtils.setField(client, "logPayload", logPayload);
         ReflectionTestUtils.setField(client, "provider", "test");
         ReflectionTestUtils.setField(client, "chatModelName", "test-model");
         ReflectionTestUtils.setField(client, "enabled", false);

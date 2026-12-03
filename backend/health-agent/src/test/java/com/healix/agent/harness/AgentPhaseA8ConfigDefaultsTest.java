@@ -41,5 +41,6 @@ class AgentPhaseA8ConfigDefaultsTest {
         Path yml = Path.of("/Users/mac/healix/backend/health-app/src/main/resources/application-dev.yml");
         String text = Files.readString(yml);
         assertTrue(text.contains("log-request: ${AGENT_LLM_LOG_REQUEST:false}"));
+        assertTrue(text.contains("log-payload: ${AGENT_LLM_LOG_PAYLOAD:true}"));
     }
 }

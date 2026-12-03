@@ -1,5 +1,6 @@
 package com.healix.core.assistant.service;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.healix.common.domain.EntityMeta;
 import com.healix.common.util.JsonUtils;
 import com.healix.core.assistant.domain.AiDailyAdvice;
@@ -28,6 +29,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
@@ -113,6 +115,77 @@ public class InsightRuleService {
                 unlock(lockKey);
             }
         }
+    }
+
+    /**
+     * 窗内点数已足够（&gt;1）时，立即作废仍 ACTIVE/NEW 的同指标 {@code METRIC_SPARSE}。
+     *
+     * <p>首页 {@link #generate} 对账本可 expire，但 Agent 读洞察只走 listFeed+时间到期，补记体重后
+     * 旧「近7天没有新记录」会在 validUntil 内继续污染 Tool/Context。本方法供读路径在列表前调用。
+     */
+    public void expireSupersededSparse(String accountId, String peopleId) {
+        accessGuard.assertOwned(accountId, peopleId);
+        String tenantId = accessGuard.resolveTenantId(peopleId);
+        if (!StringUtils.hasText(tenantId)) {
+            return;
+        }
+        List<TrendCardDto> cards;
+        try {
+            cards = trendSummaryService.summarize(tenantId, peopleId, AssistantConstants.TREND_WINDOW_DAYS);
+        } catch (RuntimeException e) {
+            log.warn("expireSupersededSparse trends failed peopleTail={} err={}", tail(peopleId), e.getMessage());
+            return;
+        }
+        Set<String> sufficient = new HashSet<>();
+        for (TrendCardDto c : cards) {
+            if (c != null
+                    && !AssistantConstants.STATUS_ERROR.equals(c.getStatus())
+                    && c.getPointCount() > 1
+                    && StringUtils.hasText(c.getMetric())) {
+                sufficient.add(c.getMetric());
+            }
+        }
+        if (sufficient.isEmpty()) {
+            return;
+        }
+        for (AiInsight old : insightMapper.listByStatuses(
+                peopleId, List.of(InsightStatusEnum.NEW.name(), InsightStatusEnum.ACTIVE.name()))) {
+            if (old == null || !AssistantConstants.RULE_METRIC_SPARSE.equals(old.getRuleCode())) {
+                continue;
+            }
+            String metric = sparseSubjectMetric(old.getEvidenceJson());
+            if (metric != null && sufficient.contains(metric)) {
+                insightMapper.updateStatus(old.getId(), InsightStatusEnum.EXPIRED.name(), null, null);
+            }
+        }
+    }
+
+    /**
+     * 从 sparse 证据还原指标编码。写入时 factId = metric.toLowerCase() + ".count"（如 weight.count → WEIGHT）。
+     * fingerprint 已是 sha256，不可反解 subjectKey。
+     */
+    static String sparseSubjectMetric(String evidenceJson) {
+        if (!StringUtils.hasText(evidenceJson)) {
+            return null;
+        }
+        try {
+            List<EvidenceFact> facts = JsonUtils.fromJson(evidenceJson, new TypeReference<List<EvidenceFact>>() {});
+            if (facts == null) {
+                return null;
+            }
+            for (EvidenceFact f : facts) {
+                if (f == null || !StringUtils.hasText(f.factId()) || !f.factId().endsWith(".count")) {
+                    continue;
+                }
+                String prefix = f.factId().substring(0, f.factId().length() - ".count".length());
+                if (StringUtils.hasText(prefix)) {
+                    return prefix.toUpperCase(Locale.ROOT);
+                }
+            }
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+        return null;
     }
 
     // ------------------------------------------------------------------ 生成

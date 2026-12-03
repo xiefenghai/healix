@@ -1,12 +1,13 @@
 package com.healix.agent.harness;
 
+import com.healix.agent.assistant.planning.HealthUnderstandingService;
+import com.healix.agent.assistant.planning.HealthUnderstandingFixtures;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
-
 import com.healix.agent.assistant.react.PatientReActRunner;
 import com.healix.agent.gateway.AgentCapability;
 import com.healix.agent.gateway.AgentChatCommand;
@@ -22,6 +23,9 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.beans.factory.ObjectProvider;
+
+
+
 
 @ExtendWith(MockitoExtension.class)
 class AgentToolInvokerTest {
@@ -183,7 +187,10 @@ class AgentToolInvokerTest {
         verify(runnerInvoker).invokeDirect("createArchiveDraft");
 
         when(patientAgent.getIfAvailable()).thenReturn(null);
-        PatientReActRunner patient = new PatientReActRunner(runnerInvoker, patientAgent);
+        HealthUnderstandingService understandingService = org.mockito.Mockito.mock(HealthUnderstandingService.class);
+        org.mockito.Mockito.when(understandingService.understand(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.nullable(String.class), org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(inv -> HealthUnderstandingFixtures.forMessage(inv.getArgument(0)));
+        PatientReActRunner patient = new PatientReActRunner(runnerInvoker, patientAgent, understandingService);
         AgentExecutionContext ctx = open(AgentTypeEnum.PATIENT, "p1", false, AgentExecutionBudget.forPatient());
         ctx.replaceAllowedTools(Set.of(), Set.of());
         when(runnerInvoker.invokeDirect("getPlanAndGoals")).thenReturn("plan");

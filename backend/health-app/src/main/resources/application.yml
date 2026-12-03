@@ -96,8 +96,10 @@ healix:
     max-tokens: 8192
     timeout-seconds: 60
     llm:
-      # 打印完整 system/user 请求体与模型返回；生产默认关，开发见 application-dev.yml
+      # true：仅追加请求/响应元数据（字符数等），不写 Prompt/回复原文（A6）
       log-request: ${AGENT_LLM_LOG_REQUEST:false}
+      # true：本地联调打印完整 system/user/history 与模型回复；生产务必保持 false
+      log-payload: ${AGENT_LLM_LOG_PAYLOAD:false}
     ocr:
       mode: ${AGENT_OCR_MODE:TEXT_LLM}
   influx:

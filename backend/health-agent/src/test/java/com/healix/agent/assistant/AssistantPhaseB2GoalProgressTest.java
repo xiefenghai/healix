@@ -74,8 +74,32 @@ class AssistantPhaseB2GoalProgressTest {
         // 同一 current 对维持目标：drift = |52-60| = 8.0
         assertEquals("MAINTAIN", value(slice, "goal.G-HOLD.direction"));
         assertEquals("8", value(slice, "goal.G-HOLD.drift"));
+        assertEquals("52", value(slice, "goal.G-HOLD.current"));
         assertFalse(factIds(slice).contains("goal.G-HOLD.progressPct"));
         assertFalse(factIds(slice).contains("goal.G-HOLD.remaining"));
+        // Phase 2-B：MAINTAIN 不得补写 reached（drift ≠ reached）
+        assertFalse(factIds(slice).contains("goal.G-HOLD.reached"));
+    }
+
+    /** Phase 2-B：MAINTAIN 仅 current/currentAt/direction/drift，显式排除 progressPct/remaining/reached。 */
+    @Test
+    void maintain_writesDriftCurrentDirection_neverReachedPctRemaining() {
+        ObjectNode hg = v9Root();
+        hg.withArray("items").add(weightTarget("G-M", 70, 70, "kg"));
+
+        AssistantFactSheet.Slice slice = newSlice();
+        AssistantContextBuilder.fillGoalsFacts(slice, hg, null, "p", AS_OF);
+        var reading = new LatestValidWeightSelector.WeightReading(
+                new BigDecimal("71.2"), AS_OF.minusHours(1), "v-m");
+        AssistantContextBuilder.appendWeightGoalProgressFacts(slice, hg, Optional.of(reading), AS_OF);
+
+        assertEquals("MAINTAIN", value(slice, "goal.G-M.direction"));
+        assertEquals("71.2", value(slice, "goal.G-M.current"));
+        assertEquals("1.2", value(slice, "goal.G-M.drift"));
+        assertTrue(factIds(slice).contains("goal.G-M.currentAt"));
+        assertFalse(factIds(slice).contains("goal.G-M.progressPct"));
+        assertFalse(factIds(slice).contains("goal.G-M.remaining"));
+        assertFalse(factIds(slice).contains("goal.G-M.reached"));
     }
 
     @Test

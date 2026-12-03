@@ -23,8 +23,30 @@ healix:
     # 开发联调先不限日次数（<=0 关闭）；生产仍走 application.yml 默认 20
     patient-daily-cap: 0
     llm:
-      # A6：即使开发环境也默认关闭；true 仅追加字符数等元数据，永不写 Prompt/回复原文
+      # A6：元数据开关；true 仅字符数等，不写原文
       log-request: ${AGENT_LLM_LOG_REQUEST:false}
+      # 本地联调：打印完整模型请求/回复（含 Understanding + ReAct/langchain4j HTTP）
+      log-payload: ${AGENT_LLM_LOG_PAYLOAD:true}
     ocr:
       # 验证 OCR 时用 VISION（图→JSON 一步）；生产可改回 TEXT_LLM
       mode: ${AGENT_OCR_MODE:VISION}
+
+# 开发联调日志：保留 Agent 链路与 LLM 明文；压掉 MyBatis/SQL 刷屏
+logging:
+  level:
+    root: INFO
+    com.healix: INFO
+    com.healix.agent: DEBUG
+    com.healix.agent.harness: DEBUG
+    com.healix.agent.llm: DEBUG
+    com.healix.agent.assistant: DEBUG
+    com.healix.agent.assistant.planning: DEBUG
+    com.healix.agent.assistant.react: DEBUG
+    com.healix.agent.gateway: DEBUG
+    # ReAct/Planner 走 langchain4j→openai4j HTTP；开 DEBUG 才能看到原始 HTTP body
+    dev.langchain4j: DEBUG
+    dev.ai4j.openai4j: DEBUG
+    org.mybatis: WARN
+    java.sql: WARN
+    org.springframework.jdbc: WARN
+    org.springframework.security: WARN

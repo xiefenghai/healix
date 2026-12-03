@@ -21,7 +21,7 @@ import org.junit.jupiter.api.Test;
  * A6 异常分类专项回归（AD-FACT-01 Round 2）：确认分类未被 Grounding 改造改写。
  *
  * <p>基准：v1.2 §7.3 / {@link AgentErrors.Kind} = ABORT | PERMISSION | BUSINESS | UNKNOWN。
- * {@code GROUNDING_FAIL} 仅属于 {@link AssistantReplyGuard.Outcome}，不得成为 AgentErrors 类别。
+ * 数字接地已删除；{@code GROUNDING} 不得成为 AgentErrors 类别。
  */
 class AgentErrorsA6TaxonomyRegressionTest {
 
@@ -108,7 +108,8 @@ class AgentErrorsA6TaxonomyRegressionTest {
     }
 
     @Test
-    void groundingFailure_remainsGuardOutcome_notAgentErrorsKind() {
+    void groundingIsNotAgentErrorsKind_andPhraseGuardStillWorks() {
+        // AgentErrors 无 GROUNDING 类别；数字接地已删除，ReplyGuard 仅禁词
         SafetyValidator safety = org.mockito.Mockito.mock(SafetyValidator.class);
         org.mockito.Mockito.when(safety.validate(
                         org.mockito.ArgumentMatchers.any(),
@@ -117,17 +118,11 @@ class AgentErrorsA6TaxonomyRegressionTest {
                 .thenAnswer(inv -> inv.getArgument(2));
         AssistantReplyGuard guard = new AssistantReplyGuard(safety);
         AssistantFactSheet sheet = new AssistantFactSheet();
-        AssistantFactSheet.Slice slice = new AssistantFactSheet.Slice();
-        slice.setCode("TREND");
-        slice.setStatus("OK");
-        slice.setFacts(List.of(new EvidenceFact("trend.WEIGHT.latest", "体重", "70", "kg", null, null, null)));
-        sheet.getSlices().add(slice);
+        AssistantReplyGuard.Result numberOk = guard.validate("t", "p", "体重大概是 88.5 公斤左右。", sheet);
+        assertEquals(AssistantReplyGuard.Outcome.OK, numberOk.outcome());
+        AssistantReplyGuard.Result phrase = guard.validate("t", "p", "根据数值，你得了高血压。", sheet);
+        assertEquals(AssistantReplyGuard.Outcome.PHRASE_BLOCK, phrase.outcome());
 
-        AssistantReplyGuard.Result r = guard.validate("t", "p", "体重大概是 88.5 公斤左右。", sheet);
-        assertEquals(AssistantReplyGuard.Outcome.GROUNDING_FAIL, r.outcome());
-        assertEquals(AssistantConstants.SAFETY_GROUNDING_FAIL, r.safetyAction());
-
-        // AgentErrors 无 GROUNDING 类别；classify 任意 Throwable 不会变成 GROUNDING
         for (Throwable t :
                 List.of(
                         new SQLException("x"),
@@ -141,6 +136,7 @@ class AgentErrorsA6TaxonomyRegressionTest {
                             || kind == AgentErrors.Kind.PERMISSION
                             || kind == AgentErrors.Kind.BUSINESS
                             || kind == AgentErrors.Kind.UNKNOWN);
+            assertNotEquals("GROUNDING_FAIL", String.valueOf(kind));
         }
     }
 

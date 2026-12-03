@@ -79,6 +79,19 @@ class LatestValidWeightSelectorTest {
         assertTrue(LatestValidWeightSelector.normalizeWeightUnit("lb").isEmpty());
     }
 
+    /** Phase 2-B：斤/空/未知单位记录不得被选为 B2 当前有效体重。 */
+    @Test
+    void jinEmptyUnknown_notSelectedAsValidCurrent() {
+        List<LatestValidWeightSelector.WeightCandidate> rows = List.of(
+                c(140, "斤", AS_OF.minusHours(1), "jin"),
+                new LatestValidWeightSelector.SimpleCandidate(
+                        BigDecimal.valueOf(70), "", AS_OF.minusHours(2), "empty-unit"),
+                new LatestValidWeightSelector.SimpleCandidate(
+                        BigDecimal.valueOf(70), null, AS_OF.minusHours(3), "null-unit"),
+                c(70, "lb", AS_OF.minusHours(4), "lb"));
+        assertTrue(LatestValidWeightSelector.selectLatestValid(rows, AS_OF).isEmpty());
+    }
+
     @Test
     void vitalValueRules_boundsAccepted() {
         assertEquals(

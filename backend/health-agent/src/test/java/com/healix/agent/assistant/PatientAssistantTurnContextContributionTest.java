@@ -111,6 +111,35 @@ class PatientAssistantTurnContextContributionTest {
         assertTrue(turn.factContributions().isEmpty());
     }
 
+    /**
+     * Phase 2-B：success=false 不登记；已成功条目不被后续失败登记冲掉。
+     */
+    @Test
+    void successThenSuccessFalse_keepsPriorOnly() {
+        PatientAssistantTurnContext turn = PatientAssistantTurnContext.require();
+        EvidenceFact f = fact("trend.WEIGHT.latest", "70");
+        ToolCallFactContribution ok = new ToolCallFactContribution(
+                "c1", "getVitalTrends", List.of("TREND"), List.of(f.factId()), List.of(f), true);
+        ToolCallFactContribution fail = new ToolCallFactContribution(
+                "c2",
+                "getPlanAndGoals",
+                List.of("GOALS"),
+                List.of("goal.G1.current"),
+                List.of(fact("goal.G1.current", "80")),
+                false);
+        assertTrue(turn.registerFactContribution(ok));
+        assertFalse(turn.registerFactContribution(fail));
+        assertEquals(1, turn.factContributions().size());
+        assertEquals("c1", turn.factContributions().get(0).callId());
+        assertTrue(turn.factContributions().get(0).success());
+    }
+
+    @Test
+    void turnPeopleId_comesFromOpenContext() {
+        assertEquals("p", PatientAssistantTurnContext.require().peopleId());
+        assertEquals("a", PatientAssistantTurnContext.require().accountId());
+    }
+
     private static EvidenceFact fact(String id, String value) {
         return new EvidenceFact(id, "L", value, null, null, null, null);
     }

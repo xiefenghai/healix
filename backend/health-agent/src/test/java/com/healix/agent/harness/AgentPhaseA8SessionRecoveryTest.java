@@ -282,7 +282,8 @@ class AgentPhaseA8SessionRecoveryTest {
                         List.of("getVitalTrends"),
                         AssistantIntentEnum.STATUS,
                         List.of(),
-                        List.of()));
+                        List.of(),
+                        null));
         when(replyGuard.validate(any(), any(), anyString(), any()))
                 .thenReturn(new AssistantReplyGuard.Result(
                         AssistantReplyGuard.Outcome.OK,

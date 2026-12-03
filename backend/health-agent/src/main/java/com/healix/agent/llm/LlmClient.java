@@ -64,10 +64,20 @@ public class LlmClient {
 
     /**
      * 为 true 时额外打印请求/响应<strong>元数据</strong>（字符数等）。
-     * A6：无论开关如何，普通业务日志均不写入 Prompt / 回复原文。
+     * 与 {@link #logPayload} 独立：本开关仍不写 Prompt / 回复原文（A6）。
      */
     @Value("${healix.agent.llm.log-request:false}")
     private boolean logRequest;
+
+    /**
+     * 为 true 时打印完整 system/user/history 与模型回复原文（仅本地联调）。
+     * 生产默认 false；开启会在日志中留下健康数据与 Prompt。
+     */
+    @Value("${healix.agent.llm.log-payload:false}")
+    private boolean logPayload;
+
+    /** 单条明文日志上限，避免超长 Prompt 撑爆控制台。 */
+    private static final int PAYLOAD_LOG_MAX_CHARS = 20000;
 
     public boolean isEnabled() {
         return enabled && chatModel != null;
@@ -379,10 +389,21 @@ public class LlmClient {
     }
 
     /**
-     * log-request=true 时仅追加元数据；<strong>永不</strong>把 system/user/history/回复原文写入普通业务日志。
+     * log-payload=true：打印完整请求原文；否则 log-request=true 仅元数据且抑制原文。
      */
     private void logRequestPayload(
             String scene, String mode, String systemPrompt, String userMessage, List<ChatTurn> history) {
+        if (logPayload) {
+            log.info(
+                    "[LLM] request-payload scene={} mode={} system=\n{}\n--- user=\n{}\n--- historyTurns={} history=\n{}",
+                    scene,
+                    mode,
+                    clipPayload(systemPrompt),
+                    clipPayload(userMessage),
+                    history == null ? 0 : history.size(),
+                    clipPayload(formatHistory(history)));
+            return;
+        }
         if (!logRequest) {
             return;
         }
@@ -396,7 +417,19 @@ public class LlmClient {
     }
 
     private void logResponsePayload(String scene, String mode, LlmResponse result) {
-        if (!logRequest || result == null) {
+        if (result == null) {
+            return;
+        }
+        if (logPayload) {
+            log.info(
+                    "[LLM] response-payload scene={} mode={} fromLlm={} content=\n{}",
+                    scene,
+                    mode,
+                    result.fromLlm(),
+                    clipPayload(result.content()));
+            return;
+        }
+        if (!logRequest) {
             return;
         }
         log.info(
@@ -404,6 +437,36 @@ public class LlmClient {
                 scene,
                 mode,
                 length(result.content()));
+    }
+
+    private static String formatHistory(List<ChatTurn> history) {
+        if (history == null || history.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < history.size(); i++) {
+            ChatTurn t = history.get(i);
+            if (t == null) {
+                continue;
+            }
+            sb.append('[').append(i).append("] user=").append(nullToEmpty(t.user())).append('\n');
+            sb.append('[').append(i).append("] assistant=").append(nullToEmpty(t.assistant())).append('\n');
+        }
+        return sb.toString();
+    }
+
+    private static String clipPayload(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        if (raw.length() <= PAYLOAD_LOG_MAX_CHARS) {
+            return raw;
+        }
+        return raw.substring(0, PAYLOAD_LOG_MAX_CHARS) + "…[truncated chars=" + raw.length() + "]";
+    }
+
+    private static String nullToEmpty(String s) {
+        return s == null ? "" : s;
     }
 
     private void logSuccess(String scene, String mode, long startedMs, LlmResponse result) {

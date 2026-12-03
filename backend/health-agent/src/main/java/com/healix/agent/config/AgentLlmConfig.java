@@ -35,6 +35,7 @@ public class AgentLlmConfig {
             @Value("${healix.agent.models.chat:${DEEPSEEK_CHAT_MODEL:deepseek-chat}}") String model,
             @Value("${healix.agent.max-tokens:8192}") int maxTokens,
             @Value("${spring.ai.openai.chat.options.temperature:0.3}") double temperature,
+            @Value("${healix.agent.llm.log-payload:false}") boolean logPayload,
             @Autowired(required = false) AgentModelTraceListener traceListener) {
         var builder = OpenAiChatModel.builder()
                 .apiKey(apiKey)
@@ -43,8 +44,8 @@ public class AgentLlmConfig {
                 .temperature(temperature)
                 .maxTokens(maxTokens)
                 .timeout(Duration.ofSeconds(90))
-                .logRequests(false)
-                .logResponses(false);
+                .logRequests(logPayload)
+                .logResponses(logPayload);
         if (traceListener != null) {
             builder.listeners(List.of(traceListener));
         }
@@ -60,6 +61,7 @@ public class AgentLlmConfig {
             @Value("${healix.agent.models.chat:${DEEPSEEK_CHAT_MODEL:deepseek-chat}}") String model,
             @Value("${healix.agent.max-tokens:8192}") int maxTokens,
             @Value("${spring.ai.openai.chat.options.temperature:0.3}") double temperature,
+            @Value("${healix.agent.llm.log-payload:false}") boolean logPayload,
             @Autowired(required = false) AgentModelTraceListener traceListener) {
         var builder = OpenAiStreamingChatModel.builder()
                 .apiKey(apiKey)
@@ -68,8 +70,8 @@ public class AgentLlmConfig {
                 .temperature(temperature)
                 .maxTokens(maxTokens)
                 .timeout(Duration.ofSeconds(120))
-                .logRequests(false)
-                .logResponses(false);
+                .logRequests(logPayload)
+                .logResponses(logPayload);
         if (traceListener != null) {
             builder.listeners(List.of(traceListener));
         }

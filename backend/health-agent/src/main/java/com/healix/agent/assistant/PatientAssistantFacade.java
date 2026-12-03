@@ -2,7 +2,6 @@ package com.healix.agent.assistant;
 
 import com.healix.agent.assistant.model.AssistantFactSheet;
 import com.healix.agent.assistant.react.PatientReActRunner;
-import com.healix.agent.assistant.ToolCallFactContribution;
 import com.healix.agent.harness.AgentAbortReason;
 import com.healix.agent.harness.AgentErrors;
 import com.healix.agent.harness.AgentExecutionAbortedException;
@@ -335,7 +334,6 @@ public class PatientAssistantFacade {
             AssistantFactSheet sheet = null;
             AssistantIntentEnum intent = AssistantIntentEnum.CHITCHAT;
             List<String> toolTrace = List.of();
-            List<ToolCallFactContribution> factContributions = List.of();
             // 同步 send（sse==null）：统一收尾后再抛，恢复 GlobalExceptionHandler HTTP 契约；流式禁止 throw
             BusinessException syncBusinessRethrow = null;
 
@@ -361,26 +359,12 @@ public class PatientAssistantFacade {
                 modelUsed = react.modelUsed();
                 intent = react.weakIntent() == null ? AssistantIntentEnum.CHITCHAT : react.weakIntent();
                 toolTrace = react.toolTrace() == null ? List.of() : react.toolTrace();
-                factContributions =
-                        react.factContributions() == null ? List.of() : react.factContributions();
 
-                AnswerRequirement requirement = AnswerRequirementResolver.resolve(content);
-                AssistantReplyGuard.Result guarded = replyGuard.validate(
-                        cmd.tenantId(),
-                        cmd.peopleId(),
-                        draft,
-                        sheet,
-                        requirement,
-                        factContributions);
+                // 仅禁词 / SafetyValidator；不再做 ARR / 数字接地 / soft prove / GroundingFallback
+                AssistantReplyGuard.Result guarded =
+                        replyGuard.validate(cmd.tenantId(), cmd.peopleId(), draft, sheet);
                 safetyAction = guarded.safetyAction();
-                if (guarded.outcome() == AssistantReplyGuard.Outcome.GROUNDING_FAIL) {
-                    GroundingDegradeResult degraded = applyGroundingDegrade(
-                            cmd, content, draft, sheet, factContributions, requirement, sse);
-                    status = degraded.status();
-                    finalText = degraded.finalText();
-                    safetyAction = degraded.safetyAction();
-                    errorCode = degraded.errorCode();
-                } else if (guarded.outcome() == AssistantReplyGuard.Outcome.PHRASE_BLOCK) {
+                if (guarded.outcome() == AssistantReplyGuard.Outcome.PHRASE_BLOCK) {
                     // 能力说明被禁词误伤时，回落正面清单，绝不展示用药拒答套话
                     if (intent == AssistantIntentEnum.CAPABILITY
                             || toolTrace.contains("listCapabilities")) {
@@ -395,7 +379,7 @@ public class PatientAssistantFacade {
                     emit(sse, "replace", Map.of("text", finalText));
                 } else {
                     status = AiMessageStatusEnum.COMPLETED;
-                    finalText = guarded.text();
+                    finalText = guarded.text() == null ? "" : guarded.text();
                     emit(sse, "replace", Map.of("text", finalText));
                 }
                 if (!toolTrace.isEmpty()) {
@@ -515,76 +499,6 @@ public class PatientAssistantFacade {
         exec.close(reason, detail);
     }
 
-    // ------------------------------------------------------------------ B3 grounding degrade
-
-    private record GroundingDegradeResult(
-            AiMessageStatusEnum status, String finalText, String safetyAction, String errorCode) {}
-
-    /**
-     * §10.4 / B3：GROUNDING_FAIL → 相关事实说明 → P13 → FAILED。禁止二次模型生成。
-     *
-     * <p>AD-FACT-01 Round 2：Requirement 无法被 Theme 罗列证明匹配时，跳过 {@link GroundingFallbackFacts#build}，直接 P13。
-     */
-    private GroundingDegradeResult applyGroundingDegrade(
-            AssistantSendCommand cmd,
-            String userMessage,
-            String draft,
-            AssistantFactSheet sheet,
-            List<ToolCallFactContribution> contributions,
-            AnswerRequirement requirement,
-            Consumer<Map<String, Object>> sse) {
-        String groundingTrigger = StringUtils.hasText(draft) ? "NUMBER_MISMATCH" : "EMPTY_DRAFT";
-        AgentExecutionLog.info(
-                "PATIENT_GROUNDING_DEGRADE",
-                Map.of(
-                        "groundingTrigger",
-                        groundingTrigger,
-                        "peopleId",
-                        cmd.peopleId() == null ? "" : cmd.peopleId(),
-                        "contributionCalls",
-                        contributions == null ? 0 : contributions.size(),
-                        "requirement",
-                        requirement == null ? "null" : requirement.name()));
-
-        // Round 2 闸门：无法证明 Theme 罗列服务当前 Requirement → 不调用 build
-        String factsText = null;
-        if (GroundingFallbackFacts.canProveRequirementMatch(
-                requirement, contributions, userMessage, cmd.topic())) {
-            factsText = GroundingFallbackFacts.build(contributions, userMessage, cmd.topic());
-        }
-        if (StringUtils.hasText(factsText)) {
-            AssistantReplyGuard.Result second =
-                    replyGuard.validate(cmd.tenantId(), cmd.peopleId(), factsText, sheet);
-            if (second.outcome() == AssistantReplyGuard.Outcome.OK) {
-                emit(sse, "replace", Map.of("text", second.text()));
-                return new GroundingDegradeResult(
-                        AiMessageStatusEnum.COMPLETED,
-                        second.text(),
-                        AssistantConstants.SAFETY_GROUNDING_FALLBACK,
-                        null);
-            }
-        }
-
-        AssistantReplyGuard.Result safe =
-                replyGuard.validate(
-                        cmd.tenantId(), cmd.peopleId(), AssistantConstants.P13_SAFE_REPLY, sheet);
-        if (safe.outcome() == AssistantReplyGuard.Outcome.OK) {
-            emit(sse, "replace", Map.of("text", safe.text()));
-            return new GroundingDegradeResult(
-                    AiMessageStatusEnum.COMPLETED,
-                    safe.text(),
-                    AssistantConstants.SAFETY_GROUNDING_SAFE_REPLY,
-                    null);
-        }
-
-        emit(sse, "error", Map.of("code", "GROUNDING_FAIL", "message", "回答未通过数据核对，请重试"));
-        return new GroundingDegradeResult(
-                AiMessageStatusEnum.FAILED,
-                "",
-                AssistantConstants.SAFETY_GROUNDING_FAIL,
-                "GROUNDING_FAIL");
-    }
-
     // ------------------------------------------------------------------ helpers
 
     private static String capabilityFallback(boolean inCare) {
@@ -646,7 +560,8 @@ public class PatientAssistantFacade {
         if (sheet != null) {
             audit.setContextJson(JsonUtils.toJson(sheet));
         }
-        audit.setPromptSha256(sheet == null ? null : promptComposer.sha256(promptComposer.composeSystem(sheet)));
+        // Phase 2-C.1：prompt_sha256 = SYSTEM_PROMPT_V1（仅实际注入的 System Prompt），不含 sheet/envelope
+        audit.setPromptSha256(promptComposer.systemPromptSha256());
         audit.setDraftReply(draft);
         audit.setFinalReply(finalReply);
         audit.setSafetyAction(safetyAction == null ? AssistantConstants.SAFETY_NONE : safetyAction);

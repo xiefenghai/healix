@@ -32,6 +32,7 @@ public class InsightQueryService {
     private final AssistantAccessGuard accessGuard;
     private final AiInsightMapper insightMapper;
     private final AiDailyAdviceMapper adviceMapper;
+    private final InsightRuleService insightRuleService;
 
     public List<AdviceDto> listAdvices(String accountId, String peopleId, LocalDate date) {
         accessGuard.assertOwned(accountId, peopleId);
@@ -55,6 +56,8 @@ public class InsightQueryService {
         List<String> statuses = parseStatuses(statusCsv);
         LocalDateTime now = LocalDateTime.now(AssistantConstants.ZONE);
         insightMapper.expireDue(peopleId, now);
+        // 点数已足够时作废过时 METRIC_SPARSE，避免 Agent/首页仍读到「近7天没有新记录」
+        insightRuleService.expireSupersededSparse(accountId, peopleId);
         List<AiInsight> rows = insightMapper.listFeed(peopleId, statuses, now, lim);
         List<String> exposeIds = new ArrayList<>();
         List<InsightDto> out = new ArrayList<>();

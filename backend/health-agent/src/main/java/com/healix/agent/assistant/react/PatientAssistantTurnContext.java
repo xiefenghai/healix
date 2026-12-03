@@ -2,6 +2,8 @@ package com.healix.agent.assistant.react;
 
 import com.healix.agent.assistant.ToolCallFactContribution;
 import com.healix.agent.assistant.model.AssistantFactSheet;
+import com.healix.agent.assistant.planning.HealthDataRequirementPlan;
+import com.healix.agent.assistant.planning.HealthUnderstanding;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -29,6 +31,10 @@ public final class PatientAssistantTurnContext {
     private final List<String> toolTrace = new ArrayList<>();
     private final List<ToolCallFactContribution> factContributions = new ArrayList<>();
     private int callSeq = 0;
+    /** Phase 2-C.3：本轮规划结果（仅供 Envelope 摘要；不是事实）。 */
+    private HealthDataRequirementPlan requirementPlan;
+    /** 本轮唯一模型理解结果（Planner 与 ARR 共享）。 */
+    private HealthUnderstanding understanding;
 
     private PatientAssistantTurnContext(
             String accountId,
@@ -100,6 +106,22 @@ public final class PatientAssistantTurnContext {
 
     public String topicHint() {
         return topicHint;
+    }
+
+    public HealthDataRequirementPlan requirementPlan() {
+        return requirementPlan;
+    }
+
+    public void setRequirementPlan(HealthDataRequirementPlan requirementPlan) {
+        this.requirementPlan = requirementPlan;
+    }
+
+    public HealthUnderstanding understanding() {
+        return understanding;
+    }
+
+    public void setUnderstanding(HealthUnderstanding understanding) {
+        this.understanding = understanding;
     }
 
     public AssistantFactSheet sheet() {
