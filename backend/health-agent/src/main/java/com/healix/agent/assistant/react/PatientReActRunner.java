@@ -1,6 +1,15 @@
 package com.healix.agent.assistant.react;
 
 import com.healix.agent.assistant.ToolCallFactContribution;
+import com.healix.agent.assistant.evidence.AuthorizedFact;
+import com.healix.agent.assistant.evidence.DraftOrigin;
+import com.healix.agent.assistant.evidence.EvidenceSet;
+import com.healix.agent.assistant.evidence.EvidenceSetBuilder;
+import com.healix.agent.assistant.evidence.EvidenceSetSnapshots;
+import com.healix.agent.assistant.evidence.FactIdMappingRules;
+import com.healix.agent.assistant.evidence.FallbackAnswerBuilder;
+import com.healix.agent.assistant.evidence.QueryFailure;
+import com.healix.agent.assistant.evidence.TurnIdentity;
 import com.healix.agent.assistant.model.AssistantFactSheet;
 import com.healix.agent.assistant.planning.HealthDataRequirementPlan;
 import com.healix.agent.assistant.planning.HealthDataRequirementPlanner;
@@ -14,18 +23,26 @@ import com.healix.agent.harness.AgentExecutionAbortedException;
 import com.healix.agent.harness.AgentExecutionContext;
 import com.healix.agent.harness.AgentExecutionLog;
 import com.healix.agent.harness.AgentToolInvoker;
+import com.healix.agent.observation.stageio.AgentStage;
+import com.healix.agent.observation.stageio.AgentStageIo;
+import com.healix.agent.observation.stageio.StageIoPayloads;
+import com.healix.agent.observation.stageio.StageIoStatus;
 import com.healix.agent.llm.LlmClient.ChatTurn;
 import com.healix.agent.support.AgentReplyPlainText;
 import com.healix.core.assistant.enums.AssistantIntentEnum;
 import com.healix.core.assistant.support.AssistantActionCatalog;
+import com.healix.core.assistant.support.AssistantConstants;
 import com.healix.core.assistant.dto.ActionDto;
+import com.healix.core.assistant.dto.EvidenceFact;
 import dev.langchain4j.service.Result;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -40,18 +57,31 @@ public class PatientReActRunner {
     private final AgentToolInvoker toolInvoker;
     private final ObjectProvider<PatientAssistantAgent> patientAssistantAgent;
     private final HealthUnderstandingService understandingService;
+    private final FallbackAnswerBuilder fallbackAnswerBuilder;
+    /** D4：EvidenceSet 门闩 + authorizedFacts；默认 true 与 P0 常开兼容。 */
+    private final boolean evidenceSetEnabled;
 
     public PatientReActRunner(
             AgentToolInvoker toolInvoker,
             ObjectProvider<PatientAssistantAgent> patientAssistantAgent,
-            HealthUnderstandingService understandingService) {
+            HealthUnderstandingService understandingService,
+            FallbackAnswerBuilder fallbackAnswerBuilder,
+            @Value("${healix.agent.patient.evidence-set.enabled:true}") boolean evidenceSetEnabled) {
         this.toolInvoker = toolInvoker;
         this.patientAssistantAgent = patientAssistantAgent;
         this.understandingService = understandingService;
+        this.fallbackAnswerBuilder =
+                fallbackAnswerBuilder == null ? new FallbackAnswerBuilder() : fallbackAnswerBuilder;
+        this.evidenceSetEnabled = evidenceSetEnabled;
     }
 
     public boolean plannerReady() {
         return patientAssistantAgent.getIfAvailable() != null;
+    }
+
+    /** D4 开关当前值（进程配置；重启后对新请求生效）。 */
+    public boolean evidenceSetEnabled() {
+        return evidenceSetEnabled;
     }
 
     private PatientAssistantAgent agent() {
@@ -61,6 +91,9 @@ public class PatientReActRunner {
     public record RunResult(
             String draft,
             AssistantFactSheet sheet,
+            EvidenceSet evidenceSet,
+            boolean healthFactGateRequired,
+            DraftOrigin draftOrigin,
             boolean modelUsed,
             List<String> toolTrace,
             AssistantIntentEnum weakIntent,
@@ -98,17 +131,60 @@ public class PatientReActRunner {
     private RunResult runPlanner(String userMessage, List<ChatTurn> history, boolean inCare) {
         PatientAssistantTurnContext turn = PatientAssistantTurnContext.require();
         try {
-            // Phase 2-C.3：意图理解 → 数据需求规划 → 串行预拉；再进入既有 ReAct
-            planAndPrefetch(userMessage);
-            String envelope = buildEnvelope(turn, userMessage, history);
+            // Phase 2-C.3：意图理解 → 数据需求规划 → 串行预拉
+            List<QueryFailure> queryFailures = planAndPrefetch(userMessage);
+            // S4：prefetch 完成后、回答模型调用前构建/挂载 EvidenceSet 并门闩
+            if (!mountEvidenceAndAllowHandle(turn, queryFailures)) {
+                captureEvidenceGateBlock(turn);
+                return degradeWithoutModel(turn, inCare);
+            }
+            captureEvidenceSet(turn);
+            String envelope = buildEnvelope(turn, userMessage, history, evidenceSetEnabled);
+            // 注入前再确认：身份漂移则拒绝继续注入并走确定性回落
+            if (!recheckEvidenceBeforeHandle(turn)) {
+                captureEvidenceGateBlock(turn);
+                return degradeWithoutModel(turn, inCare);
+            }
             String executionId = AgentExecutionContext.require().executionId();
+            long modelStart = System.currentTimeMillis();
+            AgentStageIo.record(
+                    AgentStage.MODEL_INPUT,
+                    StageIoPayloads.mapOf(
+                            "executionId", executionId,
+                            "envelopeSent", true,
+                            "envelope", envelope,
+                            "historyTurns", history == null ? 0 : history.size()),
+                    StageIoPayloads.mapOf("note", "payload actually sent to model handle()"),
+                    StageIoStatus.OK,
+                    null,
+                    modelStart,
+                    null,
+                    Map.of());
             Result<String> result = agent().handle(executionId, envelope);
             String content = result == null ? null : result.content();
-            String draft = StringUtils.hasText(content)
-                    ? AgentReplyPlainText.sanitize(content)
-                    : fallbackText(turn);
+            DraftOrigin draftOrigin;
+            String draft;
+            if (StringUtils.hasText(content)) {
+                draft = AgentReplyPlainText.sanitize(content);
+                draftOrigin = DraftOrigin.MODEL;
+            } else {
+                draft = fallbackText(turn);
+                draftOrigin = DraftOrigin.DETERMINISTIC;
+            }
+            AgentStageIo.record(
+                    AgentStage.MODEL_OUTPUT,
+                    StageIoPayloads.mapOf("rawModelResponse", content, "modelCalled", true),
+                    StageIoPayloads.mapOf(
+                            "parsedDraft", draft,
+                            "draftOrigin", draftOrigin.name(),
+                            "modelUsed", draftOrigin == DraftOrigin.MODEL),
+                    StageIoStatus.OK,
+                    draftOrigin.name(),
+                    modelStart,
+                    null,
+                    Map.of());
             AssistantIntentEnum weak = weakIntentFromTrace(turn.toolTrace(), turn.topicHint());
-            return toRunResult(draft, turn, true, weak, inCare);
+            return toRunResult(draft, turn, true, draftOrigin, weak, inCare);
         } catch (AgentExecutionAbortedException abort) {
             logAbort(abort);
             if (abort.reason() == AgentAbortReason.CONTEXT_MISSING
@@ -148,10 +224,175 @@ public class PatientReActRunner {
         }
     }
 
+    /**
+     * S4 门闩：构建并挂载 EvidenceSet；健康事实闸门且不足时禁止调用回答模型。
+     *
+     * <p>D4 {@code evidence-set.enabled=false}：跳过构建/挂载与阻断，允许 handle。
+     *
+     * @return true 允许继续 handle；false 须走确定性回落且不得调用 handle
+     */
+    boolean mountEvidenceAndAllowHandle(PatientAssistantTurnContext turn, List<QueryFailure> queryFailures) {
+        HealthDataRequirementPlan plan = turn.requirementPlan();
+        List<String> requiredFacts =
+                plan == null || plan.requiredFacts() == null ? List.of() : plan.requiredFacts();
+        boolean needsGate = FactIdMappingRules.requiresHealthFactGate(requiredFacts);
+
+        // D4 off：无强制门闩、不挂载 EvidenceSet
+        if (!evidenceSetEnabled) {
+            turn.clearEvidenceSet();
+            return true;
+        }
+
+        TurnIdentity identity = turn.turnIdentity();
+        if (!identity.isComplete()) {
+            turn.clearEvidenceSet();
+            if (needsGate) {
+                AgentExecutionLog.warn(
+                        "EVIDENCE_GATE_BLOCK",
+                        Map.of(
+                                "reason",
+                                "TURN_IDENTITY_INCOMPLETE",
+                                "peopleId",
+                                turn.peopleId() == null ? "" : turn.peopleId()));
+                return false;
+            }
+            return true;
+        }
+
+        EvidenceSet built = EvidenceSetBuilder.build(
+                plan, turn.sheet(), identity, turn.inCare(), queryFailures == null ? List.of() : queryFailures);
+        if (!turn.attachEvidenceSet(built)) {
+            // 身份不一致：拒绝使用，不得继续注入
+            if (needsGate || built.requiresHealthFactGate()) {
+                AgentExecutionLog.warn(
+                        "EVIDENCE_GATE_BLOCK",
+                        Map.of("reason", "IDENTITY_MISMATCH_ON_ATTACH", "peopleId", turn.peopleId()));
+                return false;
+            }
+            return true;
+        }
+
+        EvidenceSet mounted = turn.requireEvidenceSetMatchingTurn();
+        if (mounted == null) {
+            if (needsGate) {
+                AgentExecutionLog.warn(
+                        "EVIDENCE_GATE_BLOCK",
+                        Map.of("reason", "IDENTITY_MISMATCH_ON_READ", "peopleId", turn.peopleId()));
+                return false;
+            }
+            return true;
+        }
+
+        if (mounted.requiresHealthFactGate() && !mounted.sufficientForAnswer()) {
+            AgentExecutionLog.warn(
+                    "EVIDENCE_GATE_BLOCK",
+                    Map.of(
+                            "reason",
+                            "INSUFFICIENT",
+                            "status",
+                            mounted.overallStatus().name(),
+                            "peopleId",
+                            turn.peopleId() == null ? "" : turn.peopleId()));
+            return false;
+        }
+        return true;
+    }
+
+    /** handle 前再确认：闸门场景下身份漂移或证据丢失 → 阻断。D4 off 时跳过。 */
+    private boolean recheckEvidenceBeforeHandle(PatientAssistantTurnContext turn) {
+        if (!evidenceSetEnabled) {
+            return true;
+        }
+        HealthDataRequirementPlan plan = turn.requirementPlan();
+        List<String> requiredFacts =
+                plan == null || plan.requiredFacts() == null ? List.of() : plan.requiredFacts();
+        if (!FactIdMappingRules.requiresHealthFactGate(requiredFacts)) {
+            return true;
+        }
+        EvidenceSet set = turn.requireEvidenceSetMatchingTurn();
+        return set != null && set.sufficientForAnswer();
+    }
+
+    /**
+     * 健康事实不足时的确定性回落：复用 fallbackText，不调用回答模型，不走另一路 LLM。
+     */
+    private RunResult degradeWithoutModel(PatientAssistantTurnContext turn, boolean inCare) {
+        long t0 = System.currentTimeMillis();
+        String draft = fallbackText(turn);
+        AgentStageIo.record(
+                AgentStage.MODEL_INPUT,
+                StageIoPayloads.mapOf("envelopeSent", false, "reason", "EVIDENCE_GATE_BLOCK"),
+                StageIoPayloads.mapOf("note", "model handle() not called"),
+                StageIoStatus.SKIPPED,
+                "EVIDENCE_GATE_BLOCK",
+                t0,
+                null,
+                Map.of());
+        AgentStageIo.record(
+                AgentStage.MODEL_OUTPUT,
+                StageIoPayloads.mapOf("modelCalled", false),
+                StageIoPayloads.mapOf(
+                        "parsedDraft", draft,
+                        "draftOrigin", DraftOrigin.DETERMINISTIC.name(),
+                        "modelUsed", false),
+                StageIoStatus.SKIPPED,
+                "EVIDENCE_GATE_BLOCK",
+                t0,
+                null,
+                Map.of());
+        AgentStageIo.record(
+                AgentStage.FALLBACK,
+                StageIoPayloads.mapOf(
+                        "triggered", true,
+                        "reason", "EVIDENCE_GATE_BLOCK",
+                        "evidenceSet", StageIoPayloads.evidenceSet(turn.evidenceSet())),
+                StageIoPayloads.mapOf("fallbackText", draft),
+                StageIoStatus.DEGRADED,
+                "EVIDENCE_GATE_BLOCK",
+                t0,
+                null,
+                Map.of());
+        AssistantIntentEnum weak = weakIntentFromTrace(turn.toolTrace(), turn.topicHint());
+        return toRunResult(draft, turn, false, DraftOrigin.DETERMINISTIC, weak, inCare);
+    }
+
+    private static void captureEvidenceSet(PatientAssistantTurnContext turn) {
+        long t0 = System.currentTimeMillis();
+        EvidenceSet set = turn.evidenceSet();
+        AgentStageIo.record(
+                AgentStage.EVIDENCE_SET,
+                StageIoPayloads.mapOf(
+                        "plan", StageIoPayloads.plan(turn.requirementPlan()),
+                        "evidenceSetEnabled", true),
+                StageIoPayloads.evidenceSet(set),
+                set != null && set.sufficientForAnswer() ? StageIoStatus.OK : StageIoStatus.DEGRADED,
+                set == null || set.overallStatus() == null ? null : set.overallStatus().name(),
+                t0,
+                null,
+                Map.of());
+    }
+
+    private static void captureEvidenceGateBlock(PatientAssistantTurnContext turn) {
+        long t0 = System.currentTimeMillis();
+        EvidenceSet set = turn.evidenceSet();
+        AgentStageIo.record(
+                AgentStage.EVIDENCE_SET,
+                StageIoPayloads.mapOf("plan", StageIoPayloads.plan(turn.requirementPlan())),
+                StageIoPayloads.mapOf(
+                        "blocked", true,
+                        "evidenceSet", StageIoPayloads.evidenceSet(set)),
+                StageIoStatus.BLOCKED,
+                "EVIDENCE_GATE_BLOCK",
+                t0,
+                null,
+                Map.of());
+    }
+
     private RunResult runFallback(String topic, String userMessage, boolean inCare) {
         PatientAssistantTurnContext turn = PatientAssistantTurnContext.require();
         try {
             // 回落路径：仅当本轮尚未规划时补一次；已走过 plan 预拉则不再 legacy 重拉（避免 Free 跳过被绕过）
+            // 不调用回答模型（agent.handle）；listCapabilities 为 DIRECT 工具，非回答 LLM
             if (turn.requirementPlan() == null) {
                 planAndPrefetch(userMessage);
             }
@@ -169,8 +410,12 @@ public class PatientReActRunner {
             }
         }
         String draft;
-        if (hasOkFacts(turn.sheet())) {
+        EvidenceSet authorized = turn.requireEvidenceSetMatchingTurn();
+        if (authorized != null && !authorized.entries().isEmpty()) {
             draft = fallbackText(turn);
+        } else if (hasOkFacts(turn.sheet()) && !evidenceSetEnabled) {
+            // D4 off：无 EvidenceSet 时保留中性缺数文案，仍不扫 sheet 拼数字
+            draft = fallbackAnswerBuilder.buildFromAuthorizedOnly(null);
         } else {
             try {
                 draft = toolInvoker.invokeDirect("listCapabilities");
@@ -180,18 +425,36 @@ public class PatientReActRunner {
             }
         }
         AssistantIntentEnum weak = weakIntentFromTrace(turn.toolTrace(), topic);
-        return toRunResult(draft, turn, false, weak, inCare);
+        return toRunResult(draft, turn, false, DraftOrigin.DETERMINISTIC, weak, inCare);
     }
 
     private RunResult toRunResult(
             String draft,
             PatientAssistantTurnContext turn,
             boolean modelUsed,
+            DraftOrigin draftOrigin,
             AssistantIntentEnum weak,
             boolean inCare) {
+        HealthDataRequirementPlan plan = turn.requirementPlan();
+        List<String> requiredFacts =
+                plan == null || plan.requiredFacts() == null ? List.of() : plan.requiredFacts();
+        boolean healthFactGateRequired = FactIdMappingRules.requiresHealthFactGate(requiredFacts);
+        EvidenceSet snap = null;
+        if (evidenceSetEnabled) {
+            EvidenceSet live = turn.requireEvidenceSetMatchingTurn();
+            if (live == null) {
+                // 身份不匹配时仍尽量带上未校验挂载集供审计？禁止：错配 set 不得作为授权视图。
+                // 不足门闩路径：set 应仍匹配并可快照。
+                live = null;
+            }
+            snap = EvidenceSetSnapshots.defensiveCopy(live);
+        }
         return new RunResult(
                 draft,
                 turn.sheet(),
+                snap,
+                healthFactGateRequired,
+                draftOrigin == null ? DraftOrigin.DETERMINISTIC : draftOrigin,
                 modelUsed,
                 turn.toolTrace(),
                 weak,
@@ -203,9 +466,12 @@ public class PatientReActRunner {
     /**
      * Phase 2-C.3：统一模型理解 → Planner → 串行预拉。
      * inCare 仅取自可信 TurnContext；规划摘要不是事实。
+     *
+     * @return 预拉过程中的查询失败摘要（供 EvidenceSetBuilder；不含已上抛的 PERMISSION/UNKNOWN/ABORT）
      */
-    void planAndPrefetch(String userMessage) {
+    List<QueryFailure> planAndPrefetch(String userMessage) {
         PatientAssistantTurnContext turn = PatientAssistantTurnContext.require();
+        long planStart = System.currentTimeMillis();
         HealthUnderstanding understanding =
                 understandingService.understand(userMessage, turn.topicHint(), List.of());
         turn.setUnderstanding(understanding);
@@ -213,15 +479,56 @@ public class PatientReActRunner {
         HealthDataRequirementPlan plan =
                 HealthDataRequirementPlanner.plan(understanding, turn.inCare());
         turn.setRequirementPlan(plan);
+        AgentStageIo.record(
+                AgentStage.PLANNER,
+                StageIoPayloads.mapOf(
+                        "userMessage", userMessage,
+                        "topicHint", turn.topicHint(),
+                        "inCare", turn.inCare()),
+                StageIoPayloads.mapOf(
+                        "understanding", StageIoPayloads.understanding(understanding),
+                        "plan", StageIoPayloads.plan(plan)),
+                StageIoStatus.OK,
+                understanding.intentKind() == null ? null : understanding.intentKind().name(),
+                planStart,
+                null,
+                Map.of());
+        long prefetchStart = System.currentTimeMillis();
+        List<QueryFailure> failures;
         if (!plan.prefetchTools().isEmpty()) {
-            prefetchByPlan(plan);
-            return;
-        }
-        // 仅当意图 UNKNOWN 且存在 topic 芯片时，保留旧单工具预拉（兼容芯片；不覆盖 Free 跳过计划）
-        if (understanding.intentKind() == HealthIntentKind.UNKNOWN
+            failures = prefetchByPlan(plan);
+        } else if (understanding.intentKind() == HealthIntentKind.UNKNOWN
                 && StringUtils.hasText(turn.topicHint())) {
+            // 仅当意图 UNKNOWN 且存在 topic 芯片时，保留旧单工具预拉（兼容芯片；不覆盖 Free 跳过计划）
             prefetchLegacy(turn.topicHint(), userMessage);
+            failures = List.of();
+        } else {
+            failures = List.of();
         }
+        List<Map<String, Object>> failureMaps = new ArrayList<>();
+        for (QueryFailure qf : failures) {
+            failureMaps.add(StageIoPayloads.mapOf(
+                    "toolCode", qf.toolCode(),
+                    "a6Kind", qf.a6Kind(),
+                    "messageSanitized", qf.messageSanitized(),
+                    "blocking", qf.blocking()));
+        }
+        AgentStageIo.record(
+                AgentStage.PREFETCH,
+                StageIoPayloads.mapOf(
+                        "prefetchTools", plan.prefetchTools(),
+                        "requiredTools", plan.requiredTools()),
+                StageIoPayloads.mapOf(
+                        "queryFailures", failureMaps,
+                        "toolTrace", turn.toolTrace(),
+                        "factContributionCount",
+                        turn.factContributions() == null ? 0 : turn.factContributions().size()),
+                failures.isEmpty() ? StageIoStatus.OK : StageIoStatus.DEGRADED,
+                failures.isEmpty() ? "OK" : "HAS_QUERY_FAILURE",
+                prefetchStart,
+                null,
+                Map.of());
+        return failures;
     }
 
     /**
@@ -229,17 +536,18 @@ public class PatientReActRunner {
      *
      * <ul>
      *   <li>ABORT → 上抛，终止预拉与本轮后续执行
-     *   <li>BUSINESS → 记录日志，继续后续独立 Tool
+     *   <li>BUSINESS → 记录日志与 QueryFailure，继续后续独立 Tool
      *   <li>PERMISSION → 上抛，进入 Facade 既有安全错误处理
      *   <li>UNKNOWN → 上抛，终止预拉与本轮后续执行（不进 ReAct / 不用部分事实作答）
      * </ul>
      *
      * <p>失败侧不登记成功 Contribution（由 Tool 成功路径自行 register）。
      */
-    void prefetchByPlan(HealthDataRequirementPlan plan) {
+    List<QueryFailure> prefetchByPlan(HealthDataRequirementPlan plan) {
         if (plan == null || plan.prefetchTools().isEmpty()) {
-            return;
+            return List.of();
         }
+        List<QueryFailure> failures = new ArrayList<>();
         for (String toolCode : plan.prefetchTools()) {
             if (!StringUtils.hasText(toolCode)) {
                 continue;
@@ -262,7 +570,12 @@ public class PatientReActRunner {
                 AgentExecutionLog.warn("PATIENT_PREFETCH_TOOL_FAILED", fields);
                 switch (classified.kind()) {
                     case BUSINESS -> {
-                        // 允许当前 Tool 失败，继续后续独立 Tool
+                        // 允许当前 Tool 失败，继续后续独立 Tool；记 blocking QueryFailure 供门闩
+                        failures.add(new QueryFailure(
+                                toolCode.trim(),
+                                classified.kind().name(),
+                                AgentErrors.sanitizeLogMessage(ex.getMessage()),
+                                true));
                     }
                     case PERMISSION, UNKNOWN -> throw ex;
                     case ABORT -> {
@@ -274,6 +587,7 @@ public class PatientReActRunner {
                 }
             }
         }
+        return List.copyOf(failures);
     }
 
     private static void logAbort(AgentExecutionAbortedException abort) {
@@ -353,44 +667,20 @@ public class PatientReActRunner {
         return false;
     }
 
-    private static String fallbackText(PatientAssistantTurnContext turn) {
-        AssistantFactSheet sheet = turn.sheet();
-        StringBuilder sb = new StringBuilder();
-        int n = 0;
-        if (sheet != null) {
-            for (AssistantFactSheet.Slice slice : sheet.getSlices()) {
-                if (slice == null || !"OK".equals(slice.getStatus()) || slice.getFacts() == null) {
-                    continue;
-                }
-                for (var f : slice.getFacts()) {
-                    if (f == null || !StringUtils.hasText(f.value())) {
-                        continue;
-                    }
-                    if (++n > 6) {
-                        break;
-                    }
-                    if (n == 1) {
-                        sb.append("根据你目前的记录：\n");
-                    }
-                    sb.append("· ")
-                            .append(StringUtils.hasText(f.label()) ? f.label() : "记录")
-                            .append("：")
-                            .append(f.value());
-                    if (StringUtils.hasText(f.unit())) {
-                        sb.append(f.unit());
-                    }
-                    sb.append('\n');
-                }
-            }
-        }
-        if (n == 0) {
-            return "还没有足够的个人记录供我参考。去「记录」补几条后，我就能结合你的数据来说明。";
-        }
-        sb.append("\n以上数字来自你的健康记录。若要更细趋势，可打开健康页查看。");
-        return sb.toString().trim();
+    /**
+     * P2：确定性回落只读本轮 EvidenceSet 授权条目，禁止扫整张 AssistantFactSheet。
+     */
+    private String fallbackText(PatientAssistantTurnContext turn) {
+        EvidenceSet set = turn.requireEvidenceSetMatchingTurn();
+        return fallbackAnswerBuilder.buildFromAuthorizedOnly(set);
     }
 
     static String buildEnvelope(PatientAssistantTurnContext turn, String userMessage, List<ChatTurn> history) {
+        return buildEnvelope(turn, userMessage, history, true);
+    }
+
+    static String buildEnvelope(
+            PatientAssistantTurnContext turn, String userMessage, List<ChatTurn> history, boolean evidenceSetEnabled) {
         StringBuilder sb = new StringBuilder();
         sb.append("inCare=").append(turn.inCare() ? "yes" : "no").append('\n');
         // Phase 2-C.3：不向模型暴露 peopleId / accountId / 预算等内部标识
@@ -400,7 +690,9 @@ public class PatientReActRunner {
         if (StringUtils.hasText(turn.topicHint())) {
             sb.append("topicHint=").append(turn.topicHint()).append('\n');
         }
+        // 规划摘要与授权事实分节；规划摘要 ≠ 已授权数据
         appendPlanningSummary(sb, turn.requirementPlan());
+        appendAuthorizedFacts(sb, turn.requireEvidenceSetMatchingTurn(), evidenceSetEnabled);
         if (!turn.toolTrace().isEmpty()) {
             sb.append("prefetchedTools=").append(String.join(",", turn.toolTrace())).append('\n');
             sb.append("prefetchedFacts:\n");
@@ -422,6 +714,53 @@ public class PatientReActRunner {
         sb.append("---\n");
         sb.append(userMessage == null ? "" : userMessage.trim());
         return sb.toString();
+    }
+
+    /**
+     * S4：仅注入 EvidenceSet.authorizedFacts（entries），不注入完整 Sheet。
+     * 身份不一致或无授权集时跳过；字段取自 AuthorizedFact / EvidenceFact 真实可用值，不臆造。
+     */
+    static void appendAuthorizedFacts(StringBuilder sb, EvidenceSet set) {
+        appendAuthorizedFacts(sb, set, true);
+    }
+
+    /** D4：{@code enabled=false} 时跳过授权块注入。 */
+    static void appendAuthorizedFacts(StringBuilder sb, EvidenceSet set, boolean evidenceSetEnabled) {
+        if (!evidenceSetEnabled) {
+            return;
+        }
+        if (set == null || !set.requiresHealthFactGate() || set.entries().isEmpty()) {
+            return;
+        }
+        sb.append("authorizedFacts:\n");
+        for (AuthorizedFact af : set.entries()) {
+            if (af == null || af.fact() == null) {
+                continue;
+            }
+            EvidenceFact f = af.fact();
+            sb.append("- factId=")
+                    .append(nullToEmpty(f.factId()))
+                    .append(" metric=")
+                    .append(nullToEmpty(af.metric()))
+                    .append(" factSemantic=")
+                    .append(nullToEmpty(af.factSemantic()))
+                    .append(" period=")
+                    .append(nullToEmpty(af.period()))
+                    .append(" value=")
+                    .append(nullToEmpty(f.value()))
+                    .append(" unit=")
+                    .append(nullToEmpty(f.unit()))
+                    .append(" direction=")
+                    .append(af.direction() == null ? "" : af.direction().name())
+                    .append(" status=")
+                    .append(AssistantConstants.STATUS_OK)
+                    .append('\n');
+        }
+        sb.append("- note=以上为当前问题授权数字事实；禁止使用未列出的 sheet/BMI/insight 数字。\n");
+    }
+
+    private static String nullToEmpty(String s) {
+        return s == null ? "" : s;
     }
 
     /** 规划摘要 ≠ 已查询数据；不含权限/预算/peopleId。 */

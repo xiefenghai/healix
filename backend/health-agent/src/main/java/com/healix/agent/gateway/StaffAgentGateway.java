@@ -11,6 +11,10 @@ import com.healix.agent.log.AgentInteractionLog;
 import com.healix.agent.log.AgentInteractionLogMapper;
 import com.healix.agent.memory.AgentConversationService;
 import com.healix.agent.memory.StaffSessionStore;
+import com.healix.agent.observation.stageio.AgentStage;
+import com.healix.agent.observation.stageio.AgentStageIo;
+import com.healix.agent.observation.stageio.StageIoPayloads;
+import com.healix.agent.observation.stageio.StageIoStatus;
 import com.healix.agent.react.StaffReActRunner;
 import com.healix.agent.stream.AgentStreamEvent;
 import com.healix.agent.support.AgentSessionIds;
@@ -142,6 +146,8 @@ public class StaffAgentGateway {
             execBuilder.clientCloseReason(closeReason);
         }
         AgentExecutionContext exec = AgentExecutionContext.open(execBuilder);
+        AgentStageIo.pinLevelForCurrentTrace();
+        List<Map<String, Object>> streamEvents = new ArrayList<>();
         if (onExecutionOpened != null) {
             try {
                 onExecutionOpened.accept(exec.executionId());
@@ -150,8 +156,34 @@ public class StaffAgentGateway {
             }
         }
         if (sink != null) {
-            exec.attachProgressEmitter(msg -> AgentStreamEvent.safeEmit(sink, AgentStreamEvent.progress(msg)));
+            exec.attachProgressEmitter(msg -> {
+                AgentStreamEvent ev = AgentStreamEvent.progress(msg);
+                recordStreamEvent(streamEvents, ev);
+                AgentStreamEvent.safeEmit(sink, ev);
+            });
         }
+        AgentStageIo.record(
+                AgentStage.INPUT,
+                StageIoPayloads.mapOf(
+                        "userMessage", cmd.message(),
+                        "capabilityHint", cmd.capabilityHint(),
+                        "sessionId", sessionId,
+                        "tenantId", cmd.tenantId(),
+                        "orgId", cmd.orgId(),
+                        "staffId", cmd.staffId(),
+                        "peopleId", cmd.peopleId(),
+                        "orgSession", orgSession,
+                        "hasImage", StringUtils.hasText(cmd.imageBase64()),
+                        "channel", sink == null ? "SYNC" : "SSE",
+                        "traceId", exec.traceId(),
+                        "executionId", exec.executionId(),
+                        "forcedCapability", forced == null ? null : forced.name()),
+                StageIoPayloads.mapOf("accepted", true, "displayName", displayName),
+                StageIoStatus.OK,
+                forced == null ? "SOFT_ENTRY" : forced.name(),
+                startedAt,
+                null,
+                Map.of());
         try {
             applyToolSnapshot(exec, StringUtils.hasText(cmd.imageBase64()));
             AgentResponse response = staffReActRunner.run(cmd, sessionId, history, displayName, sink, forced);
@@ -200,19 +232,22 @@ public class StaffAgentGateway {
                         || AgentCapability.REPORT_SUMMARY.name().equals(response.capability())
                         || AgentCapability.CARE_PLAN.name().equals(response.capability())
                         || AgentCapability.CHAT_EXTRACT.name().equals(response.capability());
-                AgentStreamEvent.safeEmit(
-                        sink,
-                        AgentStreamEvent.result(
-                                new AgentResponse(
-                                        sessionId,
-                                        response.capability(),
-                                        response.intent(),
-                                        response.reply(),
-                                        response.actions(),
-                                        response.safetyFlags(),
-                                        keepExtracted ? response.extracted() : null)));
+                AgentStreamEvent resultEv = AgentStreamEvent.result(
+                        new AgentResponse(
+                                sessionId,
+                                response.capability(),
+                                response.intent(),
+                                response.reply(),
+                                response.actions(),
+                                response.safetyFlags(),
+                                keepExtracted ? response.extracted() : null));
+                recordStreamEvent(streamEvents, resultEv);
+                AgentStreamEvent.safeEmit(sink, resultEv);
             }
-            AgentStreamEvent.safeEmit(sink, AgentStreamEvent.done(System.currentTimeMillis() - startedAt));
+            AgentStreamEvent doneEv = AgentStreamEvent.done(System.currentTimeMillis() - startedAt);
+            recordStreamEvent(streamEvents, doneEv);
+            AgentStreamEvent.safeEmit(sink, doneEv);
+            captureStaffOutput(response, sink == null ? "SYNC" : "SSE", streamEvents, startedAt, null);
             closeExecution(exec, AgentAbortReason.COMPLETED, null);
             return new AgentResponse(
                     sessionId,
@@ -223,13 +258,65 @@ public class StaffAgentGateway {
                     response.safetyFlags(),
                     response.extracted());
         } catch (RuntimeException e) {
+            captureStaffOutput(
+                    new AgentResponse(
+                            sessionId,
+                            AgentCapability.GENERAL_CHAT.name(),
+                            "GENERAL_CHAT",
+                            null,
+                            List.of(),
+                            List.of(),
+                            null),
+                    sink == null ? "SYNC" : "SSE",
+                    streamEvents,
+                    startedAt,
+                    e.getClass().getSimpleName());
             closeExecution(exec, AgentAbortReason.FAILED, e.getClass().getSimpleName());
             throw e;
         } finally {
             if (exec != null && !exec.isClosed()) {
                 closeExecution(exec, AgentAbortReason.COMPLETED, null);
             }
+            if (exec != null) {
+                AgentStageIo.clearPin(exec.traceId());
+            }
         }
+    }
+
+    private static void captureStaffOutput(
+            AgentResponse response,
+            String channel,
+            List<Map<String, Object>> streamEvents,
+            long startedAtMs,
+            String reasonCode) {
+        AgentStageIo.record(
+                AgentStage.OUTPUT,
+                StageIoPayloads.mapOf(
+                        "channel", channel,
+                        "streamEventCount", streamEvents == null ? 0 : streamEvents.size()),
+                StageIoPayloads.mapOf(
+                        "finalUserVisibleText", response == null ? null : response.reply(),
+                        "capability", response == null ? null : response.capability(),
+                        "intent", response == null ? null : response.intent(),
+                        "actionsCount",
+                        response == null || response.actions() == null ? 0 : response.actions().size(),
+                        "safetyFlags", response == null ? null : response.safetyFlags(),
+                        "streamEvents", streamEvents == null ? List.of() : List.copyOf(streamEvents)),
+                StringUtils.hasText(reasonCode) ? StageIoStatus.ERROR : StageIoStatus.OK,
+                reasonCode,
+                startedAtMs,
+                null,
+                Map.of());
+    }
+
+    private static void recordStreamEvent(List<Map<String, Object>> sink, AgentStreamEvent ev) {
+        if (sink == null || ev == null) {
+            return;
+        }
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("type", ev.type());
+        row.put("data", ev.data());
+        sink.add(row);
     }
 
     private AgentExecutionContext.Builder staffExecutionBuilder(

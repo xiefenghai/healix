@@ -15,6 +15,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.healix.agent.assistant.ToolCallFactContribution;
+import com.healix.agent.assistant.model.AssistantFactSheet;
 import com.healix.agent.assistant.planning.HealthDataRequirementPlan;
 import com.healix.agent.assistant.planning.HealthDataRequirementPlanner;
 import com.healix.agent.assistant.planning.HealthUnderstandingFixtures;
@@ -26,7 +27,9 @@ import com.healix.agent.harness.AgentExecutionContext;
 import com.healix.agent.harness.AgentToolInvoker;
 import com.healix.core.agent.enums.AgentTypeEnum;
 import com.healix.core.assistant.dto.EvidenceFact;
+import com.healix.core.assistant.support.AssistantConstants;
 import dev.langchain4j.service.Result;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -51,7 +54,18 @@ class PatientReActRunnerPhaseC3Test {
     @Test
     void weightTrend_prefersVitalTrends_andEnvelopeHasPlanNotPeopleId() {
         AgentToolInvoker invoker = mock(AgentToolInvoker.class);
-        when(invoker.invokeDirect("getVitalTrends")).thenReturn("trends-ok");
+        doAnswer(inv -> {
+                    PatientAssistantTurnContext turn = PatientAssistantTurnContext.require();
+                    turn.trace("getVitalTrends");
+                    turn.sheet()
+                            .getSlices()
+                            .add(okTrendSlice(
+                                    new EvidenceFact(
+                                            "trend.WEIGHT.delta", "delta", "+1", "kg", null, null, null)));
+                    return "trends-ok";
+                })
+                .when(invoker)
+                .invokeDirect("getVitalTrends");
         PatientAssistantAgent agent = mockAgent("草稿");
         PatientReActRunner runner = newRunner(invoker, agent);
 
@@ -68,29 +82,39 @@ class PatientReActRunnerPhaseC3Test {
         assertTrue(env.contains("WEIGHT_TREND_DELTA"));
         assertFalse(env.contains("peopleId="));
         assertTrue(env.contains("不是已查询到的健康数据"));
+        assertTrue(env.contains("authorizedFacts:"));
+        assertTrue(env.contains("trend.WEIGHT.delta"));
     }
 
     @Test
     void weightAndBpTrend_mergesToOneTool() {
         AgentToolInvoker invoker = mock(AgentToolInvoker.class);
         when(invoker.invokeDirect("getVitalTrends")).thenReturn("ok");
-        PatientReActRunner runner = newRunner(invoker, mockAgent("ok"));
+        PatientAssistantAgent agent = mockAgent("ok");
+        PatientReActRunner runner = newRunner(invoker, agent);
         openPatientCtx();
-        runner.run("acc", "p1", "t", "家人", true, "体重和血压最近有什么变化？", null, List.of(), null);
+        PatientReActRunner.RunResult result =
+                runner.run("acc", "p1", "t", "家人", true, "体重和血压最近有什么变化？", null, List.of(), null);
         verify(invoker).invokeDirect("getVitalTrends");
         verify(invoker, never()).invokeDirect(eq("getPlanAndGoals"));
+        // BP_TREND = PENDING_MAPPING → 门闩阻断，不调用回答模型
+        verify(agent, never()).handle(anyString(), anyString());
+        assertFalse(result.modelUsed());
     }
 
     @Test
     void trendAndGoal_serialOrder_care() {
         AgentToolInvoker invoker = mock(AgentToolInvoker.class);
         when(invoker.invokeDirect(anyString())).thenReturn("ok");
-        PatientReActRunner runner = newRunner(invoker, mockAgent("ok"));
+        PatientAssistantAgent agent = mockAgent("ok");
+        PatientReActRunner runner = newRunner(invoker, agent);
         openPatientCtx();
         runner.run("acc", "p1", "t", "家人", true, "体重变化和目标完成情况", null, List.of(), null);
         InOrder order = inOrder(invoker);
         order.verify(invoker).invokeDirect("getVitalTrends");
         order.verify(invoker).invokeDirect("getPlanAndGoals");
+        // 无事实写入 sheet → 门闩不足，不进 handle（预拉顺序仍成立）
+        verify(agent, never()).handle(anyString(), anyString());
     }
 
     @Test
@@ -99,22 +123,29 @@ class PatientReActRunnerPhaseC3Test {
         PatientAssistantAgent agent = mockAgent("说明");
         PatientReActRunner runner = newRunner(invoker, agent);
         openPatientCtx();
-        runner.run("acc", "p1", "t", "家人", false, "今天有什么健康任务？", null, List.of(), null);
+        PatientReActRunner.RunResult result =
+                runner.run("acc", "p1", "t", "家人", false, "今天有什么健康任务？", null, List.of(), null);
         verify(invoker, never()).invokeDirect("getPlanAndGoals");
-        ArgumentCaptor<String> envCap = ArgumentCaptor.forClass(String.class);
-        verify(agent).handle(anyString(), envCap.capture());
-        assertTrue(envCap.getValue().contains("FREE_SKIP_PLAN"));
-        assertTrue(envCap.getValue().contains("inCare=no"));
+        // Free 跳过计划且无 plan.done/total → 健康闸门不足，不调用回答模型
+        verify(agent, never()).handle(anyString(), anyString());
+        assertFalse(result.modelUsed());
+        // Planner 仍写入 freeCareHints（通过 plan 对象；门闩前已规划）
+        HealthDataRequirementPlan plan = HealthDataRequirementPlanner.plan(
+                HealthUnderstandingFixtures.planToday(), false);
+        assertTrue(plan.freeCareHints().stream().anyMatch(h -> h.contains("FREE_SKIP_PLAN")));
     }
 
     @Test
     void care_planToday_prefersPlanTool() {
         AgentToolInvoker invoker = mock(AgentToolInvoker.class);
         when(invoker.invokeDirect("getPlanAndGoals")).thenReturn("tasks");
-        PatientReActRunner runner = newRunner(invoker, mockAgent("ok"));
+        PatientAssistantAgent agent = mockAgent("ok");
+        PatientReActRunner runner = newRunner(invoker, agent);
         openPatientCtx();
         runner.run("acc", "p1", "t", "家人", true, "今天有什么健康任务？", null, List.of(), null);
         verify(invoker).invokeDirect("getPlanAndGoals");
+        // 无 plan.done/total → 门闩阻断
+        verify(agent, never()).handle(anyString(), anyString());
     }
 
     @Test
@@ -131,7 +162,8 @@ class PatientReActRunnerPhaseC3Test {
         InOrder order = inOrder(invoker);
         order.verify(invoker).invokeDirect("getVitalTrends");
         order.verify(invoker).invokeDirect("getPlanAndGoals");
-        verify(agent).handle(anyString(), anyString());
+        // 查询失败 + 缺 required → 门闩阻断，不调用 handle
+        verify(agent, never()).handle(anyString(), anyString());
     }
 
     @Test
@@ -219,12 +251,16 @@ class PatientReActRunnerPhaseC3Test {
                 .when(invoker)
                 .invokeDirect("getPlanAndGoals");
 
-        PatientReActRunner runner = newRunner(invoker, mockAgent("ok"));
+        PatientAssistantAgent agent = mockAgent("ok");
+        PatientReActRunner runner = newRunner(invoker, agent);
         openPatientCtx();
         PatientReActRunner.RunResult result =
                 runner.run("acc", "p1", "t", "家人", true, "体重变化和目标完成情况", null, List.of(), null);
         assertEquals(1, result.factContributions().size());
         assertEquals("getPlanAndGoals", result.factContributions().get(0).toolCode());
+        // WEIGHT_TREND_DELTA 查询失败 → 门闩阻断
+        verify(agent, never()).handle(anyString(), anyString());
+        assertFalse(result.modelUsed());
     }
 
     @Test
@@ -278,7 +314,12 @@ class PatientReActRunnerPhaseC3Test {
                         org.mockito.ArgumentMatchers.nullable(String.class),
                         org.mockito.ArgumentMatchers.any()))
                 .thenAnswer(inv -> HealthUnderstandingFixtures.forMessage(inv.getArgument(0)));
-        return new PatientReActRunner(invoker, provider, understandingService);
+        return new PatientReActRunner(
+                invoker,
+                provider,
+                understandingService,
+                new com.healix.agent.assistant.evidence.FallbackAnswerBuilder(),
+                true);
     }
 
     private static void openPatientCtx() {
@@ -288,6 +329,14 @@ class PatientReActRunnerPhaseC3Test {
                 .peopleId("p1")
                 .hasImage(false)
                 .sessionId("S"));
+    }
+
+    private static AssistantFactSheet.Slice okTrendSlice(EvidenceFact... facts) {
+        AssistantFactSheet.Slice s = new AssistantFactSheet.Slice();
+        s.setCode("TREND");
+        s.setStatus(AssistantConstants.STATUS_OK);
+        s.setFacts(new ArrayList<>(List.of(facts)));
+        return s;
     }
 
     private static ToolCallFactContribution okContribution(

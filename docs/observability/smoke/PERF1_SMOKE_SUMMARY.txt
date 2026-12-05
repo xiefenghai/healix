@@ -1,0 +1,17 @@
+isolation=PASS
+runId=perf-S1_NORMAL-2026-12-04T12-07-39-316375Z-a2bc0a0d
+concurrency=1
+maxRequests=10
+burstMultiplier=1.0
+trackB=false
+requestsAttempted=10
+requestSuccess=10
+requestFailed=0
+throughputRps=0.0
+latencyP50Nanos=791
+latencyP95Nanos=19584
+latencyP99Nanos=19584
+exceptions=0
+jsonModule=/Users/mac/healix/backend/health-app/target/perf-smoke-results/perf-S1_NORMAL-2026-12-04T12-07-39-316375Z-a2bc0a0d.json
+jsonDoc=/Users/mac/healix/docs/observability/smoke/PERF1_SMOKE_LAST_RESULT.json
+modeMActiveAfter=null

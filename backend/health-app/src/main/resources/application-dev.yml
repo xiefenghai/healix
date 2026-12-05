@@ -11,6 +11,12 @@ management:
     enabled: false
 
 healix:
+  obs:
+    enabled: ${HEALIX_OBS_ENABLED:true}
+    stage-io:
+      enabled: true
+      # 本地联调默认脱敏详情；生产 application.yml 默认 OFF
+      capture-level: ${HEALIX_OBS_STAGE_IO_LEVEL:REDACTED_DETAIL}
   guideline:
     # 开发环境让未审定的种子条目进匹配，便于联调；生产只用已审定条目
     allow-draft: ${GUIDELINE_ALLOW_DRAFT:true}

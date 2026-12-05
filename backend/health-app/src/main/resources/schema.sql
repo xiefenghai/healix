@@ -2341,3 +2341,250 @@ CREATE TABLE IF NOT EXISTS c_ai_consent (
     UNIQUE KEY uk_c_ai_consent_id (id),
     UNIQUE KEY uk_c_ai_consent_owner (account_id, people_id, gmt_deleted)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='C 端健康助手使用同意态';
+
+-- =============================================================================
+-- AI 链路观测（obs_*）
+-- 依据：HEALIX_AI_OBSERVABILITY_PLATFORM_DESIGN_V0.2 / V0.2.1 / V0.2.2
+-- 约定：不使用 pk_id / is_deleted；不做业务软删除；分区按自然月 RANGE COLUMNS。
+-- 初始分区：202612–202703。不建 MAXVALUE。未来月份由后续观测维护任务另批创建。
+-- =============================================================================
+
+CREATE TABLE IF NOT EXISTS obs_trace_lookup (
+    trace_id            VARCHAR(32)  NOT NULL COMMENT 'Harness traceId，全局唯一',
+    start_time          DATETIME(3)  NOT NULL COMMENT 'Trace 开始时间，与头表分区键一致',
+    tenant_id           VARCHAR(32)  NOT NULL COMMENT '归属租户或 TENANT_UNAFFILIATED',
+    agent_type          VARCHAR(32)  NOT NULL COMMENT 'PATIENT / CARE_COPILOT',
+    status              VARCHAR(16)  NOT NULL COMMENT 'SUCCESS/BLOCKED/DEGRADED/FAILED/ABORTED',
+    PRIMARY KEY (trace_id),
+    KEY idx_obs_lookup_start (start_time),
+    KEY idx_obs_lookup_tenant_start (tenant_id, start_time)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Trace ID 映射（不分区，全局唯一权威）';
+
+CREATE TABLE IF NOT EXISTS obs_agent_trace (
+    start_time          DATETIME(3)  NOT NULL COMMENT '分区键；与 open 的 startedAtMs 对齐',
+    trace_id            VARCHAR(32)  NOT NULL COMMENT 'Harness traceId',
+    execution_id        VARCHAR(64)  NOT NULL COMMENT 'Harness executionId',
+    tenant_id           VARCHAR(32)  NOT NULL COMMENT '归属租户或 TENANT_UNAFFILIATED',
+    org_id              VARCHAR(32)  NULL COMMENT 'Care Copilot 机构；Patient 为空',
+    agent_type          VARCHAR(32)  NOT NULL COMMENT 'PATIENT / CARE_COPILOT',
+    session_id          VARCHAR(32)  NULL COMMENT '会话业务ID',
+    account_id          VARCHAR(32)  NULL COMMENT 'C 端账号；默认列表不返回',
+    people_id           VARCHAR(32)  NULL COMMENT '就诊人；默认列表不返回',
+    staff_id            VARCHAR(32)  NULL COMMENT '员工业务ID',
+    request_summary     VARCHAR(256) NULL COMMENT '脱敏摘要；禁止原文',
+    end_time            DATETIME(3)  NULL COMMENT 'close 时刻',
+    duration_ms         BIGINT       NOT NULL COMMENT '耗时毫秒，供直方图',
+    status              VARCHAR(16)  NOT NULL COMMENT 'SUCCESS/BLOCKED/DEGRADED/FAILED/ABORTED',
+    abort_reason        VARCHAR(64)  NULL COMMENT 'AgentAbortReason 原码',
+    error_code          VARCHAR(64)  NULL COMMENT '终态错误码',
+    error_message       VARCHAR(512) NULL COMMENT '已脱敏错误摘要',
+    detail_sampled      TINYINT      NOT NULL DEFAULT 0 COMMENT '1=明细已采样写入',
+    token_prompt        INT          NULL COMMENT 'prompt 已知合计；未知为 NULL',
+    token_completion    INT          NULL COMMENT 'completion 已知合计；未知为 NULL',
+    token_total         INT          NULL COMMENT 'total 已知合计；未知为 NULL',
+    token_complete      TINYINT      NOT NULL DEFAULT 0 COMMENT '1=Token 完整或本轮无模型调用',
+    model_call_count    INT          NOT NULL DEFAULT 0 COMMENT '收尾时内存计数',
+    tool_call_count     INT          NOT NULL DEFAULT 0 COMMENT '收尾时内存计数',
+    infra_trace_id      VARCHAR(64)  NULL COMMENT '可选 Brave/HTTP trace；读不到则空',
+    PRIMARY KEY (start_time, trace_id),
+    KEY idx_obs_trace_tenant_start_status (tenant_id, start_time, status),
+    KEY idx_obs_trace_agent_start (agent_type, start_time)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Agent Trace 头（全量，按月分区）'
+PARTITION BY RANGE COLUMNS(start_time) (
+    PARTITION p202612 VALUES LESS THAN ('2027-01-01 00:00:00'),
+    PARTITION p202701 VALUES LESS THAN ('2027-02-01 00:00:00'),
+    PARTITION p202702 VALUES LESS THAN ('2027-03-01 00:00:00'),
+    PARTITION p202703 VALUES LESS THAN ('2027-04-01 00:00:00')
+);
+
+CREATE TABLE IF NOT EXISTS obs_agent_span (
+    trace_start_time    DATETIME(3)  NOT NULL COMMENT '分区键；等于 Trace.start_time',
+    trace_id            VARCHAR(32)  NOT NULL COMMENT 'Harness traceId',
+    span_id             VARCHAR(64)  NOT NULL COMMENT '观测侧生成，Trace 内唯一',
+    parent_span_id      VARCHAR(64)  NULL COMMENT '父 Span；根为空',
+    tenant_id           VARCHAR(32)  NOT NULL COMMENT '冗余隔离字段',
+    agent_type          VARCHAR(32)  NOT NULL COMMENT '冗余隔离字段',
+    span_type           VARCHAR(32)  NOT NULL COMMENT 'REQUEST/AUTH/CONTEXT/INTENT/PLAN/REACT/TOOL/FACT/MODEL/GUARD/FINALIZE',
+    span_name           VARCHAR(128) NOT NULL COMMENT '稳定英文名',
+    start_time          DATETIME(3)  NOT NULL COMMENT 'Span 开始',
+    end_time            DATETIME(3)  NULL COMMENT 'Span 结束',
+    duration_ms         BIGINT       NULL COMMENT '耗时毫秒',
+    status              VARCHAR(32)  NOT NULL COMMENT 'Span 状态',
+    input_summary       VARCHAR(256) NULL COMMENT '默认空',
+    output_summary      VARCHAR(256) NULL COMMENT '默认空',
+    error_code          VARCHAR(64)  NULL COMMENT '错误码',
+    error_message       VARCHAR(512) NULL COMMENT '已脱敏摘要',
+    attributes          JSON         NULL COMMENT '白名单键小 JSON；禁止 prompt/reasoning/正文',
+    PRIMARY KEY (trace_start_time, trace_id, span_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Agent Span 明细（按月分区）'
+PARTITION BY RANGE COLUMNS(trace_start_time) (
+    PARTITION p202612 VALUES LESS THAN ('2027-01-01 00:00:00'),
+    PARTITION p202701 VALUES LESS THAN ('2027-02-01 00:00:00'),
+    PARTITION p202702 VALUES LESS THAN ('2027-03-01 00:00:00'),
+    PARTITION p202703 VALUES LESS THAN ('2027-04-01 00:00:00')
+);
+
+CREATE TABLE IF NOT EXISTS obs_model_call (
+    trace_start_time    DATETIME(3)  NOT NULL COMMENT '分区键；等于 Trace.start_time',
+    trace_id            VARCHAR(32)  NOT NULL COMMENT 'Harness traceId',
+    model_call_id       VARCHAR(64)  NOT NULL COMMENT '请求时分配；请求与响应共用',
+    span_id             VARCHAR(64)  NULL COMMENT '关联 Span',
+    provider_code       VARCHAR(64)  NULL COMMENT '非密钥的 provider 名',
+    model_code          VARCHAR(128) NULL COMMENT '模型名字符串',
+    source              VARCHAR(32)  NULL COMMENT 'AgentModelSource',
+    prompt_tokens       INT          NULL COMMENT '未知为 NULL',
+    completion_tokens   INT          NULL COMMENT '未知为 NULL',
+    total_tokens        INT          NULL COMMENT '未知为 NULL',
+    duration_ms         BIGINT       NULL COMMENT '耗时毫秒',
+    status              VARCHAR(32)  NULL COMMENT '调用状态',
+    error_code          VARCHAR(64)  NULL COMMENT '错误码',
+    retry_count         INT          NULL COMMENT '当前无来源时可空',
+    PRIMARY KEY (trace_start_time, trace_id, model_call_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='模型调用明细（按月分区）'
+PARTITION BY RANGE COLUMNS(trace_start_time) (
+    PARTITION p202612 VALUES LESS THAN ('2027-01-01 00:00:00'),
+    PARTITION p202701 VALUES LESS THAN ('2027-02-01 00:00:00'),
+    PARTITION p202702 VALUES LESS THAN ('2027-03-01 00:00:00'),
+    PARTITION p202703 VALUES LESS THAN ('2027-04-01 00:00:00')
+);
+
+CREATE TABLE IF NOT EXISTS obs_tool_call (
+    trace_start_time    DATETIME(3)  NOT NULL COMMENT '分区键；等于 Trace.start_time',
+    trace_id            VARCHAR(32)  NOT NULL COMMENT 'Harness traceId',
+    tool_call_id        VARCHAR(64)  NOT NULL COMMENT 'Trace 内唯一',
+    span_id             VARCHAR(64)  NULL COMMENT '关联 Span',
+    tool_code           VARCHAR(64)  NOT NULL COMMENT '工具编码',
+    tool_name           VARCHAR(128) NULL COMMENT '工具显示名',
+    agent_type          VARCHAR(32)  NOT NULL COMMENT 'PATIENT / CARE_COPILOT',
+    tool_category       VARCHAR(32)  NULL COMMENT 'AgentToolCategory',
+    effect              VARCHAR(32)  NULL COMMENT 'AgentToolEffect',
+    via                 VARCHAR(16)  NULL COMMENT 'DIRECT / MODEL',
+    duration_ms         BIGINT       NULL COMMENT '耗时毫秒',
+    status              VARCHAR(32)  NOT NULL COMMENT 'OK/FAILED/REJECTED/DEDUPED',
+    error_code          VARCHAR(64)  NULL COMMENT '错误码',
+    retry_count         INT          NULL COMMENT '可空',
+    result_chars        INT          NULL COMMENT '只存长度，不存正文',
+    PRIMARY KEY (trace_start_time, trace_id, tool_call_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='工具调用明细（按月分区）'
+PARTITION BY RANGE COLUMNS(trace_start_time) (
+    PARTITION p202612 VALUES LESS THAN ('2027-01-01 00:00:00'),
+    PARTITION p202701 VALUES LESS THAN ('2027-02-01 00:00:00'),
+    PARTITION p202702 VALUES LESS THAN ('2027-03-01 00:00:00'),
+    PARTITION p202703 VALUES LESS THAN ('2027-04-01 00:00:00')
+);
+
+CREATE TABLE IF NOT EXISTS obs_agent_event (
+    trace_start_time    DATETIME(3)  NOT NULL COMMENT '分区键；等于 Trace.start_time',
+    trace_id            VARCHAR(32)  NOT NULL COMMENT 'Harness traceId',
+    event_id            VARCHAR(64)  NOT NULL COMMENT '稳定算法生成，Trace 内唯一',
+    span_id             VARCHAR(64)  NULL COMMENT '可选关联 Span',
+    tenant_id           VARCHAR(32)  NOT NULL COMMENT '冗余隔离字段',
+    agent_type          VARCHAR(32)  NOT NULL COMMENT '冗余隔离字段',
+    event_category      VARCHAR(32)  NOT NULL COMMENT 'SECURITY_BLOCK/PERMISSION_DENY/BUSINESS_DEGRADE/TECHNICAL',
+    event_type          VARCHAR(64)  NOT NULL COMMENT '事件类型名',
+    event_code          VARCHAR(64)  NOT NULL COMMENT '稳定码',
+    event_summary       VARCHAR(512) NULL COMMENT '短原因，已脱敏',
+    event_time          DATETIME(3)  NOT NULL COMMENT '事件时刻',
+    severity            VARCHAR(16)  NOT NULL COMMENT 'INFO/WARN/ERROR',
+    PRIMARY KEY (trace_start_time, trace_id, event_id),
+    KEY idx_obs_event_tenant_category (trace_start_time, tenant_id, event_category)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Agent 事件明细（按月分区）'
+PARTITION BY RANGE COLUMNS(trace_start_time) (
+    PARTITION p202612 VALUES LESS THAN ('2027-01-01 00:00:00'),
+    PARTITION p202701 VALUES LESS THAN ('2027-02-01 00:00:00'),
+    PARTITION p202702 VALUES LESS THAN ('2027-03-01 00:00:00'),
+    PARTITION p202703 VALUES LESS THAN ('2027-04-01 00:00:00')
+);
+
+CREATE TABLE IF NOT EXISTS obs_agent_error (
+    trace_start_time    DATETIME(3)  NOT NULL COMMENT '分区键；等于 Trace.start_time',
+    trace_id            VARCHAR(32)  NOT NULL COMMENT 'Harness traceId',
+    error_id            VARCHAR(64)  NOT NULL COMMENT 'Trace 内唯一；无单独全局唯一索引',
+    span_id             VARCHAR(64)  NULL COMMENT '可选关联 Span',
+    error_type          VARCHAR(32)  NOT NULL COMMENT 'A6 Kind 或 MODEL/TOOL',
+    error_code          VARCHAR(64)  NULL COMMENT '错误码',
+    error_message       VARCHAR(512) NULL COMMENT '已脱敏 message',
+    stack_summary       VARCHAR(2000) NULL COMMENT '默认不写；最多约 20 行裁剪摘要',
+    occurred_at         DATETIME(3)  NOT NULL COMMENT '发生时刻',
+    PRIMARY KEY (trace_start_time, trace_id, error_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Agent 错误明细（按月分区）'
+PARTITION BY RANGE COLUMNS(trace_start_time) (
+    PARTITION p202612 VALUES LESS THAN ('2027-01-01 00:00:00'),
+    PARTITION p202701 VALUES LESS THAN ('2027-02-01 00:00:00'),
+    PARTITION p202702 VALUES LESS THAN ('2027-03-01 00:00:00'),
+    PARTITION p202703 VALUES LESS THAN ('2027-04-01 00:00:00')
+);
+
+CREATE TABLE IF NOT EXISTS obs_trace_hourly (
+    bucket_start            DATETIME(3)  NOT NULL COMMENT '小时桶起点；分区键',
+    tenant_id               VARCHAR(32)  NOT NULL COMMENT '归属租户或 TENANT_UNAFFILIATED',
+    agent_type              VARCHAR(32)  NOT NULL COMMENT 'PATIENT / CARE_COPILOT',
+    request_count           BIGINT       NOT NULL DEFAULT 0 COMMENT '请求总量',
+    success_count           BIGINT       NOT NULL DEFAULT 0 COMMENT 'SUCCESS',
+    failed_count            BIGINT       NOT NULL DEFAULT 0 COMMENT 'FAILED',
+    blocked_count           BIGINT       NOT NULL DEFAULT 0 COMMENT 'BLOCKED',
+    degraded_count          BIGINT       NOT NULL DEFAULT 0 COMMENT 'DEGRADED',
+    aborted_count           BIGINT       NOT NULL DEFAULT 0 COMMENT 'ABORTED',
+    duration_sum_ms         BIGINT       NOT NULL DEFAULT 0 COMMENT '全量 duration 之和',
+    token_prompt_sum        BIGINT       NOT NULL DEFAULT 0 COMMENT '已知 prompt 合计',
+    token_completion_sum    BIGINT       NOT NULL DEFAULT 0 COMMENT '已知 completion 合计',
+    token_total_sum         BIGINT       NOT NULL DEFAULT 0 COMMENT '已知 total 合计',
+    token_incomplete_count  BIGINT       NOT NULL DEFAULT 0 COMMENT 'Token 不完整的请求数',
+    hist_le_100             BIGINT       NOT NULL DEFAULT 0 COMMENT 'duration_ms <= 100',
+    hist_le_300             BIGINT       NOT NULL DEFAULT 0 COMMENT 'duration_ms <= 300',
+    hist_le_1000            BIGINT       NOT NULL DEFAULT 0 COMMENT 'duration_ms <= 1000',
+    hist_le_3000            BIGINT       NOT NULL DEFAULT 0 COMMENT 'duration_ms <= 3000',
+    hist_le_10000           BIGINT       NOT NULL DEFAULT 0 COMMENT 'duration_ms <= 10000',
+    hist_le_30000           BIGINT       NOT NULL DEFAULT 0 COMMENT 'duration_ms <= 30000',
+    hist_le_60000           BIGINT       NOT NULL DEFAULT 0 COMMENT 'duration_ms <= 60000',
+    hist_gt_60000           BIGINT       NOT NULL DEFAULT 0 COMMENT 'duration_ms > 60000',
+    PRIMARY KEY (bucket_start, tenant_id, agent_type)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Trace 小时汇总（无 dropped_core 列；按月分区）'
+PARTITION BY RANGE COLUMNS(bucket_start) (
+    PARTITION p202612 VALUES LESS THAN ('2027-01-01 00:00:00'),
+    PARTITION p202701 VALUES LESS THAN ('2027-02-01 00:00:00'),
+    PARTITION p202702 VALUES LESS THAN ('2027-03-01 00:00:00'),
+    PARTITION p202703 VALUES LESS THAN ('2027-04-01 00:00:00')
+);
+
+CREATE TABLE IF NOT EXISTS obs_setting (
+    setting_key         VARCHAR(128) NOT NULL COMMENT '配置键',
+    setting_value       VARCHAR(1024) NULL COMMENT '配置值；不含密钥原文',
+    description         VARCHAR(256) NULL COMMENT '说明',
+    gmt_modified        DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '修改时间',
+    PRIMARY KEY (setting_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='观测配置（不分区；变更另写 audit_log）';
+
+-- Agent 全链路节点 I/O（与 CompletenessLedger 解耦；大载荷独立表）
+CREATE TABLE IF NOT EXISTS obs_agent_stage_io (
+    trace_start_time    DATETIME(3)  NOT NULL COMMENT '分区键；对齐 Trace.start_time',
+    trace_id            VARCHAR(32)  NOT NULL COMMENT 'Harness traceId',
+    span_id             VARCHAR(64)  NOT NULL COMMENT '节点 spanId',
+    parent_span_id      VARCHAR(64)  NULL COMMENT '父节点',
+    tenant_id           VARCHAR(32)  NOT NULL COMMENT '冗余隔离',
+    agent_type          VARCHAR(32)  NOT NULL COMMENT 'PATIENT / CARE_COPILOT',
+    stage               VARCHAR(32)  NOT NULL COMMENT 'INPUT/PLANNER/.../OUTPUT',
+    status              VARCHAR(32)  NOT NULL COMMENT 'OK/FAIL/ERROR/SKIPPED/...',
+    reason_code         VARCHAR(64)  NULL COMMENT '决策或失败码',
+    started_at          DATETIME(3)  NOT NULL,
+    finished_at         DATETIME(3)  NULL,
+    duration_ms         BIGINT       NULL,
+    payload_type        VARCHAR(64)  NOT NULL DEFAULT 'stage-io/json',
+    payload_version     VARCHAR(16)  NOT NULL DEFAULT 'v1',
+    sensitivity_level   VARCHAR(32)  NOT NULL DEFAULT 'INTERNAL',
+    redaction_status    VARCHAR(32)  NOT NULL DEFAULT 'UNKNOWN',
+    capture_status      VARCHAR(32)  NOT NULL DEFAULT 'CAPTURED',
+    input_summary       VARCHAR(256) NULL,
+    output_summary      VARCHAR(256) NULL,
+    input_payload       MEDIUMTEXT   NULL COMMENT '脱敏/完整 JSON；OFF 不写',
+    output_payload      MEDIUMTEXT   NULL,
+    attributes          JSON         NULL,
+    PRIMARY KEY (trace_start_time, trace_id, span_id),
+    KEY idx_stage_io_trace (trace_start_time, trace_id, started_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Agent 节点真实 I/O（按月分区）'
+PARTITION BY RANGE COLUMNS(trace_start_time) (
+    PARTITION p202612 VALUES LESS THAN ('2027-01-01 00:00:00'),
+    PARTITION p202701 VALUES LESS THAN ('2027-02-01 00:00:00'),
+    PARTITION p202702 VALUES LESS THAN ('2027-03-01 00:00:00'),
+    PARTITION p202703 VALUES LESS THAN ('2027-04-01 00:00:00')
+);

@@ -23,6 +23,10 @@ public class JobCatalog {
     public static final String MEDICATION_REMIND = "MEDICATION_REMIND";
     public static final String ASSESSMENT_RECOMPUTE = "ASSESSMENT_RECOMPUTE";
     public static final String ASSESSMENT_DAILY_SWEEP = "ASSESSMENT_DAILY_SWEEP";
+    /** 观测：补齐未来分区（默认关闭，需 Ops 显式启用；不自动跑破坏性 SQL）。 */
+    public static final String OBS_PARTITION_ENSURE = "OBS_PARTITION_ENSURE";
+    /** 观测：到期整月 DROP + Lookup 同步删除（默认关闭）。 */
+    public static final String OBS_PARTITION_PURGE = "OBS_PARTITION_PURGE";
 
     private static final List<JobCatalogSpec> SPECS = List.of(
             new JobCatalogSpec(
@@ -102,7 +106,21 @@ public class JobCatalog {
                     "疾病评估每日全量",
                     "凌晨对在管患者全量重算一次，处理年龄变化、数据窗口过期等不随录入变化的情况",
                     "0 40 2 * * *",
-                    "{\"batchSize\":500}"));
+                    "{\"batchSize\":500}"),
+            new JobCatalogSpec(
+                    OBS_PARTITION_ENSURE,
+                    "观测分区创建",
+                    "为 obs_* 分区表补齐当前月起至少提前 3 个自然月的分区；不建 MAXVALUE；默认关闭",
+                    "0 20 3 * * *",
+                    "{}",
+                    false),
+            new JobCatalogSpec(
+                    OBS_PARTITION_PURGE,
+                    "观测分区清理",
+                    "按 v0.2.2 保留期整月 DROP 到期分区，并同步删除同月 obs_trace_lookup；默认关闭",
+                    "0 40 3 * * *",
+                    "{}",
+                    false));
 
     private final Map<String, JobCatalogSpec> byCode =
             SPECS.stream().collect(Collectors.toUnmodifiableMap(JobCatalogSpec::jobCode, Function.identity()));

@@ -32,6 +32,7 @@ Thumbs.db
 .env
 .env.*
 !.env.example
+!.env.perf.example
 *.pem
 *.key
 
@@ -56,6 +57,7 @@ data/
 
 # Docker deploy artifacts
 deploy/docker/release/
+deploy/docker/data-perf/
 deploy/docker/certs/
 
 # Local agent / tooling

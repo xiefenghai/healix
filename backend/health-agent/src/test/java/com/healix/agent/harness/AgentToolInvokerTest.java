@@ -190,7 +190,12 @@ class AgentToolInvokerTest {
         HealthUnderstandingService understandingService = org.mockito.Mockito.mock(HealthUnderstandingService.class);
         org.mockito.Mockito.when(understandingService.understand(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.nullable(String.class), org.mockito.ArgumentMatchers.any()))
                 .thenAnswer(inv -> HealthUnderstandingFixtures.forMessage(inv.getArgument(0)));
-        PatientReActRunner patient = new PatientReActRunner(runnerInvoker, patientAgent, understandingService);
+        PatientReActRunner patient = new PatientReActRunner(
+                runnerInvoker,
+                patientAgent,
+                understandingService,
+                new com.healix.agent.assistant.evidence.FallbackAnswerBuilder(),
+                true);
         AgentExecutionContext ctx = open(AgentTypeEnum.PATIENT, "p1", false, AgentExecutionBudget.forPatient());
         ctx.replaceAllowedTools(Set.of(), Set.of());
         when(runnerInvoker.invokeDirect("getPlanAndGoals")).thenReturn("plan");

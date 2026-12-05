@@ -79,6 +79,10 @@ healix:
     # C 端新助手（/api/c/v1/me/assistant）；旧 /agent/chat 不受此项关闭影响
     patient-enabled: ${AGENT_PATIENT_ASSISTANT_ENABLED:true}
     patient-daily-cap: ${AGENT_PATIENT_DAILY_CAP:20}
+    # D4：EvidenceSet 门闩 + authorizedFacts 注入；默认 true 与 P0 常开兼容；false 热关断需重启生效
+    patient:
+      evidence-set:
+        enabled: ${AGENT_PATIENT_EVIDENCE_SET_ENABLED:true}
     harness:
       # A5 预算强制默认关；A7 断开拦截默认开（设 false 可回滚）
       enforce: ${AGENT_HARNESS_ENFORCE:false}
@@ -114,6 +118,24 @@ healix:
   storage:
     local:
       dir: ${HEALIX_STORAGE_DIR:./data/objects}
+  # AI 链路观测：默认关闭；关闭时不创建观测连接池。开启后使用独立池，不占用业务连接。
+  obs:
+    enabled: ${HEALIX_OBS_ENABLED:false}
+    # D13：成功明细 Bounded Full Attempt；与 enabled 独立；默认 OFF；生产勿开
+    success-detail:
+      bounded-full-attempt: ${HEALIX_OBS_SUCCESS_DETAIL_BOUNDED_FULL_ATTEMPT:false}
+    # Agent 节点 I/O 可视化：与 D13/Completeness 正交；Trace 创建钉扎
+    stage-io:
+      enabled: ${HEALIX_OBS_STAGE_IO_ENABLED:true}
+      capture-level: ${HEALIX_OBS_STAGE_IO_LEVEL:OFF}
+    datasource:
+      url: ${HEALIX_OBS_JDBC_URL:${spring.datasource.url}}
+      username: ${HEALIX_OBS_JDBC_USERNAME:${spring.datasource.username}}
+      password: ${HEALIX_OBS_JDBC_PASSWORD:${spring.datasource.password}}
+      driver-class-name: ${HEALIX_OBS_JDBC_DRIVER:com.mysql.cj.jdbc.Driver}
+      maximum-pool-size: 2
+      connection-timeout-ms: 200
+      statement-timeout-ms: 1000
 
 logging:
   level:

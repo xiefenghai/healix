@@ -108,6 +108,9 @@ class PatientAssistantFacadeBusinessExceptionSseTest {
                 llmClient,
                 aiUsageGuard,
                 patientReActRunner,
+                new com.healix.agent.assistant.evidence.PatientReplyFinalizer(
+                        new com.healix.agent.assistant.evidence.EvidenceValidator(),
+                        new com.healix.agent.assistant.evidence.FallbackAnswerBuilder()),
                 new AgentToolPolicy(new AgentToolRegistry(harness), harness),
                 harness);
         ReflectionTestUtils.setField(facade, "patientEnabled", true);

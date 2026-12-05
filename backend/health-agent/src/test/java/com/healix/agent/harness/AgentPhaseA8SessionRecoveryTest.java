@@ -278,6 +278,9 @@ class AgentPhaseA8SessionRecoveryTest {
                 .thenReturn(new PatientReActRunner.RunResult(
                         "根据已读取的体征，血压大致平稳。",
                         sheet,
+                        null,
+                        false,
+                        com.healix.agent.assistant.evidence.DraftOrigin.DETERMINISTIC,
                         false,
                         List.of("getVitalTrends"),
                         AssistantIntentEnum.STATUS,
@@ -416,6 +419,9 @@ class AgentPhaseA8SessionRecoveryTest {
                 llmClient,
                 aiUsageGuard,
                 react,
+                new com.healix.agent.assistant.evidence.PatientReplyFinalizer(
+                        new com.healix.agent.assistant.evidence.EvidenceValidator(),
+                        new com.healix.agent.assistant.evidence.FallbackAnswerBuilder()),
                 new AgentToolPolicy(new AgentToolRegistry(harness), harness),
                 harness);
         ReflectionTestUtils.setField(facade, "patientEnabled", true);

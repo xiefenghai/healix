@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import { getAud, getCurrentOrgId, getEntry, getToken, hasRole } from '../shared/http'
+import { getAud, getCurrentOrgId, getEntry, getOpsRole, getToken, hasRole } from '../shared/http'
 
 /**
  * B/Ops 路由。
@@ -27,6 +27,46 @@ const router = createRouter({
         { path: 'jobs', component: () => import('../portals/ops/PlatformJobsView.vue') },
         { path: 'patients', component: () => import('../portals/ops/PatientSearchView.vue') },
         { path: 'security', component: () => import('../shared/SecuritySettingsView.vue') },
+        {
+          path: 'ai-obs/overview',
+          component: () => import('../portals/ops/ai-obs/AiObsOverviewView.vue'),
+          meta: { opsRole: 'SUPER_ADMIN' },
+        },
+        {
+          path: 'ai-obs/traces',
+          component: () => import('../portals/ops/ai-obs/AiObsTracesView.vue'),
+          meta: { opsRole: 'SUPER_ADMIN' },
+        },
+        {
+          path: 'ai-obs/traces/:traceId',
+          component: () => import('../portals/ops/ai-obs/AiObsTraceDetailView.vue'),
+          meta: { opsRole: 'SUPER_ADMIN' },
+        },
+        {
+          path: 'ai-obs/agents',
+          component: () => import('../portals/ops/ai-obs/AiObsAgentsView.vue'),
+          meta: { opsRole: 'SUPER_ADMIN' },
+        },
+        {
+          path: 'ai-obs/tools',
+          component: () => import('../portals/ops/ai-obs/AiObsToolsView.vue'),
+          meta: { opsRole: 'SUPER_ADMIN' },
+        },
+        {
+          path: 'ai-obs/models',
+          component: () => import('../portals/ops/ai-obs/AiObsModelsView.vue'),
+          meta: { opsRole: 'SUPER_ADMIN' },
+        },
+        {
+          path: 'ai-obs/guards',
+          component: () => import('../portals/ops/ai-obs/AiObsGuardsView.vue'),
+          meta: { opsRole: 'SUPER_ADMIN' },
+        },
+        {
+          path: 'ai-obs/settings',
+          component: () => import('../portals/ops/ai-obs/AiObsSettingsView.vue'),
+          meta: { opsRole: 'SUPER_ADMIN' },
+        },
       ],
     },
     {
@@ -42,6 +82,11 @@ const router = createRouter({
           component: () => import('../portals/tenant/TenantFollowupScheduleView.vue'),
         },
         { path: 'patient-merge', component: () => import('../portals/tenant/TenantPatientMergeView.vue') },
+        {
+          path: 'ai-usage',
+          component: () => import('../portals/tenant/TenantAiUsageView.vue'),
+          meta: { role: 'TENANT_ADMIN' },
+        },
         { path: 'security', component: () => import('../shared/SecuritySettingsView.vue') },
       ],
     },
@@ -226,6 +271,9 @@ router.beforeEach((to) => {
 
   const needRole = to.meta.role as string | undefined
   if (needRole && !hasRole(needRole)) return { path: '/entry' }
+
+  const needOpsRole = to.meta.opsRole as string | undefined
+  if (needOpsRole && getOpsRole() !== needOpsRole) return { path: '/ops/tenants' }
 
   if (to.meta.requireOrg && !getCurrentOrgId()) {
     return { path: '/workspace/orgs' }

@@ -1,5 +1,8 @@
 package com.healix.agent.assistant;
 
+import com.healix.agent.assistant.evidence.DraftOrigin;
+import com.healix.agent.assistant.evidence.PatientReplyFinalizer;
+import com.healix.agent.assistant.evidence.TurnIdentity;
 import com.healix.agent.assistant.model.AssistantFactSheet;
 import com.healix.agent.assistant.react.PatientReActRunner;
 import com.healix.agent.harness.AgentAbortReason;
@@ -12,6 +15,10 @@ import com.healix.agent.harness.AgentHarnessProperties;
 import com.healix.agent.harness.AgentToolPolicy;
 import com.healix.agent.harness.AgentToolSnapshot;
 import com.healix.agent.llm.LlmClient;
+import com.healix.agent.observation.stageio.AgentStage;
+import com.healix.agent.observation.stageio.AgentStageIo;
+import com.healix.agent.observation.stageio.StageIoPayloads;
+import com.healix.agent.observation.stageio.StageIoStatus;
 import com.healix.agent.support.AiUsageGuard;
 import com.healix.common.exception.BusinessException;
 import com.healix.core.agent.enums.AgentTypeEnum;
@@ -81,6 +88,7 @@ public class PatientAssistantFacade {
     private final LlmClient llmClient;
     private final AiUsageGuard aiUsageGuard;
     private final PatientReActRunner patientReActRunner;
+    private final PatientReplyFinalizer patientReplyFinalizer;
     private final AgentToolPolicy toolPolicy;
     private final AgentHarnessProperties harnessProperties;
 
@@ -258,6 +266,8 @@ public class PatientAssistantFacade {
             execBuilder.clientCloseReason(closeReason);
         }
         AgentExecutionContext exec = AgentExecutionContext.open(execBuilder);
+        AgentStageIo.pinLevelForCurrentTrace();
+        List<Map<String, Object>> sseEvents = new ArrayList<>();
         if (onExecutionOpened != null) {
             try {
                 onExecutionOpened.accept(exec.executionId());
@@ -266,8 +276,27 @@ public class PatientAssistantFacade {
             }
         }
         if (sse != null) {
-            exec.attachProgressEmitter(text -> emit(sse, "progress", Map.of("text", text == null ? "" : text)));
+            exec.attachProgressEmitter(text -> emit(sse, "progress", Map.of("text", text == null ? "" : text), sseEvents));
         }
+        AgentStageIo.record(
+                AgentStage.INPUT,
+                StageIoPayloads.mapOf(
+                        "userContent", content,
+                        "sessionId", session.getId(),
+                        "accountId", cmd.accountId(),
+                        "peopleId", cmd.peopleId(),
+                        "tenantId", cmd.tenantId(),
+                        "inCare", inCare,
+                        "topic", cmd.topic(),
+                        "channel", sse == null ? "SYNC" : "SSE",
+                        "traceId", exec.traceId(),
+                        "executionId", exec.executionId()),
+                StageIoPayloads.mapOf("accepted", true),
+                StageIoStatus.OK,
+                null,
+                started,
+                null,
+                Map.of());
         // open 之后任何出口都 close，避免公共线程池复用时 ThreadLocal / 登记表残留
         try {
             AgentToolSnapshot snapshot = toolPolicy.resolve(
@@ -299,8 +328,9 @@ public class PatientAssistantFacade {
                         null,
                         (int) (System.currentTimeMillis() - started));
                 MessageDto asst = conversationService.toMessageDto(finished, inCare);
-                emit(sse, "replace", Map.of("text", blocked.fixedReply()));
-                emitDone(sse, asst);
+                emit(sse, "replace", Map.of("text", blocked.fixedReply()), sseEvents);
+                emitDone(sse, asst, sseEvents);
+                captureOutput(asst, sse == null ? "SYNC" : "SSE", sseEvents, started, "INPUT_BLOCK");
                 closePatientExecution(exec, AgentAbortReason.EARLY_RETURN, blocked.kind().name());
                 return Map.of(
                         "userMessage", conversationService.toMessageDto(turn.userMessage(), inCare),
@@ -353,35 +383,46 @@ public class PatientAssistantFacade {
                         content,
                         cmd.topic(),
                         llmHistory,
-                        text -> emit(sse, "progress", Map.of("text", text == null ? "" : text)));
+                        text -> emit(sse, "progress", Map.of("text", text == null ? "" : text), sseEvents));
                 draft = react.draft();
                 sheet = react.sheet();
                 modelUsed = react.modelUsed();
                 intent = react.weakIntent() == null ? AssistantIntentEnum.CHITCHAT : react.weakIntent();
                 toolTrace = react.toolTrace() == null ? List.of() : react.toolTrace();
 
-                // 仅禁词 / SafetyValidator；不再做 ARR / 数字接地 / soft prove / GroundingFallback
+                // Guard →（适用时）Validator → 同一 FinalReply（同步 = SSE）
                 AssistantReplyGuard.Result guarded =
                         replyGuard.validate(cmd.tenantId(), cmd.peopleId(), draft, sheet);
-                safetyAction = guarded.safetyAction();
-                if (guarded.outcome() == AssistantReplyGuard.Outcome.PHRASE_BLOCK) {
-                    // 能力说明被禁词误伤时，回落正面清单，绝不展示用药拒答套话
-                    if (intent == AssistantIntentEnum.CAPABILITY
-                            || toolTrace.contains("listCapabilities")) {
-                        status = AiMessageStatusEnum.COMPLETED;
-                        intent = AssistantIntentEnum.CAPABILITY;
-                        finalText = capabilityFallback(inCare);
-                        safetyAction = AssistantConstants.SAFETY_NONE;
-                    } else {
-                        status = AiMessageStatusEnum.BLOCKED;
-                        finalText = guarded.text();
-                    }
-                    emit(sse, "replace", Map.of("text", finalText));
-                } else {
-                    status = AiMessageStatusEnum.COMPLETED;
-                    finalText = guarded.text() == null ? "" : guarded.text();
-                    emit(sse, "replace", Map.of("text", finalText));
+                boolean capabilityOverride = guarded.outcome() == AssistantReplyGuard.Outcome.PHRASE_BLOCK
+                        && (intent == AssistantIntentEnum.CAPABILITY
+                                || toolTrace.contains("listCapabilities"));
+                if (capabilityOverride) {
+                    intent = AssistantIntentEnum.CAPABILITY;
                 }
+                TurnIdentity currentIdentity = new TurnIdentity(
+                        cmd.accountId(),
+                        cmd.peopleId(),
+                        cmd.tenantId(),
+                        AgentExecutionContext.current() == null
+                                ? ""
+                                : AgentExecutionContext.current().executionId());
+                PatientReplyFinalizer.FinalReply finalized = patientReplyFinalizer.finalizePatientReply(
+                        react,
+                        currentIdentity,
+                        guarded,
+                        capabilityOverride,
+                        capabilityFallback(inCare));
+                status = finalized.status();
+                finalText = finalized.text() == null ? "" : finalized.text();
+                safetyAction = finalized.safetyAction();
+                modelUsed = finalized.modelUsed();
+                emit(sse, "replace", Map.of("text", finalText), sseEvents);
+                log.info(
+                        "patient-assistant finalize session={} evidenceOutcome={} draftOrigin={} degradedFromModel={}",
+                        session.getId(),
+                        finalized.evidenceOutcome(),
+                        finalized.draftOrigin() == null ? DraftOrigin.DETERMINISTIC : finalized.draftOrigin(),
+                        finalized.degradedFromModel());
                 if (!toolTrace.isEmpty()) {
                     log.info(
                             "patient-assistant tools session={} peopleId={} tools={}",
@@ -400,7 +441,7 @@ public class PatientAssistantFacade {
                         "code",
                         errorCode,
                         "message",
-                        AgentErrors.abortUserTextPatient(abort.reason())));
+                        AgentErrors.abortUserTextPatient(abort.reason())), sseEvents);
                 draft = null;
             } catch (BusinessException ex) {
                 // 统一设 FAILED 并进入下方收尾；流式发一次安全 error 且不 throw；同步收尾后再 throw
@@ -409,7 +450,7 @@ public class PatientAssistantFacade {
                 errorCode = String.valueOf(ex.getCode());
                 draft = null;
                 if (sse != null) {
-                    emit(sse, "error", Map.of("code", errorCode, "message", AgentErrors.userText(ex, "助手")));
+                    emit(sse, "error", Map.of("code", errorCode, "message", AgentErrors.userText(ex, "助手")), sseEvents);
                 } else {
                     syncBusinessRethrow = ex;
                 }
@@ -430,7 +471,7 @@ public class PatientAssistantFacade {
                 status = AiMessageStatusEnum.FAILED;
                 finalText = "";
                 errorCode = "LLM_ERROR";
-                emit(sse, "error", Map.of("code", "LLM_ERROR", "message", AgentErrors.PATIENT_UNAVAILABLE));
+                emit(sse, "error", Map.of("code", "LLM_ERROR", "message", AgentErrors.PATIENT_UNAVAILABLE), sseEvents);
                 draft = null;
             }
 
@@ -461,8 +502,9 @@ public class PatientAssistantFacade {
 
             MessageDto asst = conversationService.toMessageDto(finished, inCare);
             if (status != AiMessageStatusEnum.FAILED) {
-                emitDone(sse, asst);
+                emitDone(sse, asst, sseEvents);
             }
+            captureOutput(asst, sse == null ? "SYNC" : "SSE", sseEvents, started, errorCode);
             closePatientExecution(
                     exec,
                     status == AiMessageStatusEnum.FAILED ? AgentAbortReason.FAILED : AgentAbortReason.COMPLETED,
@@ -480,6 +522,7 @@ public class PatientAssistantFacade {
             if (!exec.isClosed()) {
                 closePatientExecution(exec, AgentAbortReason.FAILED, null);
             }
+            AgentStageIo.clearPin(exec.traceId());
         }
     }
 
@@ -573,12 +616,23 @@ public class PatientAssistantFacade {
     }
 
     private static void emit(Consumer<Map<String, Object>> sse, String event, Map<String, Object> data) {
-        if (sse == null) {
-            return;
-        }
+        emit(sse, event, data, null);
+    }
+
+    private static void emit(
+            Consumer<Map<String, Object>> sse,
+            String event,
+            Map<String, Object> data,
+            List<Map<String, Object>> sseEvents) {
         Map<String, Object> envelope = new LinkedHashMap<>();
         envelope.put("event", event);
         envelope.put("data", data);
+        if (sseEvents != null) {
+            sseEvents.add(Map.copyOf(envelope));
+        }
+        if (sse == null) {
+            return;
+        }
         try {
             sse.accept(envelope);
         } catch (Exception ignored) {
@@ -587,12 +641,42 @@ public class PatientAssistantFacade {
     }
 
     private static void emitDone(Consumer<Map<String, Object>> sse, MessageDto asst) {
+        emitDone(sse, asst, null);
+    }
+
+    private static void emitDone(
+            Consumer<Map<String, Object>> sse, MessageDto asst, List<Map<String, Object>> sseEvents) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("content", asst.content());
         payload.put("status", asst.status());
         payload.put("intent", asst.intent());
         payload.put("actions", asst.actions() == null ? List.of() : asst.actions());
-        emit(sse, "done", payload);
+        emit(sse, "done", payload, sseEvents);
+    }
+
+    private static void captureOutput(
+            MessageDto asst,
+            String channel,
+            List<Map<String, Object>> sseEvents,
+            long startedAtMs,
+            String reasonCode) {
+        AgentStageIo.record(
+                AgentStage.OUTPUT,
+                StageIoPayloads.mapOf("channel", channel, "sseEventCount", sseEvents == null ? 0 : sseEvents.size()),
+                StageIoPayloads.mapOf(
+                        "finalUserVisibleText", asst == null ? null : asst.content(),
+                        "status", asst == null ? null : asst.status(),
+                        "intent", asst == null ? null : asst.intent(),
+                        "httpResponseShape",
+                        StageIoPayloads.mapOf(
+                                "assistantMessage.content", asst == null ? null : asst.content(),
+                                "assistantMessage.status", asst == null ? null : asst.status()),
+                        "sseEvents", sseEvents == null ? List.of() : List.copyOf(sseEvents)),
+                StageIoStatus.OK,
+                reasonCode,
+                startedAtMs,
+                null,
+                Map.of());
     }
 
     private interface SupplierEx<T> {

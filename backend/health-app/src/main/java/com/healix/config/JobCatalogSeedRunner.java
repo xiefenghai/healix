@@ -41,7 +41,7 @@ public class JobCatalogSeedRunner implements ApplicationRunner {
             row.setDisplayName(spec.displayName());
             row.setCronExpr(cron);
             row.setTimezone(JobCronSupport.ZONE.getId());
-            row.setEnabled(1);
+            row.setEnabled(spec.seedEnabled() ? 1 : 0);
             row.setParamsJson(spec.defaultParamsJson());
             row.setNextFireAt(JobCronSupport.nextFutureFire(cron));
             EntityMeta.onCreate(row);

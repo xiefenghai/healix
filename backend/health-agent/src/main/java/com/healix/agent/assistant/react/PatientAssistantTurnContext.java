@@ -1,9 +1,12 @@
 package com.healix.agent.assistant.react;
 
 import com.healix.agent.assistant.ToolCallFactContribution;
+import com.healix.agent.assistant.evidence.EvidenceSet;
+import com.healix.agent.assistant.evidence.TurnIdentity;
 import com.healix.agent.assistant.model.AssistantFactSheet;
 import com.healix.agent.assistant.planning.HealthDataRequirementPlan;
 import com.healix.agent.assistant.planning.HealthUnderstanding;
+import com.healix.agent.harness.AgentExecutionContext;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -14,6 +17,8 @@ import org.springframework.util.StringUtils;
 
 /**
  * C 端助手单轮 ThreadLocal：供 {@code @Tool} 读取身份，并累积事实表 / 工具轨迹 / B3 调用级贡献供接地与审计。
+ *
+ * <p>P0：可挂载本轮 {@link EvidenceSet}；随 {@link #close()} 销毁，禁止跨 Turn 复用。
  */
 @Slf4j
 public final class PatientAssistantTurnContext {
@@ -35,6 +40,8 @@ public final class PatientAssistantTurnContext {
     private HealthDataRequirementPlan requirementPlan;
     /** 本轮唯一模型理解结果（Planner 与 ARR 共享）。 */
     private HealthUnderstanding understanding;
+    /** P0：本轮授权事实视图；仅当前 Turn 有效。 */
+    private EvidenceSet evidenceSet;
 
     private PatientAssistantTurnContext(
             String accountId,
@@ -69,6 +76,10 @@ public final class PatientAssistantTurnContext {
     }
 
     public static void close() {
+        PatientAssistantTurnContext ctx = HOLDER.get();
+        if (ctx != null) {
+            ctx.evidenceSet = null;
+        }
         HOLDER.remove();
     }
 
@@ -122,6 +133,70 @@ public final class PatientAssistantTurnContext {
 
     public void setUnderstanding(HealthUnderstanding understanding) {
         this.understanding = understanding;
+    }
+
+    /**
+     * 当前 Turn 身份（供 EvidenceSet 构建与使用前再比对）。
+     *
+     * <p>executionId 取自已打开的 {@link AgentExecutionContext}；缺失时为空串，matchesStrict 将 fail closed。
+     */
+    public TurnIdentity turnIdentity() {
+        String execId = "";
+        AgentExecutionContext exec = AgentExecutionContext.current();
+        if (exec != null && StringUtils.hasText(exec.executionId())) {
+            execId = exec.executionId();
+        }
+        return new TurnIdentity(accountId, peopleId, tenantId, execId);
+    }
+
+    public TurnIdentity turnIdentity(String executionId) {
+        return new TurnIdentity(accountId, peopleId, tenantId, executionId);
+    }
+
+    /**
+     * 挂载本轮 EvidenceSet。身份必须与当前 Turn 严格一致，否则拒绝并清空。
+     *
+     * @return 是否挂载成功
+     */
+    public boolean attachEvidenceSet(EvidenceSet set) {
+        if (set == null) {
+            this.evidenceSet = null;
+            return false;
+        }
+        TurnIdentity current = turnIdentity();
+        if (!current.isComplete() || !set.matchesTurn(current)) {
+            log.warn(
+                    "EvidenceSet rejected reason=IDENTITY_MISMATCH peopleId={} setPeopleId={} currentComplete={}",
+                    peopleId,
+                    set.identity() == null ? null : set.identity().peopleId(),
+                    current.isComplete());
+            this.evidenceSet = null;
+            return false;
+        }
+        this.evidenceSet = set;
+        return true;
+    }
+
+    public EvidenceSet evidenceSet() {
+        return evidenceSet;
+    }
+
+    /** 读取前再确认身份；不一致则返回 null 并清除残留。 */
+    public EvidenceSet requireEvidenceSetMatchingTurn() {
+        if (evidenceSet == null) {
+            return null;
+        }
+        TurnIdentity current = turnIdentity();
+        if (!current.isComplete() || !evidenceSet.matchesTurn(current)) {
+            log.warn("EvidenceSet cleared reason=IDENTITY_MISMATCH_ON_READ peopleId={}", peopleId);
+            evidenceSet = null;
+            return null;
+        }
+        return evidenceSet;
+    }
+
+    public void clearEvidenceSet() {
+        this.evidenceSet = null;
     }
 
     public AssistantFactSheet sheet() {
