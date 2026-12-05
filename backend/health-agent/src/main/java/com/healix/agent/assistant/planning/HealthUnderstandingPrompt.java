@@ -32,7 +32,7 @@ public final class HealthUnderstandingPrompt {
             5) 省略追问、指代不清、身体怎么样等模糊问 → clarificationRequired=true，intentKind=UNKNOWN。
             6) 能力清单 → CAPABILITIES；服务状态 → SERVICE。
             7) 饮食明细/评估/报告等系统未支持面 → facets 含 UNSUPPORTED，并 clarificationRequired 按需为 true。
-            8) 诊断、改药、因果归因意图 → UNKNOWN + clarificationRequired=true，不要输出业务测量需求冒充可答。
+            8) 疾病判断、改药、因果归因意图 → UNKNOWN + clarificationRequired=true，不要输出业务测量需求冒充可答。
             9) 非健康闲聊 → UNKNOWN。
             10) 不得输出 peopleId、tenantId、inCare、权限或任何数据库范围字段。
             11) 不得发明系统没有的 Tool 名；指定日期查询意图可写入 clarificationReason 说明，但仍用现有 TREND/CURRENT 等枚举。
