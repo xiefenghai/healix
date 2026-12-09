@@ -873,7 +873,7 @@ defineExpose({
                 <div v-else key="import" class="import-body">
                   <section class="import-panel import-main">
                     <h3>输入患者信息，AI 自动匹配问卷字段</h3>
-                    <p class="import-lead">粘贴病历摘要、检验单或面谈记录，AI 自动结构化提取</p>
+                    <p class="import-lead">粘贴健康摘要、检验单或面谈记录，AI 自动结构化提取</p>
                     <div class="import-box-wrap">
                       <textarea
                         v-model="importText"
