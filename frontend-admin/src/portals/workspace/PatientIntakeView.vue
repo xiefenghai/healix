@@ -404,18 +404,6 @@ function fieldSourceLine(field: string): string {
   return `来源：${prov.label}`
 }
 
-function fieldSourceHint(field: string): string {
-  if (fieldConfirmStatus(field) === 'pending') return '请确认是否正确'
-  const prov = fieldProvenance(field)
-  if (!prov) return ''
-  if (prov.staffEdited) return '健管师已修改'
-  if (prov.kind === 'ARCHIVE') return '档案预填'
-  if (prov.kind === 'PATIENT') return '患者提交'
-  if (prov.kind === 'STAFF') return '健管师录入'
-  if (prov.kind === 'AI') return 'AI 提取'
-  return prov.label
-}
-
 function basicRailState(field: string): 'done' | 'current' | 'todo' {
   if (basicGuideField.value === field || focusedField.value === field) return 'current'
   if (fieldConfirmStatus(field) === 'confirmed') return 'done'
@@ -960,7 +948,7 @@ function syncBasicGuide(opts?: { scroll?: boolean | 'soft' | 'force'; fromField?
   const changed = basicGuideField.value !== next
   basicGuideField.value = next
   const scrollMode = opts?.scroll === true ? 'force' : opts?.scroll
-  if (scrollMode && next && (changed || opts.fromField)) {
+  if (scrollMode && next && (changed || opts?.fromField)) {
     void scrollBasicGuide(next, scrollMode)
   }
 }
@@ -1293,11 +1281,6 @@ const riskFieldSet = computed(() => new Set(riskUnasked.value.map((it) => it.fie
 
 function isRiskGap(field: string) {
   return riskFieldSet.value.has(field)
-}
-
-/** 模块内未问的「影响方案」题数，侧栏安静角标用 */
-function moduleRiskCount(mod: IntakeModuleView) {
-  return mod.items.reduce((n, it) => n + (isRiskGap(it.field) ? 1 : 0), 0)
 }
 
 function moduleTitleOf(field: string) {
@@ -2813,11 +2796,6 @@ function displayExtractValue(item: IntakeItemView, raw: string) {
   if (parsed == null || parsed === '') return ''
   const text = formatAnswerBrief(parsed, item, optionMaps.value)
   return text === '—' ? '' : text
-}
-
-function optionLabel(item: IntakeItemView, code: string) {
-  const text = formatAnswerBrief(code, item, optionMaps.value)
-  return text === '—' ? code : text
 }
 
 const VITAL_SOURCE_LABEL: Record<string, string> = {
