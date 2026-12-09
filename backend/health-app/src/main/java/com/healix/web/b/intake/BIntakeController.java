@@ -125,7 +125,8 @@ public class BIntakeController {
                 staffId,
                 JsonUtils.toJson(body.answers() == null ? JsonUtils.emptyObject() : body.answers()),
                 body.programCode(),
-                body.channel()));
+                body.channel(),
+                body.workbench()));
     }
 
     @PostMapping("/questionnaire-responses/{id}/submit")
@@ -230,7 +231,7 @@ public class BIntakeController {
 
     public record OpenIntakeRequest(String followupRecordId, String programCode, String channel) {}
 
-    public record SaveDraftRequest(JsonNode answers, String programCode, String channel) {}
+    public record SaveDraftRequest(JsonNode answers, String programCode, String channel, JsonNode workbench) {}
 
     public record SubmitRequest(JsonNode conflictResolutions, Boolean forceIncomplete) {}
 

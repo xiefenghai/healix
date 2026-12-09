@@ -19,7 +19,7 @@ import {
 } from '../../shared/agent-activity'
 import AgentActivityPanel from '../../shared/AgentActivityPanel.vue'
 import CockpitPatientSheet, { type CockpitSheetMode } from '../../shared/CockpitPatientSheet.vue'
-import PatientIntakeView from './PatientIntakeView.vue'
+import IntakeAssessmentShell from './IntakeAssessmentShell.vue'
 import PatientIntakeDetailView from './PatientIntakeDetailView.vue'
 import PatientDetailLayout from './PatientDetailLayout.vue'
 import { getIntakeStatus } from '../../shared/intake'
@@ -51,7 +51,7 @@ import CarePlanThinkStream from '../../shared/CarePlanThinkStream.vue'
 import AgentCarePlanCard from '../../shared/AgentCarePlanCard.vue'
 import AgentOcrReviewCard from '../../shared/AgentOcrReviewCard.vue'
 import ChatExtractReviewCard from '../../shared/ChatExtractReviewCard.vue'
-import { asChatExtract, blockPlainEnter, chatExtractFromActions, type ChatExtractReview, type ChatExtractRow } from '../../shared/chat-extract'
+import { asChatExtract, chatExtractFromActions, type ChatExtractReview, type ChatExtractRow } from '../../shared/chat-extract'
 import AgentReportReviewCard from '../../shared/AgentReportReviewCard.vue'
 import {
   buildCarePlanChatPreview,
@@ -872,9 +872,9 @@ const composerPlaceholder = computed(() => {
     return '右侧表单录入中…填完后点「确认创建」'
   }
   if (isArchivedSession.value) return '历史会话只读'
-  if (intakeDocked.value) return '贴一段面诊或聊天记录，再点「整理这段记录」'
+  if (intakeDocked.value) return '贴面诊/聊天记录，或补充诉求、指标等信息，发送后由智能体判断如何处理'
   if (inputLooksLikeArchive.value) {
-    return '可粘贴建档信息，点「整理」由智能体识别建档或提取…'
+    return '可粘贴建档信息发送，由智能体识别建档或提取…'
   }
   // 新手第一步未完成：引导问建组，避免暗示可直接建档
   if (needsPrimaryTeam.value) {
@@ -885,9 +885,9 @@ const composerPlaceholder = computed(() => {
 
 const composerSendHint = computed(() => {
   if (intakeDocked.value) {
-    return '贴上记录后点「整理这段记录」，由智能体识别后核对写入'
+    return 'Enter 发送 · 可写入问卷的内容会先整理成核对清单'
   }
-  return 'Enter 发送 · 长文字点右侧「整理」，智能体自动选建档或提取'
+  return 'Enter 发送 · 智能体自行判断建档、整理录入或其它操作'
 })
 
 /** 尚未有主责健管组：建档入口应锁定，只引导先建组 */
@@ -1914,11 +1914,10 @@ const showEmptyStarters = computed(
     !hasConversationTurns.value,
 )
 
-/** 无选中患者且非首诊抽屉：收起右栏，加宽中间对话；今日待办 / 待确认收件箱打开时仍展开 */
+/** 无选中患者：收起右栏，加宽中间对话；今日待办 / 待确认收件箱打开时仍展开 */
 const focusPanelCollapsed = computed(
   () =>
     !focusPeopleId.value &&
-    !intakeDocked.value &&
     !todayBoardOpen.value &&
     draftInbox.value.length === 0,
 )
@@ -5339,46 +5338,21 @@ function quickCapability(code: string, label: string) {
 /** @param keepInput 自动追问时保留输入框内容 */
 function onComposerEnter() {
   if (!input.value.trim()) return
-  if (blockPlainEnter(input.value)) {
-    // 长文统一走「整理」软入口（后端 ReAct 选建档/提取），避免误 Enter
-    ElMessage.info('请点「整理这段记录」。要提问请缩短文字后再发送')
-    return
-  }
-  // 无 capabilityHint：后端 ReAct 选工具
+  // 无 capabilityHint：后端 ReAct 在建档 / 整理录入 / 方案等工具间选择
   void sendMessage(input.value)
 }
 
-function organizeRecord() {
-  const text = input.value
-  if (!text.trim()) {
-    ElMessage.info('请先粘贴一段记录')
-    return
-  }
-  if (text.trim().length > 4000) {
-    ElMessage.info('请拆短后再贴')
-    return
-  }
-  // 软入口：不带硬 hint，由后端 ReAct 在建档/整理等工具间选择
-  // 无患者也可以发（建档稿）；问卷 docked 时仍附带 intake schema
-  let intakeFields: ReturnType<NonNullable<IntakeFormExpose['intakeExtractSchema']>> | undefined
-  if (intakeDocked.value) {
-    if (!focusPeopleId.value) {
-      ElMessage.info('请先选择患者，或粘贴含姓名与手机的建档信息')
-      return
-    }
-    const formPeopleId = sheetPeopleId.value || focusPeopleId.value
-    if (formPeopleId !== focusPeopleId.value) {
-      ElMessage.info('当前问卷和会话不是同一位患者')
-      return
-    }
-    intakeFields = intakeFormRef.value?.intakeExtractSchema?.() || []
-    if (!intakeFields.length) {
-      ElMessage.info('问卷还在加载，请稍后再整理')
-      return
-    }
-    intakeFormRef.value?.dismissPasteHint?.()
-  }
-  void sendMessage(text, false, null, null, intakeFields)
+/** 问卷打开时把字段 schema 一并带上，便于模型选择整理录入 */
+function resolveIntakeFieldsForSend():
+  | ReturnType<NonNullable<IntakeFormExpose['intakeExtractSchema']>>
+  | undefined {
+  if (!intakeDocked.value || !focusPeopleId.value) return undefined
+  const formPeopleId = sheetPeopleId.value || focusPeopleId.value
+  if (formPeopleId !== focusPeopleId.value) return undefined
+  const fields = intakeFormRef.value?.intakeExtractSchema?.() || []
+  if (!fields.length) return undefined
+  intakeFormRef.value?.dismissPasteHint?.()
+  return fields
 }
 
 watch(input, (value) => {
@@ -5754,6 +5728,12 @@ async function sendMessage(
           : image
             ? '请识别这张单据'
             : '')
+  if (userText.length > 4000) {
+    ElMessage.info('内容太长，请拆短后再发')
+    return
+  }
+  // 未显式传入时：问卷打开则自动附带字段，供整理录入使用
+  const resolvedIntakeFields = intakeFields?.length ? intakeFields : resolveIntakeFieldsForSend()
   if ((!userText && !image) || sending.value) {
     // 焦点切换后偶发 sending 残留且无 AbortController → 允许自愈
     if (sending.value && !chatAbort) {
@@ -5857,7 +5837,7 @@ async function sendMessage(
   }
   if (boundPeopleId) body.peopleId = boundPeopleId
   if (effectiveHint) body.capabilityHint = effectiveHint
-  if (intakeFields?.length) body.intakeFields = intakeFields
+  if (resolvedIntakeFields?.length) body.intakeFields = resolvedIntakeFields
   if (image?.base64) {
     body.imageBase64 = image.base64
     body.imageMimeType = image.mimeType || 'image/jpeg'
@@ -6159,6 +6139,7 @@ async function sendMessage(
         flushStreamUi()
         if (!stillBound()) {
           if (!boundPeopleId) mergeAssistantIntoOrgCache(assistantRow)
+          finishIntakeParse(assistantRow.chatExtract)
           return
         }
         const row = rowAt()
@@ -6185,9 +6166,11 @@ async function sendMessage(
         }
         cacheActiveSession()
         scheduleStreamUi(undefined, { forceScroll: true })
+        finishIntakeParse(row.chatExtract)
       },
       onError: (msg) => {
         flushStreamUi()
+        finishIntakeParse(null)
         if (!stillBound()) return
         if (effectiveHint === 'CHAT_EXTRACT') {
           removeMessagePair(userRow, rowAt())
@@ -6218,6 +6201,7 @@ async function sendMessage(
       row.streaming = false
       finishAllActivity(row.activity)
       cacheActiveSession()
+      finishIntakeParse(row.chatExtract)
     }
   } catch (e) {
     flushStreamUi()
@@ -7523,7 +7507,38 @@ function goIntakeQuick() {
   beginIntake(id)
 }
 
+/** 首诊评估已打开（毛玻璃弹框，不再占右栏） */
 const intakeDocked = computed(() => sheetOpen.value && sheetMode.value === 'intake')
+
+function onIntakeGlassVisible(open: boolean) {
+  if (!open) sheetOpen.value = false
+}
+
+const intakePatientMeta = computed(() => {
+  const bits: string[] = []
+  const gender = genderLabel(focus.value?.gender)
+  if (gender) bits.push(gender)
+  if (focusAge.value != null) bits.push(`${focusAge.value} 岁`)
+  return bits.join(' · ')
+})
+
+const intakeParsePending = ref(false)
+
+function finishIntakeParse(card?: ChatExtractReview | null) {
+  if (!intakeParsePending.value) return
+  intakeParsePending.value = false
+  if (card && (card.items?.length || card.ignored?.length)) {
+    extractReviewTarget.value = card
+    void intakeFormRef.value?.presentParseReview?.(card)
+    return
+  }
+  intakeFormRef.value?.presentParseFailed?.('这次没有整理出可写入问卷的字段')
+}
+
+function onIntakeParseImport(text: string) {
+  intakeParsePending.value = true
+  void sendMessage(text)
+}
 
 type IntakeFormExpose = {
   intakeExtractSchema?: () => {
@@ -7541,6 +7556,9 @@ type IntakeFormExpose = {
   settleExtractReview?: (ok: boolean) => void
   extractSpreadLine?: (codes: string[]) => string
   dismissPasteHint?: () => void
+  presentParseReview?: (review: ChatExtractReview) => void
+  presentParseFailed?: (message: string) => void
+  settleParseReview?: (ok: boolean, writtenIds?: string[], discardedIds?: string[]) => void
 }
 
 const intakeFormRef = ref<IntakeFormExpose | null>(null)
@@ -7597,8 +7615,48 @@ async function onApplyExtractReview(review: ChatExtractReview, rows: { id: strin
     return
   }
   const byId = new Map(review.items.map((row) => [row.id, row]))
+  // 核对卡内的正式行走 confirm；展示层补齐的本地行（如血压舒张压）只写问卷、不改解析接口
   const writing = rows.filter((row) => !row.discard && byId.has(row.id))
-  const discardIds = rows.filter((row) => row.discard).map((row) => row.id)
+  const writingLocal = rows.filter(
+    (row) => !row.discard && !byId.has(row.id) && !!String(row.code || '').trim() && !!String(row.archiveValue || '').trim(),
+  )
+  const discardIds = rows.filter((row) => row.discard && byId.has(row.id)).map((row) => row.id)
+  const discardLocal = rows.filter((row) => row.discard && !byId.has(row.id)).map((row) => row.id)
+
+  const applyLocalWrites = () => {
+    if (!writingLocal.length) return
+    intakeFormRef.value?.applyChatExtract?.(
+      writingLocal.map((row) => ({
+        id: row.id,
+        target: 'INTAKE',
+        code: row.code,
+        archiveValue: row.archiveValue,
+        quote: '',
+      })),
+    )
+  }
+
+  if (!writing.length && !discardIds.length) {
+    if (!writingLocal.length && !discardLocal.length) {
+      intakeFormRef.value?.settleExtractReview?.(false)
+      ElMessage.info('没有可写入的内容')
+      return
+    }
+    applyLocalWrites()
+    intakeFormRef.value?.settleExtractReview?.(true)
+    intakeFormRef.value?.settleParseReview?.(
+      true,
+      writingLocal.map((row) => row.id),
+      discardLocal,
+    )
+    ElMessage.success(
+      writingLocal.length
+        ? '已写入问卷'
+        : `已放弃 ${discardLocal.length} 项`,
+    )
+    return
+  }
+
   try {
     const res = await api<{ data?: { status?: string } }>(
       `/api/b/v1/cockpit/patients/${focusPeopleId.value}/chat-extract/confirm`,
@@ -7633,14 +7691,22 @@ async function onApplyExtractReview(review: ChatExtractReview, rows: { id: strin
     }
     const pending = review.items.some((row) => !row.removed && !row.outcome)
     review.status = res.data?.status || (pending ? 'OPEN' : writing.length ? 'CONFIRMED' : 'DISCARDED')
+    applyLocalWrites()
     intakeFormRef.value?.settleExtractReview?.(true)
+    intakeFormRef.value?.settleParseReview?.(
+      true,
+      [...writing.map((row) => row.id), ...writingLocal.map((row) => row.id)],
+      [...discardIds, ...discardLocal],
+    )
     if (writing.length) {
       intakeFormRef.value?.applyChatExtract?.(writing.map((row) => ({ ...byId.get(row.id)!, archiveValue: row.archiveValue })))
     }
-    const gaveUp = rows.length > 0 && writing.length === 0 && discardIds.length === rows.length
-    ElMessage.success(writing.length ? '已写入问卷' : gaveUp ? `已放弃 ${discardIds.length} 项` : '没有新的内容写入问卷')
+    const wrote = writing.length + writingLocal.length
+    const gaveUp = rows.length > 0 && wrote === 0 && discardIds.length + discardLocal.length === rows.length
+    ElMessage.success(wrote ? '已写入问卷' : gaveUp ? `已放弃 ${discardIds.length + discardLocal.length} 项` : '没有新的内容写入问卷')
   } catch (error) {
     intakeFormRef.value?.settleExtractReview?.(false)
+    intakeFormRef.value?.settleParseReview?.(false)
     ElMessage.error(error instanceof Error ? error.message : '没有写入')
   }
 }
@@ -8473,7 +8539,6 @@ onUnmounted(() => {
     <div
       class="board"
       :class="{
-        'intake-open': intakeDocked,
         'focus-collapsed': focusPanelCollapsed,
         'is-cold-start': isColdStart,
       }"
@@ -9375,47 +9440,38 @@ onUnmounted(() => {
 
         <div class="composer">
           <div class="chat-read-rail">
-          <TransitionGroup
+          <!-- 不用 TransitionGroup + el-tooltip：teleport 叠过渡会把整棵 VNode 树刷进控制台 -->
+          <div
             v-if="capabilityChips.length"
-            name="quick-chip-fade"
-            tag="div"
             class="quick-rail"
             :aria-label="currentPatient ? '患者快捷能力' : '机构快捷能力'"
           >
-            <el-tooltip
+            <button
               v-for="(cap, ci) in rankedCapabilityChips"
               :key="cap.code"
-              :disabled="!isQuickChipLocked(cap)"
-              :content="quickChipLockHint(cap)"
-              placement="top"
+              type="button"
+              class="quick-chip"
+              :class="{
+                primary:
+                  chipStageTone(cap.code) === 'now' ||
+                  (!currentPatient &&
+                    !isQuickChipLocked(cap) &&
+                    (ci === 0 || cap.code === 'ORG_BRIEFING')) ||
+                  (!!currentPatient &&
+                    !focus &&
+                    (ci === 0 || cap.code === 'CREATE_ARCHIVE')),
+                later: chipStageTone(cap.code) === 'later' && !isQuickChipLocked(cap),
+                pulse: cap.code === 'CREATE_ARCHIVE' && pulseArchiveChip,
+                locked: isQuickChipLocked(cap),
+              }"
+              :disabled="sending || uploading || isArchivedSession || isQuickChipLocked(cap)"
+              :aria-disabled="isQuickChipLocked(cap) ? 'true' : undefined"
+              :title="quickChipLockHint(cap)"
+              @click="onQuickChipClick(cap)"
             >
-              <span class="quick-chip-tip-wrap">
-                <button
-                  type="button"
-                  class="quick-chip"
-                  :class="{
-                    primary:
-                      chipStageTone(cap.code) === 'now' ||
-                      (!currentPatient &&
-                        !isQuickChipLocked(cap) &&
-                        (ci === 0 || cap.code === 'ORG_BRIEFING')) ||
-                      (!!currentPatient &&
-                        !focus &&
-                        (ci === 0 || cap.code === 'CREATE_ARCHIVE')),
-                    later: chipStageTone(cap.code) === 'later' && !isQuickChipLocked(cap),
-                    pulse: cap.code === 'CREATE_ARCHIVE' && pulseArchiveChip,
-                    locked: isQuickChipLocked(cap),
-                  }"
-                  :disabled="sending || uploading || isArchivedSession || isQuickChipLocked(cap)"
-                  :aria-disabled="isQuickChipLocked(cap) ? 'true' : undefined"
-                  :title="quickChipLockHint(cap)"
-                  @click="onQuickChipClick(cap)"
-                >
-                  {{ cap.label }}
-                </button>
-              </span>
-            </el-tooltip>
-          </TransitionGroup>
+              {{ cap.label }}
+            </button>
+          </div>
           <div
             v-if="composerNameHint"
             class="composer-name-hint"
@@ -9450,20 +9506,6 @@ onUnmounted(() => {
             <div class="composer-bar">
               <div class="composer-send">
                 <span class="hint">{{ composerSendHint }}</span>
-                <button
-                  v-if="input.trim()"
-                  type="button"
-                  class="send-btn ghost"
-                  :disabled="sending || uploading || isArchivedSession"
-                  :title="
-                    input.trim().length > 80
-                      ? '长文字点这里，由智能体识别建档或提取'
-                      : '粘贴微信聊天/建档信息后点此整理'
-                  "
-                  @click="organizeRecord"
-                >
-                  整理
-                </button>
                 <button
                   type="button"
                   class="send-btn"
@@ -9551,27 +9593,8 @@ onUnmounted(() => {
       <aside
         v-show="!focusPanelCollapsed"
         class="col right"
-        :class="{ 'is-intake': intakeDocked }"
-        v-loading="focusLoading && !intakeDocked"
+        v-loading="focusLoading"
       >
-        <PatientIntakeView
-          v-if="intakeDocked"
-          ref="intakeFormRef"
-          class="intake-dock"
-          embedded
-          :people-id="sheetPeopleId || focusPeopleId || ''"
-          :followup-record-id="sheetIntakeFollowupId"
-          :purpose="sheetIntakePurpose"
-          :start-module="sheetIntakeStartModule"
-          @coach="onIntakeCoach"
-          @checkpoint="onIntakeCheckpoint"
-          @profile-draft="onIntakeProfileDraft"
-          @submitted="onIntakeSubmitted"
-          @close="sheetOpen = false"
-          @apply-extract="onApplyExtractFromForm"
-          @focus-paste="focusComposer"
-        />
-        <template v-else>
         <div class="col-head">
           <div>
             <h3>当前焦点</h3>
@@ -9942,9 +9965,43 @@ onUnmounted(() => {
           </div>
           <p>点左侧优先对象查看详情</p>
         </div>
-        </template>
       </aside>
     </div>
+
+    <el-dialog
+      :model-value="intakeDocked"
+      class="intake-glass-dialog"
+      modal-class="intake-glass-overlay"
+      width="88vw"
+      align-center
+      append-to-body
+      :show-close="false"
+      :close-on-click-modal="false"
+      :destroy-on-close="true"
+      :lock-scroll="true"
+      aria-label="首诊评估"
+      @update:model-value="onIntakeGlassVisible"
+    >
+      <IntakeAssessmentShell
+        v-if="intakeDocked"
+        ref="intakeFormRef"
+        embedded
+        :people-id="sheetPeopleId || focusPeopleId || ''"
+        :patient-name="focus?.displayName || ''"
+        :patient-meta="intakePatientMeta"
+        :followup-record-id="sheetIntakeFollowupId"
+        :purpose="sheetIntakePurpose"
+        :start-module="sheetIntakeStartModule"
+        @coach="onIntakeCoach"
+        @checkpoint="onIntakeCheckpoint"
+        @profile-draft="onIntakeProfileDraft"
+        @submitted="onIntakeSubmitted"
+        @close="sheetOpen = false"
+        @apply-extract="onApplyExtractFromForm"
+        @focus-paste="focusComposer"
+        @parse-import="onIntakeParseImport"
+      />
+    </el-dialog>
 
     <CockpitPatientSheet
       v-if="sheetMode !== 'intake'"
@@ -10124,14 +10181,6 @@ onUnmounted(() => {
   grid-template-columns: minmax(320px, 380px) minmax(0, 1fr);
 }
 
-.board.intake-open {
-  grid-template-columns: minmax(220px, 260px) minmax(320px, 0.82fr) minmax(520px, 1.2fr);
-}
-
-.board.intake-open.focus-collapsed {
-  grid-template-columns: minmax(220px, 260px) minmax(320px, 0.82fr) minmax(520px, 1.2fr);
-}
-
 .col.right {
   animation: focus-panel-in 0.28s ease;
 }
@@ -10140,28 +10189,6 @@ onUnmounted(() => {
   from {
     opacity: 0;
     transform: translateX(12px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-.col.right.is-intake {
-  background: var(--ink-50);
-}
-
-.intake-dock {
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
-  animation: intake-dock-in 0.28s ease;
-}
-
-@keyframes intake-dock-in {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
   }
   to {
     opacity: 1;
@@ -12966,29 +12993,6 @@ onUnmounted(() => {
   min-height: 28px;
 }
 
-.quick-chip-tip-wrap {
-  display: inline-flex;
-}
-
-.quick-chip-fade-enter-active,
-.quick-chip-fade-leave-active {
-  transition:
-    opacity 0.22s ease,
-    transform 0.22s ease;
-}
-.quick-chip-fade-enter-from,
-.quick-chip-fade-leave-to {
-  opacity: 0;
-  transform: translateY(6px);
-}
-.quick-chip-fade-leave-active {
-  position: absolute;
-  pointer-events: none;
-}
-.quick-chip-fade-move {
-  transition: transform 0.22s ease;
-}
-
 .quick-more {
   margin-top: 8px;
   width: 100%;
@@ -13846,9 +13850,6 @@ onUnmounted(() => {
   .board.is-cold-start.focus-collapsed {
     grid-template-columns: minmax(300px, 340px) minmax(0, 1fr);
   }
-  .board.intake-open {
-    grid-template-columns: minmax(200px, 240px) minmax(280px, 0.75fr) minmax(440px, 1.15fr);
-  }
 }
 
 @media (max-width: 1200px) {
@@ -13861,19 +13862,12 @@ onUnmounted(() => {
   .board.is-cold-start.focus-collapsed {
     grid-template-columns: minmax(300px, 340px) minmax(0, 1fr);
   }
-  .board.intake-open {
-    grid-template-columns: minmax(180px, 220px) minmax(240px, 0.72fr) minmax(360px, 1fr);
-  }
   .right {
     grid-column: 1 / -1;
     min-height: 280px;
   }
   .board.focus-collapsed .right {
     display: none;
-  }
-  .board.intake-open .right {
-    grid-column: auto;
-    min-height: 0;
   }
 }
 
@@ -13887,5 +13881,69 @@ onUnmounted(() => {
   .msg-row {
     max-width: 96%;
   }
+}
+</style>
+
+<style>
+/* 首诊评估：居中毛玻璃弹框。挂到 body，不能写在 scoped 里。 */
+.el-overlay.intake-glass-overlay {
+  background-color: rgba(15, 23, 42, 0.16) !important;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.intake-glass-overlay .el-overlay-dialog {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.intake-glass-dialog.el-dialog {
+  display: flex;
+  flex-direction: column;
+  width: 88vw !important;
+  max-width: 90vw;
+  height: 88vh;
+  max-height: 90vh;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 20px;
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  background: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(28px) saturate(1.6);
+  -webkit-backdrop-filter: blur(28px) saturate(1.6);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    0 24px 64px rgba(15, 23, 42, 0.22);
+}
+
+.intake-glass-dialog .el-dialog__header {
+  display: none;
+}
+
+.intake-glass-dialog .el-dialog__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  background: transparent;
+}
+
+.intake-glass-dialog .el-dialog__body > .assess-shell,
+.intake-glass-dialog .intake {
+  height: 100%;
+  background: transparent;
+}
+
+.intake-glass-dialog .intake .top {
+  background: rgba(255, 255, 255, 0.42);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.55);
+}
+
+.intake-glass-dialog .intake .nav {
+  background: rgba(255, 255, 255, 0.28);
+  border-right: 1px solid rgba(255, 255, 255, 0.45);
 }
 </style>

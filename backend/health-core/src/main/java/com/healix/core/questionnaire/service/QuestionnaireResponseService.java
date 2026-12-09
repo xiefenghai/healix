@@ -850,6 +850,16 @@ public class QuestionnaireResponseService {
     @Transactional
     public QuestionnaireResponseView saveDraft(
             String id, String staffId, String answersJson, String programCode, String channel) {
+        return saveDraft(id, staffId, answersJson, programCode, channel, null);
+    }
+
+    /**
+     * workbench 只记界面位置（阶段、来源、模块、快速/完整、导入原文），不进答案、不写档案。
+     * 未传入时保留草稿里已有的界面状态。
+     */
+    @Transactional
+    public QuestionnaireResponseView saveDraft(
+            String id, String staffId, String answersJson, String programCode, String channel, JsonNode workbench) {
         QuestionnaireResponse row = require(id);
         if (!STATUS_DRAFT.equals(row.getStatus())) {
             throw new BusinessException("已提交的作答不能再改草稿");
@@ -874,11 +884,68 @@ public class QuestionnaireResponseService {
             filter.forEach(supplementFields::add);
             complete.set("supplementFields", supplementFields);
         }
+        JsonNode ui = sanitizeWorkbench(workbench, row.getCompletenessJson());
+        if (ui != null) {
+            complete.set("workbench", ui);
+        }
         row.setCompletenessJson(JsonUtils.toJson(complete));
         row.setHighlightsJson(JsonUtils.toJson(collectHighlights(q, lookup)));
         EntityMeta.onUpdate(row);
         responseMapper.updateDraft(row);
         return toView(row, true);
+    }
+
+    /** 只留界面恢复需要的几个字段，避免把任意 JSON 写进完整度。 */
+    private static JsonNode sanitizeWorkbench(JsonNode incoming, String previousJson) {
+        JsonNode previous = asObject(previousJson).path("workbench");
+        JsonNode src = incoming != null && incoming.isObject() ? incoming : (previous.isObject() ? previous : null);
+        if (src == null || !src.isObject()) {
+            return null;
+        }
+        ObjectNode out = JsonUtils.emptyObject();
+        putWorkbenchText(out, src, "stage", 16);
+        putWorkbenchText(out, src, "source", 16);
+        putWorkbenchText(out, src, "module", 80);
+        if (src.path("quick").isBoolean()) {
+            out.put("quick", src.path("quick").asBoolean());
+        }
+        JsonNode text = src.get("importText");
+        if (text != null && text.isTextual()) {
+            String value = text.asText("");
+            if (value.length() > 2000) {
+                value = value.substring(0, 2000);
+            }
+            if (!value.isBlank()) {
+                out.put("importText", value);
+            }
+        }
+        return out.isEmpty() ? null : out;
+    }
+
+    private static void putWorkbenchText(ObjectNode out, JsonNode src, String key, int max) {
+        JsonNode node = src.get(key);
+        if (node == null || !node.isTextual()) {
+            return;
+        }
+        String text = node.asText("").trim();
+        if (text.isEmpty() || text.length() > max) {
+            if (text.length() > max) {
+                text = text.substring(0, max);
+            } else {
+                return;
+            }
+        }
+        if ("stage".equals(key) && !text.equals("choose") && !text.equals("import") && !text.equals("fill")) {
+            return;
+        }
+        if ("source".equals(key)
+                && !text.equals("blank")
+                && !text.equals("history")
+                && !text.equals("archive")
+                && !text.equals("patient")) {
+            return;
+        }
+        out.put(key, text);
     }
 
     @Transactional

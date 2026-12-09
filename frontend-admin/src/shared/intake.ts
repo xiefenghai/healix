@@ -304,6 +304,16 @@ export interface IntakeCompleteness {
   confirmState?: string | null
   awaitingStaffConfirm?: boolean
   sourcePatientResponseId?: string | null
+  /** 只存界面位置，不是题目答案 */
+  workbench?: IntakeWorkbenchState | null
+}
+
+export interface IntakeWorkbenchState {
+  stage?: 'choose' | 'import' | 'fill' | string
+  source?: string
+  module?: string
+  quick?: boolean
+  importText?: string
 }
 
 export interface IntakeHighlightHit {
@@ -425,6 +435,9 @@ export interface IntakeStatusView {
   /** C 端提交档位 MINIMAL / QUICK / FULL */
   submittedDepth?: string | null
   submittedDepthLabel?: string | null
+  completenessPercent?: number | null
+  filledCount?: number | null
+  totalCount?: number | null
   /** 患者已初步交卷，待健管师确认正式提交 */
   awaitingStaffConfirm?: boolean
   awaitingConfirmResponseId?: string | null
@@ -434,6 +447,8 @@ export interface SaveDraftBody {
   answers: Record<string, unknown>
   programCode?: string | null
   channel?: string | null
+  /** 阶段、模块、导入原文。不写进答案 */
+  workbench?: IntakeWorkbenchState | null
 }
 
 export async function openIntake(peopleId: string, body: OpenIntakeBody = {}) {
@@ -1846,6 +1861,42 @@ function resolveOptionsParent(
   if (item?.options) return item.options
   if (item?.field && FIELD_OPTION_PARENT[item.field]) return FIELD_OPTION_PARENT[item.field]
   return null
+}
+
+/** 题目可选值（含 field→optionSet 映射与本地中文兜底），供解析结果展示/编辑用 */
+export function optionsForField(
+  field: string,
+  item?: Pick<IntakeItemView, 'options' | 'field' | 'type'> | null,
+  maps?: IntakeOptionMaps,
+): DictOption[] {
+  const parent = resolveOptionsParent(item?.field ? item : { field, options: item?.options })
+  if (!parent) return []
+  const fromMaps = maps?.[parent] || []
+  if (fromMaps.length) {
+    return fromMaps
+      .filter((o) => o?.code)
+      .map((o) => ({
+        code: o.code,
+        label: isUsefulLabel(o.code, o.label) ? o.label : lookupFallbackLabel(o.code, parent) || o.label || o.code,
+      }))
+  }
+  return fallbackOptions(parent)
+}
+
+/** 若仍是英文选项码，尽量转成中文；转不了则原样返回 */
+export function ensureChineseAnswerLabel(
+  raw: string,
+  field: string,
+  item?: Pick<IntakeItemView, 'type' | 'options' | 'unit' | 'field'> | null,
+  maps?: IntakeOptionMaps,
+): string {
+  const text = String(raw ?? '').trim()
+  if (!text || text === '未给出值') return text
+  if (/[\u4e00-\u9fff]/.test(text)) return text
+  const meta = item?.field ? item : { ...(item || {}), field }
+  const labeled = formatAnswerBrief(text, meta, maps)
+  if (labeled && labeled !== '—' && labeled !== text) return labeled
+  return text
 }
 
 function formatStructuredItem(item: unknown, maps?: IntakeOptionMaps): string | null {

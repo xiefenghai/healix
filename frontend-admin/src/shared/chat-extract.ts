@@ -64,11 +64,6 @@ const RANGES: Record<string, [number, number]> = {
   WAIST: [40, 200],
 }
 
-export function blockPlainEnter(text: string) {
-  const raw = text ?? ''
-  return raw.includes('\n') || raw.trim().length > 200
-}
-
 export function chatExtractFromActions(
   actions?: Array<{ type?: string; payload?: unknown }> | null,
 ): ChatExtractReview | null {

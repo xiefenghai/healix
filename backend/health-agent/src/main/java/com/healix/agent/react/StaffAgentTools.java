@@ -75,7 +75,7 @@ public class StaffAgentTools {
             effect = AgentToolEffect.TEMPORARY_WRITE,
             requiresPatient = true,
             missingPatientMessage = "ERROR: 未选患者，不能整理记录。若是新患者建档请改用 createArchiveDraft。")
-    @Tool("从面诊或聊天长文提取指标/病史/用药/过敏等，生成核对卡。必须已选中患者；机构会话不要调用。")
+    @Tool("从用户消息整理可写入档案或问卷的信息（诉求/期望/目标、指标、病史、用药、过敏、生活习惯、面诊或聊天记录），生成核对卡。短句报数据也适用。必须已选中患者；机构会话不要调用。")
     public String extractChatRecords() {
         StaffAgentTurnContext turn = StaffAgentTurnContext.require();
         if (!StringUtils.hasText(turn.command().peopleId())) {
@@ -91,7 +91,7 @@ public class StaffAgentTools {
             effect = AgentToolEffect.DRAFT_WRITE,
             requiresPatient = true,
             missingPatientMessage = "ERROR: 未选患者，不能生成方案。")
-    @Tool("整包生成健康管理方案（新建或重新生成）。必须已选中患者。用户说生成/制定/重新生成方案时调用。")
+    @Tool("整包生成健康管理方案（新建或重新生成）。必须已选中患者。仅当用户明确说生成/制定/重新生成方案时调用；不要把诉求、期望、指标等录入信息当成生成方案。")
     public String generateCarePlan() {
         StaffAgentTurnContext turn = StaffAgentTurnContext.require();
         if (!StringUtils.hasText(turn.command().peopleId())) {
