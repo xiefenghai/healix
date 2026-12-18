@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Healix 零健管组 · 对照验收</title>
+  <link rel="stylesheet" href="./zt-qa.css?v=r9b-orbit" />
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif; background: #0b1220; }
+    .shell { display: grid; grid-template-columns: 188px 1fr; min-height: 100vh; }
+    .sider { background: #0b1220; color: #94a3b8; padding: 16px 10px; font-size: 13px; }
+    .sider .logo { color: #fff; font-weight: 700; margin-bottom: 14px; padding: 4px 8px; }
+    .sider a { display: block; padding: 9px 10px; border-radius: 10px; color: #94a3b8; text-decoration: none; }
+    .sider a.on { background: rgba(59,130,246,.18); color: #93c5fd; }
+    .main { min-width: 0; display: flex; flex-direction: column; background: #fff; }
+    .topbar { height: 52px; border-bottom: 1px solid #e5e7eb; display: flex; align-items: center; padding: 0 20px; font-size: 13px; color: #64748b; flex-shrink: 0; }
+    .cockpit--zero-team { padding: 0; overflow: hidden; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+    .zero-team-guide { flex: 1; min-height: 0; height: 100%; }
+    .meta {
+      position: fixed; right: 12px; bottom: 12px; z-index: 50;
+      background: rgba(15,23,42,.9); color: #e2e8f0; font: 11px/1.4 ui-monospace, monospace;
+      padding: 8px 10px; border-radius: 8px; max-width: 70vw;
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sider">
+      <div class="logo">Healix</div>
+      <a class="on" href="#">工作台</a>
+      <a href="#">患者</a>
+      <a href="#">任务</a>
+    </aside>
+    <div class="main">
+      <div class="topbar">零健管组冷启 · 对照设计稿验收</div>
+      <div class="cockpit--zero-team">
+        <div class="zero-team-guide">
+          <div class="zt-page">
+            <header class="zt-welcome">
+              <h1>欢迎使用 Healix 智能健管工作台</h1>
+              <p>让 AI 成为您的专业助手，与您一起守护每一位用户的健康</p>
+            </header>
+            <div class="zt-main-grid">
+              <section class="zt-visual">
+                <div class="zt-orbit">
+                  <div class="zt-orbit-stage" id="stage">
+                    <div class="zt-orbit-hero">
+                      <svg class="zt-orbit-track" viewBox="0 0 800 500" aria-hidden="true">
+                        <ellipse class="zt-orbit-glow" cx="400" cy="250" rx="348" ry="208" />
+                        <ellipse class="zt-orbit-dash" cx="400" cy="250" rx="328" ry="192" fill="none" stroke="#60A5FA" stroke-width="1.75" stroke-dasharray="7 7" />
+                      </svg>
+                      <img class="zt-visual-img" src="/images/hero-copilot.png?v=soft-orbit-r9" alt="协作主视觉" />
+                    </div>
+                    <div class="zt-caps-board">
+                      <ul class="zt-caps zt-caps--left">
+                        <li class="zt-cap zt-cap--L1"><button type="button" class="zt-cap-btn"><span class="zt-cap-ico"><img src="/images/capsule-icons/01-smart-reminder.png" alt="" /></span><span class="zt-cap-copy"><strong>一句话极速建档</strong><em>口述或粘贴文字，秒级创建档案</em></span></button></li>
+                        <li class="zt-cap zt-cap--L2"><button type="button" class="zt-cap-btn"><span class="zt-cap-ico"><img src="/images/capsule-icons/02-patient-chat.png" alt="" /></span><span class="zt-cap-copy"><strong>智能评估解析</strong><em>信息自动填表，提炼评估摘要</em></span></button></li>
+                        <li class="zt-cap zt-cap--L3"><button type="button" class="zt-cap-btn"><span class="zt-cap-ico"><img src="/images/capsule-icons/03-records.png" alt="" /></span><span class="zt-cap-copy"><strong>报告与指标识别</strong><em>拍照/文字识别，自动录入指标</em></span></button></li>
+                      </ul>
+                      <ul class="zt-caps zt-caps--right">
+                        <li class="zt-cap zt-cap--R1"><button type="button" class="zt-cap-btn"><span class="zt-cap-ico"><img src="/images/capsule-icons/04-plan.png" alt="" /></span><span class="zt-cap-copy"><strong>个性化方案生成</strong><em>结合健康画像，起草专属方案</em></span></button></li>
+                        <li class="zt-cap zt-cap--R2"><button type="button" class="zt-cap-btn"><span class="zt-cap-ico"><img src="/images/capsule-icons/05-assessment.png" alt="" /></span><span class="zt-cap-copy"><strong>随访与异常干预</strong><em>追踪打卡节律，指标异常预警</em></span></button></li>
+                        <li class="zt-cap zt-cap--R3"><button type="button" class="zt-cap-btn"><span class="zt-cap-ico"><img src="/images/capsule-icons/06-followup.png" alt="" /></span><span class="zt-cap-copy"><strong>动态画像与总结</strong><em>数据更新重塑画像，生成总结</em></span></button></li>
+                      </ul>
+                    </div>
+                  </div>
+                </div>
+              </section>
+              <div class="zt-pair-col-wrap">
+                <aside class="zt-pair-card">
+                  <div class="zt-pair-head">
+                    <span class="zt-star">✦</span>
+                    <div>
+                      <h2>健管师 + AI 智能体 携手共进</h2>
+                      <p>AI 处理繁琐工作，您专注专业服务</p>
+                    </div>
+                  </div>
+                  <div class="zt-pair-body">
+                    <div class="zt-pair-col zt-pair-col--ai">
+                      <h3>AI 智能体 · 做好「执行者」</h3>
+                      <ul>
+                        <li>智能提醒与任务执行</li>
+                        <li>资料整理与分析</li>
+                        <li>方案生成与优化</li>
+                        <li>跟踪随访与评估</li>
+                      </ul>
+                    </div>
+                    <div class="zt-pair-plus">+</div>
+                    <div class="zt-pair-col zt-pair-col--pro">
+                      <h3>健管师 · 做好「专业者」</h3>
+                      <ul>
+                        <li>专业评估与判断</li>
+                        <li>个性化方案制定</li>
+                        <li>情感陪伴与激励</li>
+                        <li>健康价值传递</li>
+                      </ul>
+                    </div>
+                  </div>
+                  <div class="zt-pair-banner">🏆 共同为用户提供更专业、更有温度的健康管理服务</div>
+                </aside>
+              </div>
+            </div>
+            <div class="zt-action-grid">
+              <section class="zt-quick-card">
+                <div class="zt-quick-title">
+                  <span class="zt-rocket">🚀</span>
+                  <h3>快速开启您的健管工作 · 只需 3 步完成初始化</h3>
+                </div>
+                <div class="zt-quick-row">
+                  <div class="zt-step is-current"><span class="zt-step-n">1</span><div><strong>创建专属健管组</strong><em>建立您的服务团队</em></div></div>
+                  <span class="zt-step-arrow">→</span>
+                  <div class="zt-step is-pending"><span class="zt-step-n">2</span><div><strong>录入或认领患者</strong><em>完善患者健康资料</em></div></div>
+                  <span class="zt-step-arrow">→</span>
+                  <div class="zt-step is-pending"><span class="zt-step-n">3</span><div><strong>完成首诊评估</strong><em>采集健康信息，生成评估报告</em></div></div>
+                  <button type="button" class="zt-quick-cta">开始创建 →</button>
+                </div>
+              </section>
+              <section class="zt-talk-card">
+                <div class="zt-talk-head">
+                  <div class="zt-talk-who"><img src="/images/agent-logo.png" alt="" /><span>与 AI 健管智能体对话</span></div>
+                  <em class="zt-talk-live">● 随时在线</em>
+                </div>
+                <p class="zt-talk-hint">您可以直接向智能体提问，获取专业支持。</p>
+                <div class="zt-talk-input">
+                  <input type="text" placeholder="例如：帮我制定一份高血压管理方案..." />
+                  <button type="button">✈</button>
+                </div>
+              </section>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="meta" id="meta">measuring…</div>
+  <script>
+    function measure() {
+      const s = document.getElementById('stage');
+      const r = s.getBoundingClientRect();
+      const img = s.querySelector('.zt-visual-img');
+      const ir = img.getBoundingClientRect();
+      document.getElementById('meta').textContent =
+        `stage ${Math.round(r.width)}×${Math.round(r.height)}  hero ${Math.round(ir.width)}×${Math.round(ir.height)} (${(ir.width/r.width*100).toFixed(0)}%w)  colW=${Math.round(s.parentElement.getBoundingClientRect().width)}`;
+    }
+    addEventListener('load', measure);
+    addEventListener('resize', measure);
+  </script>
+</body>
+</html>

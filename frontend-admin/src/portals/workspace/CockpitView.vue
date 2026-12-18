@@ -38,7 +38,12 @@ import BatchServeWorkbenchDrawer, {
 const BATCH_SERVE_TEAM_ALL = '__ALL__'
 import { setAgentDraft } from '../../shared/agent-draft-bus'
 import { pushCarePlanCompose } from '../../shared/care-plan-compose-nav'
-import { onAgentCarePlanUpdated } from '../../shared/agent-events'
+import {
+  onAgentCarePlanDraftDiscarded,
+  onAgentCarePlanUpdated,
+  onAgentReportDraftSettled,
+  type AgentReportSettleReason,
+} from '../../shared/agent-events'
 import { subscribePatientCrossTab } from '../../shared/patient-cross-tab'
 import {
   notifyCockpitTasksPossiblyChanged,
@@ -878,7 +883,7 @@ const composerPlaceholder = computed(() => {
   }
   // 新手第一步未完成：引导问建组，避免暗示可直接建档
   if (needsPrimaryTeam.value) {
-    return '问我关于建组的问题，或点击左侧按钮开始...'
+    return '问我关于建组的问题，或点击「立即创建健管组」开始...'
   }
   return '输入患者信息，或说「帮我建档」...'
 })
@@ -927,14 +932,124 @@ const onboardingHasMyPatient = computed(() => {
 const leftRailReady = ref(false)
 
 /**
- * 新手起步：仅在「没建组」或「组下还没有任何患者」时展示。
- * 一旦有患者（含未分组），立刻切回「今日优先」。
- * 未分组后的「去分配」改由点选患者后的 AI 承接，不再用整栏清单卡住。
+ * 零组冷启宽幅引导：尚未创建任何健管组时，隐藏左右窄栏，改用居中三层引导画布。
+ * 建组成功（primaryCareTeamCount > 0）后立即切回正式三栏工作台。
  */
-const isColdStart = computed(() => {
-  if (!leftRailReady.value) return false
-  return needsPrimaryTeam.value || !onboardingHasMyPatient.value
-})
+const showZeroTeamGuide = computed(() => leftRailReady.value && needsPrimaryTeam.value)
+
+/**
+ * 左栏「新手起步」清单已由零组宽幅引导替代。
+ * 建组成功后一律走正式三栏（今日优先 / 对话 / 焦点），不再用左栏步骤清单卡住。
+ * 保留计算属性供既有引用（简报隐藏、empty starters 等）兼容，恒为 false。
+ */
+const isColdStart = computed(() => false)
+
+/**
+ * 零组冷启 · 智能体能力胶囊（1~6 服务闭环，左右分列）。
+ * 文案保持现有服务闭环；图标使用设计稿 3D 能力胶囊素材。
+ */
+type ZeroTeamCapability = {
+  key: string
+  step: number
+  title: string
+  desc: string
+  detail: string
+  icon: string
+}
+
+/** 顺时针轨道节点：11→1→3→5→7→9 点方向 */
+const zeroTeamCapabilities: ZeroTeamCapability[] = [
+  {
+    key: 'archive',
+    step: 1,
+    icon: '/images/capsule-icons/01-smart-reminder.png',
+    title: '一句话极速建档',
+    desc: '口述或粘贴文字，秒级创建档案',
+    detail: '口述或粘贴一段文字，即可快速创建患者档案，减少重复录入。',
+  },
+  {
+    key: 'assess-parse',
+    step: 2,
+    icon: '/images/capsule-icons/02-patient-chat.png',
+    title: '智能评估解析',
+    desc: '信息自动填表，提炼评估摘要',
+    detail: '自动解析评估信息并预填表单，提炼关键摘要供你核对确认。',
+  },
+  {
+    key: 'report-ocr',
+    step: 3,
+    icon: '/images/capsule-icons/03-records.png',
+    title: '报告与指标识别',
+    desc: '拍照/文字识别，自动录入指标',
+    detail: '支持拍照或文字识别检验报告，自动提取并录入关键指标。',
+  },
+  {
+    key: 'plan-gen',
+    step: 4,
+    icon: '/images/capsule-icons/04-plan.png',
+    title: '个性化方案生成',
+    desc: '结合健康画像，起草专属方案',
+    detail: '结合健康画像辅助起草个性化管理方案，由你审核后落地执行。',
+  },
+  {
+    key: 'followup',
+    step: 5,
+    icon: '/images/capsule-icons/05-assessment.png',
+    title: '随访与异常干预',
+    desc: '追踪打卡节律，指标异常预警',
+    detail: '跟踪打卡与执行节律，指标异常时及时预警，方便你介入干预。',
+  },
+  {
+    key: 'portrait',
+    step: 6,
+    icon: '/images/capsule-icons/06-followup.png',
+    title: '动态画像与总结',
+    desc: '数据更新重塑画像，生成总结',
+    detail: '随数据更新持续重塑健康画像，并生成阶段性总结供复盘。',
+  },
+]
+
+const activeZeroTeamCapKey = ref<string | null>(null)
+const activeZeroTeamCap = computed(
+  () => zeroTeamCapabilities.find((c) => c.key === activeZeroTeamCapKey.value) ?? null,
+)
+
+function toggleZeroTeamCap(key: string) {
+  activeZeroTeamCapKey.value = activeZeroTeamCapKey.value === key ? null : key
+}
+
+/** 右侧分工：对照设计稿 4 条 */
+const zeroTeamAgentDuties = [
+  '智能提醒与任务执行',
+  '资料整理与分析',
+  '方案生成与优化',
+  '跟踪随访与评估',
+]
+
+const zeroTeamProDuties = [
+  '专业评估与判断',
+  '个性化方案制定',
+  '情感陪伴与激励',
+  '健康价值传递',
+]
+
+const zeroTeamDraft = ref('')
+const zeroTeamTalkInputRef = ref<HTMLInputElement | null>(null)
+
+function trySendZeroTeamDraft() {
+  ElMessage.warning('请先创建专属健管组，再与 AI 健管智能体对话')
+}
+
+const zeroTeamCapsLeft = computed(() => zeroTeamCapabilities.filter((c) => c.step <= 3))
+const zeroTeamCapsRight = computed(() => zeroTeamCapabilities.filter((c) => c.step >= 4))
+
+/** 冷启主视觉（public，柔边 PNG + CSS mask，保持 16:10） */
+const ZERO_TEAM_HERO_SRC = '/images/hero-copilot.png?v=soft-orbit-r9'
+
+function openCreateCareTeamFromGuide() {
+  createCareTeamPresetName.value = null
+  createCareTeamOpen.value = true
+}
 
 /**
  * 零数据新手：无主责组且机构内无患者。
@@ -956,6 +1071,20 @@ watch(isColdStart, (cold, wasCold) => {
     const qTab = qTabRaw === 'intake' ? 'urgent' : qTabRaw
     if (qTab === 'urgent' || qTab === 'watch' || qTab === 'mine') return
     tab.value = 'urgent'
+    await loadPriority()
+    applyDefaultCockpitTab()
+  })()
+})
+
+/** 零组 → 已建组：切入正式三栏后刷新名单与默认 Tab */
+watch(needsPrimaryTeam, (need, wasNeed) => {
+  if (!leftRailReady.value || !wasNeed || need) return
+  void (async () => {
+    await searchPatients()
+    const qTabRaw = typeof route.query.tab === 'string' ? route.query.tab : ''
+    const qTab = qTabRaw === 'intake' ? 'urgent' : qTabRaw
+    if (qTab === 'urgent' || qTab === 'watch' || qTab === 'mine') return
+    tab.value = 'mine'
     await loadPriority()
     applyDefaultCockpitTab()
   })()
@@ -1921,6 +2050,41 @@ const focusPanelCollapsed = computed(
     !todayBoardOpen.value &&
     draftInbox.value.length === 0,
 )
+
+/** 笔记本小屏（< xl/1280）：右栏改为滑出浮层，不挤占中间对话 */
+const COCKPIT_XL_MIN = 1280
+const isCompactCockpit = ref(
+  typeof window !== 'undefined'
+    ? window.matchMedia(`(max-width: ${COCKPIT_XL_MIN - 1}px)`).matches
+    : false,
+)
+const rightAssistOpen = ref(false)
+let cockpitViewportMq: MediaQueryList | null = null
+
+function syncCompactCockpit(e?: MediaQueryList | MediaQueryListEvent) {
+  const compact =
+    (e ?? cockpitViewportMq)?.matches ??
+    window.matchMedia(`(max-width: ${COCKPIT_XL_MIN - 1}px)`).matches
+  isCompactCockpit.value = compact
+  if (!compact) rightAssistOpen.value = false
+}
+
+const showRightAssistFab = computed(
+  () => isCompactCockpit.value && !showZeroTeamGuide.value && !rightAssistOpen.value,
+)
+
+const showRightPanel = computed(() => {
+  if (isCompactCockpit.value) return rightAssistOpen.value
+  return !focusPanelCollapsed.value
+})
+
+function openRightAssist() {
+  rightAssistOpen.value = true
+}
+
+function closeRightAssist() {
+  rightAssistOpen.value = false
+}
 
 /**
  * 空会话引导卡已有「新建患者档案」时，简报区隐藏重复建档 chip。
@@ -3931,6 +4095,7 @@ async function loadFocus(peopleId: string) {
       focus.value?.pendingDrafts || [],
       focus.value?.openTasks || [],
     )
+    retireAbsentCarePlanDraftActions(peopleId, focus.value?.pendingDrafts || [])
   } catch (e) {
     focus.value = null
     ElMessage.error(e instanceof Error ? e.message : '加载患者快照失败')
@@ -4798,6 +4963,7 @@ async function selectPatient(
     abortActiveChat('select-patient')
   }
   focusPeopleId.value = peopleId
+  if (isCompactCockpit.value) rightAssistOpen.value = true
   try {
     sessionStorage.setItem(COCKPIT_FOCUS_KEY, peopleId)
   } catch {
@@ -5455,8 +5621,23 @@ function collapseSameSheetActions(actions: AgentAction[]): AgentAction[] {
   return out
 }
 
+/** 已结案且文案相同的按钮只留一枚（历史气泡里「草稿已丢弃」重复等） */
+function collapseDuplicateDoneActions(actions: AgentAction[]): AgentAction[] {
+  const seenDone = new Set<string>()
+  const out: AgentAction[] = []
+  for (const a of actions) {
+    if (a.runState === 'done') {
+      const key = String(a.label || '').trim() || `${a.type}:${a.path || ''}`
+      if (seenDone.has(key)) continue
+      seenDone.add(key)
+    }
+    out.push(a)
+  }
+  return out
+}
+
 function displayActions(actions: AgentAction[]) {
-  return collapseSameSheetActions(actions)
+  return collapseDuplicateDoneActions(collapseSameSheetActions(actions))
 }
 
 function rankBubbleAction(a: AgentAction) {
@@ -7044,6 +7225,19 @@ function isCarePlanChatAction(a: AgentAction): boolean {
   return false
 }
 
+/** 依赖「当前还有未发布草稿」的气泡动作：丢弃后应收掉，勿误伤「生成方案」 */
+function isCarePlanDraftChatAction(a: AgentAction): boolean {
+  if (a.path === 'PUBLISH_CARE_PLAN') return true
+  if (a.label === '草稿已丢弃') return true
+  if (a.type === 'PREVIEW' && (a.path === 'care-plan' || /方案草稿|预览全文/.test(a.label || ''))) {
+    return true
+  }
+  if (a.type === 'OPEN_SHEET' && a.path === 'care-plan') {
+    return /确认发布|编辑方案草稿|查看方案草稿|预览全文|草稿已丢弃/.test(a.label || '')
+  }
+  return /确认发布方案|编辑方案草稿|查看方案草稿/.test(a.label || '')
+}
+
 function isReportReviewChatAction(a: AgentAction): boolean {
   if (a.path === 'PUBLISH_REPORT') return true
   if (a.type === 'OPEN_SHEET' && a.path === 'reports') {
@@ -7127,13 +7321,25 @@ function retireCarePlanChatActions(peopleId: string) {
         (a) => (!a.peopleId || a.peopleId === peopleId) && isCarePlanChatAction(a),
       )
       if (!hit) continue
+      let keptDone = false
+      const next: AgentAction[] = []
       for (const a of msg.actions) {
-        if (a.peopleId && a.peopleId !== peopleId) continue
-        if (!isCarePlanChatAction(a)) continue
+        if (a.peopleId && a.peopleId !== peopleId) {
+          next.push(a)
+          continue
+        }
+        if (!isCarePlanChatAction(a)) {
+          next.push(a)
+          continue
+        }
+        // 同气泡多入口：只留一枚「已发布方案」
+        if (keptDone) continue
         a.runState = 'done'
-        if (a.path === 'PUBLISH_CARE_PLAN') a.label = '已发布方案'
-        else a.label = '方案已发布'
+        a.label = '已发布方案'
+        keptDone = true
+        next.push(a)
       }
+      msg.actions = next
       if (msg.carePlanPreview) {
         msg.carePlanPreview = {
           ...msg.carePlanPreview,
@@ -7158,9 +7364,147 @@ function onCarePlanPublishedFromSheet() {
   void refreshAfterTaskChange(id)
 }
 
+/** 草稿已丢弃：会话里「确认发布 / 编辑草稿」立刻置灰，避免再点出「无草稿可发布」 */
+function retireCarePlanDraftChatActions(peopleId: string) {
+  if (!peopleId) return
+  let touched = false
+  const patch = (list: ChatMessage[]) => {
+    for (const msg of list) {
+      if (msg.actions?.length) {
+        let keptDone = false
+        const next: AgentAction[] = []
+        for (const a of msg.actions) {
+          const mine = !a.peopleId || a.peopleId === peopleId
+          if (!mine || !isCarePlanDraftChatAction(a)) {
+            next.push(a)
+            continue
+          }
+          // 同气泡常挂「编辑草稿 + 确认发布」：只留一枚「草稿已丢弃」，其余直接拿掉
+          if (keptDone) {
+            touched = true
+            continue
+          }
+          if (a.runState !== 'done' || a.label !== '草稿已丢弃') {
+            a.runState = 'done'
+            a.label = '草稿已丢弃'
+            touched = true
+          }
+          keptDone = true
+          next.push(a)
+        }
+        if (next.length !== msg.actions.length) {
+          msg.actions = next
+          touched = true
+        }
+      }
+      if (msg.carePlanPreview && msg.carePlanPreview.status !== 'ACTIVE') {
+        msg.carePlanPreview = {
+          ...msg.carePlanPreview,
+          status: 'DISCARDED',
+          statusLabel: '草稿已丢弃',
+        }
+        touched = true
+      }
+    }
+  }
+  patch(messages.value)
+  const cached = patientSessionCache.get(peopleId)
+  if (cached) patch(cached.messages)
+  if (touched && focusPeopleId.value === peopleId) cachePatientSession(peopleId)
+}
+
+function onCarePlanDraftDiscardedFromSheet() {
+  const id = sheetPeopleId.value || focusPeopleId.value
+  if (!id) return
+  retireCarePlanDraftChatActions(id)
+  if (stickyCapability.value === 'CARE_PLAN') stickyCapability.value = null
+  void refreshAfterTaskChange(id)
+}
+
 /**
- * 按剩余草稿/待办结算审阅按钮：只灰掉已发布的那份报告；
+ * 焦点刷新后：若已无方案草稿，收掉仍挂着的发布/编辑草稿气泡
+ * （覆盖全屏制定页丢弃后回到驾驶舱、或其它标签页丢弃的情况）
+ */
+function retireAbsentCarePlanDraftActions(peopleId: string, pending: PendingDraft[]) {
+  if (!peopleId) return
+  if (pending.some((d) => d.kind === 'CARE_PLAN')) return
+  retireCarePlanDraftChatActions(peopleId)
+}
+
+function reportSettleDoneLabel(
+  a: AgentAction,
+  reason: AgentReportSettleReason | 'gone',
+): string {
+  if (reason === 'skipped') return a.path === 'PUBLISH_REPORT' ? '已跳过报告' : '报告已跳过'
+  if (reason === 'voided') return '报告已作废'
+  if (reason === 'published') return a.path === 'PUBLISH_REPORT' ? '已发布报告' : '报告已发布'
+  // 焦点刷新只知道草稿没了，不能默认当成「已发布」
+  return '报告已处理'
+}
+
+/**
+ * 立即收掉指定报告的审阅/发布气泡（发布/跳过/作废后立刻生效）。
+ * 有 reportId 时只收该份；无 reportId 时收该患者全部报告审阅动作。
+ */
+function retireReportReviewChatActions(
+  peopleId: string,
+  reason: AgentReportSettleReason,
+  reportId?: string,
+) {
+  if (!peopleId) return
+  const targetId = reportId?.trim() || ''
+  let touched = false
+  const patch = (list: ChatMessage[]) => {
+    for (const msg of list) {
+      if (!msg.actions?.length) continue
+      let keptDone = false
+      const next: AgentAction[] = []
+      for (const a of msg.actions) {
+        if (a.peopleId && a.peopleId !== peopleId) {
+          next.push(a)
+          continue
+        }
+        if (!isReportReviewChatAction(a)) {
+          next.push(a)
+          continue
+        }
+        const rid = typeof a.payload?.reportId === 'string' ? a.payload.reportId.trim() : ''
+        if (targetId && (!rid || rid !== targetId)) {
+          next.push(a)
+          continue
+        }
+        // 审阅 + 发布并排时只留一枚结案标签
+        if (keptDone || a.runState === 'done') {
+          if (a.runState === 'done' && !keptDone) {
+            keptDone = true
+            next.push(a)
+          } else {
+            touched = true
+          }
+          continue
+        }
+        a.runState = 'done'
+        a.label = reportSettleDoneLabel(a, reason)
+        keptDone = true
+        next.push(a)
+        touched = true
+      }
+      if (next.length !== msg.actions.length) {
+        msg.actions = next
+        touched = true
+      }
+    }
+  }
+  patch(messages.value)
+  const cached = patientSessionCache.get(peopleId)
+  if (cached) patch(cached.messages)
+  if (touched && focusPeopleId.value === peopleId) cachePatientSession(peopleId)
+}
+
+/**
+ * 按剩余草稿/待办结算审阅按钮：只灰掉已结案的那份报告；
  * 无 reportId 的泛化「审阅报告」仅在该患者已无报告待办时才收掉。
+ * 标签用「报告已处理」，避免跳过/作废被误标成「已发布」。
  */
 function retireSettledReportReviewActions(
   peopleId: string,
@@ -7188,7 +7532,7 @@ function retireSettledReportReviewActions(
           continue
         }
         a.runState = 'done'
-        a.label = a.path === 'PUBLISH_REPORT' ? '已发布报告' : '报告已发布'
+        a.label = reportSettleDoneLabel(a, 'gone')
         touched = true
       }
     }
@@ -7524,15 +7868,45 @@ const intakePatientMeta = computed(() => {
 
 const intakeParsePending = ref(false)
 
+/** 问卷打开时：解析结果进右侧问卷核对，不在会话里再铺交互卡 */
+function showChatExtractInThread(review?: ChatExtractReview | null) {
+  if (!review) return false
+  if (review.intake && intakeDocked.value) return false
+  return true
+}
+
 function finishIntakeParse(card?: ChatExtractReview | null) {
-  if (!intakeParsePending.value) return
+  const fromImport = intakeParsePending.value
   intakeParsePending.value = false
-  if (card && (card.items?.length || card.ignored?.length)) {
+  if (!intakeDocked.value) return
+  // 仅问卷字段提取走右侧核对；档案/指标卡仍留在会话里
+  if (!card?.intake) {
+    if (fromImport) intakeFormRef.value?.presentParseFailed?.('这次没有整理出可写入问卷的字段')
+    return
+  }
+  const hasRows = !!(card.items?.length || card.ignored?.length)
+  if (hasRows) {
     extractReviewTarget.value = card
+    if (fromImport) {
+      // 信息导入页点的「AI 解析」：留在导入页展示匹配结果
+      void intakeFormRef.value?.presentParseReview?.(card)
+      return
+    }
+    // 会话里顺手整理：进填写页的问卷内核对，避免会话框再塞一张核对卡
+    const rows = card.items.filter((row) => row.target === 'INTAKE' && !row.removed && !row.outcome)
+    if (rows.length && intakeFormRef.value?.openExtractReview) {
+      void intakeFormRef.value.openExtractReview(
+        rows,
+        (card.ignored || []).map((item) => ({ quote: item.quote || '', reason: item.reason || '' })),
+      )
+      return
+    }
     void intakeFormRef.value?.presentParseReview?.(card)
     return
   }
-  intakeFormRef.value?.presentParseFailed?.('这次没有整理出可写入问卷的字段')
+  if (fromImport) {
+    intakeFormRef.value?.presentParseFailed?.('这次没有整理出可写入问卷的字段')
+  }
 }
 
 function onIntakeParseImport(text: string) {
@@ -7875,7 +8249,14 @@ function onReportPublished() {
   const id = sheetPeopleId.value || focusPeopleId.value
   stickyCapability.value = null
   sheetOpen.value = false
-  // 刷新焦点后按剩余草稿结算；只灰掉已发布的那份，其它审阅按钮保留
+  // 按钮收口由 emitAgentReportDraftSettled 带 reportId 完成；这里关抽屉并刷新焦点
+  void refreshAfterTaskChange(id)
+}
+
+function onReportSettledFromSheet() {
+  const id = sheetPeopleId.value || focusPeopleId.value
+  if (!id) return
+  // 跳过/作废：具体气泡已由 agent-events 收掉；此处补焦点刷新
   void refreshAfterTaskChange(id)
 }
 function goObservations() {
@@ -8269,6 +8650,8 @@ const COCKPIT_DAY_ORG_START_PREFIX = 'healix.cockpit.dayOrgStart'
 
 let stopCockpitTasksRefresh: (() => void) | null = null
 let stopCarePlanUpdated: (() => void) | null = null
+let stopCarePlanDraftDiscarded: (() => void) | null = null
+let stopReportDraftSettled: (() => void) | null = null
 let stopPatientCrossTab: (() => void) | null = null
 let stopVisibilityRefresh: (() => void) | null = null
 
@@ -8438,6 +8821,9 @@ watch(
 )
 
 onMounted(async () => {
+  cockpitViewportMq = window.matchMedia(`(max-width: ${COCKPIT_XL_MIN - 1}px)`)
+  syncCompactCockpit(cockpitViewportMq)
+  cockpitViewportMq.addEventListener('change', syncCompactCockpit)
   if (chipHandler) chipHandler.value = onChip
   stopCockpitTasksRefresh = onCockpitTasksPossiblyChanged((id) => {
     scheduleRefreshAfterTaskChange(id)
@@ -8447,6 +8833,23 @@ onMounted(async () => {
     () => {
       const id = sheetPeopleId.value || focusPeopleId.value
       if (id) retireCarePlanChatActions(id)
+    },
+  )
+  stopCarePlanDraftDiscarded = onAgentCarePlanDraftDiscarded(
+    () => sheetPeopleId.value || focusPeopleId.value || '',
+    (id) => {
+      retireCarePlanDraftChatActions(id)
+      if (focusPeopleId.value === id && stickyCapability.value === 'CARE_PLAN') {
+        stickyCapability.value = null
+      }
+      void refreshAfterTaskChange(id)
+    },
+  )
+  stopReportDraftSettled = onAgentReportDraftSettled(
+    () => sheetPeopleId.value || focusPeopleId.value || '',
+    (ev) => {
+      retireReportReviewChatActions(ev.peopleId, ev.reason, ev.reportId)
+      void refreshAfterTaskChange(ev.peopleId)
     },
   )
   // 首诊在新标签提交后，驾驶舱页签收到广播 → 刷新焦点并灰掉办结气泡
@@ -8519,10 +8922,16 @@ onUnmounted(() => {
   // 离开驾驶舱（如进制定页）时固化当前患者会话，返回可直接恢复
   if (focusPeopleId.value) cachePatientSession(focusPeopleId.value)
   else cacheOrgSession()
+  cockpitViewportMq?.removeEventListener('change', syncCompactCockpit)
+  cockpitViewportMq = null
   stopCockpitTasksRefresh?.()
   stopCockpitTasksRefresh = null
   stopCarePlanUpdated?.()
   stopCarePlanUpdated = null
+  stopCarePlanDraftDiscarded?.()
+  stopCarePlanDraftDiscarded = null
+  stopReportDraftSettled?.()
+  stopReportDraftSettled = null
   stopPatientCrossTab?.()
   stopPatientCrossTab = null
   stopVisibilityRefresh?.()
@@ -8535,12 +8944,214 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="cockpit">
+  <div class="cockpit" :class="{ 'cockpit--zero-team': showZeroTeamGuide }">
+    <!-- 首屏加载：避免未建组态先闪三栏骨架 -->
     <div
+      v-if="!leftRailReady"
+      class="cockpit-boot"
+      v-loading="true"
+      aria-label="正在加载智能驾驶舱"
+    />
+
+    <!-- 未建组：对照设计稿 1:1；能力胶囊文案为服务闭环 1~6 -->
+    <div v-else-if="showZeroTeamGuide" class="zero-team-guide" aria-label="智能体与健管师协作引导">
+      <div class="zt-page">
+        <header class="zt-welcome">
+          <h1>欢迎使用 Healix 智能健管工作台</h1>
+          <p>让 AI 成为您的专业助手，与您一起守护每一位用户的健康</p>
+        </header>
+
+        <div class="zt-main-grid">
+          <section class="zt-visual" aria-label="协作主视觉">
+            <div
+              class="zt-orbit"
+              :class="{ 'has-cap-active': !!activeZeroTeamCapKey }"
+            >
+              <!--
+                画幅 16:10。插画柔边浮动 + SVG 虚线轨道；6 胶囊环绕。
+              -->
+              <div class="zt-orbit-stage">
+                <!-- 大屏：SVG 星轨 + 插画叠层；小屏：仅插画，胶囊改下方网格 -->
+                <div class="zt-orbit-hero">
+                  <svg class="zt-orbit-track" viewBox="0 0 800 500" aria-hidden="true">
+                    <ellipse class="zt-orbit-glow" cx="400" cy="250" rx="348" ry="208" />
+                    <ellipse
+                      class="zt-orbit-dash"
+                      cx="400"
+                      cy="250"
+                      rx="328"
+                      ry="192"
+                      fill="none"
+                      stroke="#60A5FA"
+                      stroke-width="1.75"
+                      stroke-dasharray="7 7"
+                    />
+                  </svg>
+                  <img
+                    class="zt-visual-img"
+                    :src="ZERO_TEAM_HERO_SRC"
+                    alt="健管智能体与健管师并肩协作"
+                  />
+                </div>
+
+                <div class="zt-caps-board">
+                  <ul class="zt-caps zt-caps--left" aria-label="建档与评估">
+                    <li
+                      v-for="(cap, idx) in zeroTeamCapsLeft"
+                      :key="cap.key"
+                      class="zt-cap"
+                      :class="[
+                        'zt-cap--L' + (idx + 1),
+                        'zt-cap--step-' + cap.step,
+                        { 'is-active': activeZeroTeamCapKey === cap.key },
+                      ]"
+                    >
+                      <button type="button" class="zt-cap-btn" @click="toggleZeroTeamCap(cap.key)">
+                        <span class="zt-cap-ico" aria-hidden="true">
+                          <img :src="cap.icon" alt="" />
+                        </span>
+                        <span class="zt-cap-copy">
+                          <strong>{{ cap.title }}</strong>
+                          <em>{{ cap.desc }}</em>
+                        </span>
+                      </button>
+                    </li>
+                  </ul>
+
+                  <ul class="zt-caps zt-caps--right" aria-label="方案与长效管理">
+                    <li
+                      v-for="(cap, idx) in zeroTeamCapsRight"
+                      :key="cap.key"
+                      class="zt-cap"
+                      :class="[
+                        'zt-cap--R' + (idx + 1),
+                        'zt-cap--step-' + cap.step,
+                        { 'is-active': activeZeroTeamCapKey === cap.key },
+                      ]"
+                    >
+                      <button type="button" class="zt-cap-btn" @click="toggleZeroTeamCap(cap.key)">
+                        <span class="zt-cap-ico" aria-hidden="true">
+                          <img :src="cap.icon" alt="" />
+                        </span>
+                        <span class="zt-cap-copy">
+                          <strong>{{ cap.title }}</strong>
+                          <em>{{ cap.desc }}</em>
+                        </span>
+                      </button>
+                    </li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="activeZeroTeamCap" class="zt-cap-tip" role="status">
+              <strong>{{ activeZeroTeamCap.title }}</strong>
+              <span>{{ activeZeroTeamCap.detail }}</span>
+            </div>
+          </section>
+
+          <div class="zt-pair-col-wrap">
+            <aside class="zt-pair-card">
+              <div class="zt-pair-head">
+                <span class="zt-star" aria-hidden="true">✦</span>
+                <div>
+                  <h2>健管师 + AI 智能体 携手共进</h2>
+                  <p>AI 处理繁琐工作，您专注专业服务</p>
+                </div>
+              </div>
+
+              <div class="zt-pair-body">
+                <div class="zt-pair-col zt-pair-col--ai">
+                  <h3>AI 智能体 · 做好「执行者」</h3>
+                  <ul>
+                    <li v-for="item in zeroTeamAgentDuties" :key="item">{{ item }}</li>
+                  </ul>
+                </div>
+                <div class="zt-pair-plus" aria-hidden="true">+</div>
+                <div class="zt-pair-col zt-pair-col--pro">
+                  <h3>健管师 · 做好「专业者」</h3>
+                  <ul>
+                    <li v-for="item in zeroTeamProDuties" :key="item">{{ item }}</li>
+                  </ul>
+                </div>
+              </div>
+
+              <div class="zt-pair-banner">
+                🏆 共同为用户提供更专业、更有温度的健康管理服务
+              </div>
+            </aside>
+          </div>
+        </div>
+
+        <div class="zt-action-grid">
+          <section class="zt-quick-card">
+            <div class="zt-quick-title">
+              <span class="zt-rocket" aria-hidden="true">🚀</span>
+              <h3>快速开启您的健管工作 · 只需 3 步完成初始化</h3>
+            </div>
+            <div class="zt-quick-row">
+              <div class="zt-step is-current">
+                <span class="zt-step-n">1</span>
+                <div>
+                  <strong>创建专属健管组</strong>
+                  <em>建立您的服务团队</em>
+                </div>
+              </div>
+              <span class="zt-step-arrow" aria-hidden="true">→</span>
+              <div class="zt-step is-pending">
+                <span class="zt-step-n">2</span>
+                <div>
+                  <strong>录入或认领患者</strong>
+                  <em>完善患者健康资料</em>
+                </div>
+              </div>
+              <span class="zt-step-arrow" aria-hidden="true">→</span>
+              <div class="zt-step is-pending">
+                <span class="zt-step-n">3</span>
+                <div>
+                  <strong>完成首诊评估</strong>
+                  <em>采集健康信息，生成评估报告</em>
+                </div>
+              </div>
+              <button type="button" class="zt-quick-cta" @click="openCreateCareTeamFromGuide">
+                开始创建 →
+              </button>
+            </div>
+          </section>
+
+          <section class="zt-talk-card">
+            <div class="zt-talk-head">
+              <div class="zt-talk-who">
+                <img :src="AGENT_LOGO" :alt="AGENT_NAME" />
+                <span>与 AI 健管智能体对话</span>
+              </div>
+              <em class="zt-talk-live">● 随时在线</em>
+            </div>
+            <p class="zt-talk-hint">您可以直接向智能体提问，获取专业支持。</p>
+            <div class="zt-talk-input" title="请先创建健管组后再发送">
+              <input
+                ref="zeroTeamTalkInputRef"
+                v-model="zeroTeamDraft"
+                type="text"
+                placeholder="例如：帮我制定一份高血压管理方案..."
+                @keydown.enter.prevent="trySendZeroTeamDraft"
+              />
+              <button type="button" aria-label="发送（需先建组）" @click="trySendZeroTeamDraft">
+                ✈
+              </button>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+
+    <div
+      v-else
       class="board"
       :class="{
-        'focus-collapsed': focusPanelCollapsed,
+        'focus-collapsed': focusPanelCollapsed || isCompactCockpit,
         'is-cold-start': isColdStart,
+        'is-compact': isCompactCockpit,
       }"
     >
       <!-- 左：今日优先 / 冷启动步骤清单 -->
@@ -9330,7 +9941,7 @@ onUnmounted(() => {
                 @discard="discardOcr(msg)"
               />
               <ChatExtractReviewCard
-                v-if="msg.chatExtract && focusPeopleId"
+                v-if="msg.chatExtract && focusPeopleId && showChatExtractInThread(msg.chatExtract)"
                 :review="msg.chatExtract"
                 :people-id="focusPeopleId"
                 :gender="focus?.gender"
@@ -9589,21 +10200,49 @@ onUnmounted(() => {
         </el-drawer>
       </section>
 
-      <!-- 右：当前焦点（无患者时折叠，给中间对话让宽） -->
+      <!-- 小屏：右栏遮罩，点击关闭浮层 -->
+      <button
+        v-if="isCompactCockpit && rightAssistOpen"
+        type="button"
+        class="right-assist-mask"
+        aria-label="关闭助手面板"
+        @click="closeRightAssist"
+      />
+
+      <!-- 右：当前焦点（无患者时折叠；小屏改为右侧滑出浮层） -->
       <aside
-        v-show="!focusPanelCollapsed"
+        v-show="showRightPanel"
         class="col right"
+        :class="{ 'right-as-drawer': isCompactCockpit }"
         v-loading="focusLoading"
       >
         <div class="col-head">
           <div>
-            <h3>当前焦点</h3>
+            <h3>{{ isCompactCockpit ? 'AI 健管智能体' : '当前焦点' }}</h3>
             <p class="sub">{{
               focus ? '点击左侧卡片切换' : showTodayBoard ? '今日可推进的事' : focusEmptyHint
             }}</p>
           </div>
-          <div v-if="focus" class="col-actions">
-            <button type="button" class="icon-btn" title="清除焦点" @click="clearFocus">
+          <div class="col-actions">
+            <button
+              v-if="isCompactCockpit"
+              type="button"
+              class="icon-btn"
+              title="收起"
+              @click="closeRightAssist"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+            </button>
+            <button
+              v-else-if="focus"
+              type="button"
+              class="icon-btn"
+              title="清除焦点"
+              @click="clearFocus"
+            >
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <line x1="18" y1="6" x2="6" y2="18" />
                 <line x1="6" y1="6" x2="18" y2="18" />
@@ -9968,11 +10607,21 @@ onUnmounted(() => {
       </aside>
     </div>
 
+    <!-- 小屏唤醒右栏焦点 / 助手浮层 -->
+    <button
+      v-if="showRightAssistFab"
+      type="button"
+      class="right-assist-fab"
+      @click="openRightAssist"
+    >
+      ✨ AI 助手
+    </button>
+
     <el-dialog
       :model-value="intakeDocked"
       class="intake-glass-dialog"
       modal-class="intake-glass-overlay"
-      width="88vw"
+      width="96vw"
       align-center
       append-to-body
       :show-close="false"
@@ -10015,7 +10664,10 @@ onUnmounted(() => {
       :patient-name="focus?.displayName"
       :show-intake-detail-entry="focus?.intakeSubmitted === true"
       @published="onReportPublished"
+      @report-skipped="onReportSettledFromSheet"
+      @report-voided="onReportSettledFromSheet"
       @care-plan-published="onCarePlanPublishedFromSheet"
+      @care-plan-draft-discarded="onCarePlanDraftDiscardedFromSheet"
       @open-intake="onSheetOpenIntake"
       @intake-submitted="onIntakeSubmitted"
       @open-intake-detail="openIntakeDetail"
@@ -10161,6 +10813,1036 @@ onUnmounted(() => {
   overflow: hidden;
 }
 
+.cockpit--zero-team {
+  padding: 0;
+  background: transparent;
+  overflow: hidden;
+  position: relative;
+  width: 100%;
+  max-width: none;
+}
+
+/* 冷启首屏：彻底隐藏可能残留的全局悬浮球 / 右缘半截元素 */
+.cockpit--zero-team :deep(.agent-fab),
+.cockpit--zero-team ~ .agent-fab,
+.cockpit--zero-team .right-assist-fab,
+body:has(.cockpit--zero-team) .agent-fab,
+body:has(.cockpit--zero-team) .agent-fab-glow,
+body:has(.cockpit--zero-team) .agent-fab-ring {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+.cockpit-boot {
+  flex: 1;
+  min-height: 280px;
+  margin: 8px 0;
+  border-radius: 14px;
+  background: var(--admin-card, #fff);
+  border: 1px solid var(--ink-200, #e2e8f0);
+}
+
+
+
+
+
+/* Healix 零健管组冷启 · 验收样式（与 CockpitView.vue scoped 零组区块保持同步） */
+.zero-team-guide {
+  --zt-primary: #1677ff;
+  --zt-primary-soft: #eef5ff;
+  --zt-page-bg: #f3f6fb;
+  --zt-green-soft: #eaf8f1;
+  --zt-ink: #0f172a;
+  --zt-mute: #64748b;
+  --zt-card-radius: 16px;
+  --zt-gap: 18px;
+  --zt-cap-shadow: 0 10px 28px rgba(37, 99, 235, 0.08), 0 2px 8px rgba(15, 23, 42, 0.04);
+  --zt-card-shadow: 0 8px 28px rgba(15, 23, 42, 0.045);
+
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow-x: clip;
+  overflow-y: auto;
+  background:
+    radial-gradient(ellipse 58% 48% at 28% 22%, rgba(191, 219, 254, 0.55) 0%, transparent 62%),
+    radial-gradient(ellipse 42% 36% at 82% 10%, rgba(224, 242, 254, 0.55) 0%, transparent 58%),
+    radial-gradient(ellipse 40% 30% at 70% 78%, rgba(226, 232, 240, 0.45) 0%, transparent 60%),
+    var(--zt-page-bg);
+}
+
+.zt-page {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  flex: 1 1 auto;
+  min-height: calc(100vh - 52px);
+  height: 100%;
+  padding: 22px 32px 22px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.zt-welcome {
+  flex-shrink: 0;
+  margin-bottom: 2px;
+}
+
+.zt-welcome h1 {
+  margin: 0;
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: #0b1220;
+  line-height: 1.2;
+}
+
+.zt-welcome p {
+  margin: 8px 0 0;
+  font-size: 14px;
+  color: #64748b;
+  line-height: 1.55;
+}
+
+.zt-main-grid {
+  display: grid;
+  /* 笔记本（<1440）：单列，协作卡吃满宽避免蓝绿列内折行 */
+  grid-template-columns: 1fr;
+  gap: 18px;
+  align-items: center;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* ≥1440 / 2xl 口径：左 7 · 右 5 星轨双栏 */
+@media (min-width: 1440px) {
+  .zt-main-grid {
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  }
+}
+
+.zt-visual {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  overflow: visible;
+}
+
+.zt-orbit {
+  width: 100%;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+}
+
+/*
+ * 默认（<1440 笔记本）：插画收紧 + 胶囊在插画下方 2/3 列网格，绝不压脸。
+ * ≥1440：16:10 星轨舞台，胶囊 absolute 环绕。
+ */
+.zt-orbit-stage {
+  --zt-stage-w: 800;
+  --zt-stage-h: 500;
+  position: relative;
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+  height: auto;
+  flex-shrink: 0;
+  overflow: visible;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+
+.zt-orbit-hero {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.zt-orbit-track {
+  display: none;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 2;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.zt-orbit-glow {
+  fill: rgba(191, 219, 254, 0.18);
+  filter: blur(1.2px);
+}
+
+.zt-orbit-dash {
+  opacity: 1;
+  stroke: #7dd3fc;
+}
+
+.zt-visual-img {
+  position: relative;
+  z-index: 10;
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: min(420px, 78%);
+  max-height: 260px;
+  object-fit: contain;
+  object-position: center;
+  pointer-events: none;
+}
+
+/* 柔和光晕衬底：仅大屏星轨态启用 */
+.zt-orbit-hero::before {
+  content: none;
+}
+
+@keyframes zt-hero-glow {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+/* 小屏：左右两个 ul 用 contents 并入同一网格 */
+.zt-caps-board {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  z-index: 20;
+}
+
+@media (min-width: 768px) {
+  .zt-caps-board {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.zt-caps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: contents;
+  pointer-events: none;
+}
+
+.zt-cap {
+  position: static;
+  margin: 0;
+  width: 100%;
+  min-width: 0;
+  pointer-events: auto;
+  will-change: transform;
+  animation: none;
+}
+
+.zt-cap--L1,
+.zt-cap--L2,
+.zt-cap--L3,
+.zt-cap--R1,
+.zt-cap--R2,
+.zt-cap--R3 {
+  left: auto;
+  top: auto;
+  right: auto;
+  bottom: auto;
+}
+
+/* —— ≥1440：星轨环绕高级态 —— */
+@media (min-width: 1440px) {
+  .zt-orbit-stage {
+    display: block;
+    width: min(100%, 760px, calc((min(48vh, 480px)) * 16 / 10));
+    max-width: none;
+    margin: 0;
+    aspect-ratio: 16 / 10;
+    gap: 0;
+  }
+
+  .zt-orbit-hero {
+    position: absolute;
+    inset: 0;
+    width: auto;
+  }
+
+  .zt-orbit-hero::before {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 58%;
+    height: 68%;
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+    background: radial-gradient(
+      ellipse at center,
+      rgba(147, 197, 253, 0.36) 0%,
+      rgba(191, 219, 254, 0.16) 46%,
+      transparent 74%
+    );
+    filter: blur(16px);
+    z-index: 1;
+    pointer-events: none;
+    will-change: opacity;
+    animation: zt-hero-glow 4.6s ease-in-out infinite;
+  }
+
+  .zt-orbit-track {
+    display: block;
+  }
+
+  .zt-visual-img {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    max-width: 76%;
+    max-height: 90%;
+    transform: translate(-50%, -50%);
+    -webkit-mask-image: radial-gradient(
+      ellipse 80% 76% at 50% 48%,
+      #000 42%,
+      rgba(0, 0, 0, 0.9) 60%,
+      transparent 80%
+    );
+    mask-image: radial-gradient(
+      ellipse 80% 76% at 50% 48%,
+      #000 42%,
+      rgba(0, 0, 0, 0.9) 60%,
+      transparent 80%
+    );
+  }
+
+  .zt-caps-board {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: auto;
+    gap: 0;
+  }
+
+  .zt-caps {
+    display: block;
+    position: absolute;
+    inset: 0;
+  }
+
+  .zt-cap {
+    position: absolute;
+    width: 34%;
+    animation: zt-cap-float 3.8s ease-in-out infinite;
+  }
+
+  .zt-cap--L1 { left: 0%; top: 5%; }
+  .zt-cap--L2 { left: -3.5%; top: 39%; }
+  .zt-cap--L3 { left: 0.5%; bottom: 5%; }
+  .zt-cap--R1 { right: 0%; top: 5%; }
+  .zt-cap--R2 { right: -3.5%; top: 39%; }
+  .zt-cap--R3 { right: 0.5%; bottom: 5%; }
+}
+
+.zt-cap--step-1 { animation-delay: 0s; }
+.zt-cap--step-2 { animation-delay: 0.5s; }
+.zt-cap--step-3 { animation-delay: 1s; }
+.zt-cap--step-4 { animation-delay: 0.25s; }
+.zt-cap--step-5 { animation-delay: 0.75s; }
+.zt-cap--step-6 { animation-delay: 1.25s; }
+
+@keyframes zt-cap-float {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -2px, 0);
+  }
+}
+
+.zt-cap-btn {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 14px 7px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(226, 232, 240, 0.95);
+  background: #fff;
+  box-shadow: var(--zt-cap-shadow);
+  cursor: pointer;
+  text-align: left;
+  transform: scale(1);
+  transform-origin: center center;
+  will-change: transform, box-shadow, border-color, opacity;
+  transition:
+    border-color 0.22s ease,
+    box-shadow 0.22s ease,
+    transform 0.22s ease,
+    background 0.22s ease,
+    opacity 0.22s ease;
+}
+
+.zt-cap:hover,
+.zt-cap.is-active {
+  animation-play-state: paused;
+}
+
+.zt-cap:hover .zt-cap-btn {
+  transform: scale(1.035);
+  border-color: #93c5fd;
+  box-shadow: 0 14px 32px rgba(37, 99, 235, 0.14), 0 4px 10px rgba(15, 23, 42, 0.05);
+}
+
+.zt-cap.is-active .zt-cap-btn {
+  transform: scale(1.03);
+  border-color: #60a5fa;
+  box-shadow:
+    0 0 0 3px rgba(22, 119, 255, 0.12),
+    0 14px 32px rgba(37, 99, 235, 0.12);
+}
+
+.zt-orbit.has-cap-active .zt-cap:not(.is-active) .zt-cap-btn {
+  opacity: 0.7;
+}
+
+.zt-orbit.has-cap-active .zt-cap:not(.is-active):hover .zt-cap-btn {
+  opacity: 1;
+}
+
+/* 3D 圆形底座图标：对齐 preview-capsules */
+.zt-cap-ico {
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  overflow: visible;
+  background: transparent;
+  line-height: 0;
+}
+
+.zt-cap-ico img {
+  width: 40px;
+  height: 40px;
+  display: block;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+  filter: drop-shadow(0 2px 4px rgba(37, 99, 235, 0.12));
+}
+
+.zt-cap-copy {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding-right: 2px;
+}
+
+.zt-cap-copy strong {
+  font-size: 14px;
+  font-weight: 700;
+  color: #0f172a;
+  line-height: 1.28;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.zt-cap-copy em {
+  font-style: normal;
+  font-size: 12px;
+  color: #64748b;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.zt-cap-tip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: center;
+  gap: 6px 8px;
+  width: fit-content;
+  max-width: 36rem;
+  margin: 0 auto;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 4px 14px rgba(30, 58, 138, 0.05);
+  color: var(--zt-mute);
+  font-size: 12px;
+  line-height: 1.45;
+  flex-shrink: 0;
+  text-align: center;
+}
+
+.zt-cap-tip strong {
+  color: var(--zt-primary);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.zt-cap-tip strong::after {
+  content: '·';
+  margin-left: 6px;
+  color: #94a3b8;
+  font-weight: 500;
+}
+
+.zt-pair-col-wrap {
+  min-width: 0;
+  width: 100%;
+  align-self: center;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: stretch;
+  /* 协作卡高度与左舞台视觉协调，不随过高舞台被拉成扁长条 */
+  height: auto;
+  max-height: 100%;
+}
+
+.zt-pair-card {
+  height: auto;
+  min-height: min(100%, 420px);
+  flex: 0 1 auto;
+  background: #fff;
+  border: 1px solid #e8eef8;
+  border-radius: var(--zt-card-radius);
+  padding: 18px 16px 14px;
+  box-shadow: var(--zt-card-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.zt-pair-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.zt-star {
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: var(--zt-primary-soft);
+  color: var(--zt-primary);
+  font-size: 12px;
+  margin-top: 1px;
+}
+
+.zt-pair-head h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--zt-ink);
+  line-height: 1.3;
+}
+
+.zt-pair-head p {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--zt-mute);
+  line-height: 1.4;
+}
+
+.zt-pair-body {
+  display: grid;
+  grid-template-columns: 1fr 28px 1fr;
+  gap: 8px;
+  align-items: stretch;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.zt-pair-col {
+  border-radius: 12px;
+  padding: 16px 14px 14px;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  height: 100%;
+  box-sizing: border-box;
+}
+
+.zt-pair-col--ai {
+  background: var(--zt-primary-soft);
+}
+
+.zt-pair-col--pro {
+  background: var(--zt-green-soft);
+}
+
+.zt-pair-col h3 {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--zt-ink);
+  line-height: 1.35;
+  flex-shrink: 0;
+}
+
+.zt-pair-col ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 11px;
+  flex: 0 1 auto;
+  min-height: 0;
+}
+
+.zt-pair-col li {
+  position: relative;
+  padding-left: 20px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: #334155;
+}
+
+.zt-pair-col li::before {
+  content: '✓';
+  position: absolute;
+  left: 0;
+  top: 0.08em;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  color: #fff;
+}
+
+.zt-pair-col--ai li::before {
+  background: #1677ff;
+}
+
+.zt-pair-col--pro li::before {
+  background: #16a34a;
+}
+
+.zt-pair-plus {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #60a5fa;
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  align-self: center;
+}
+
+.zt-pair-banner {
+  flex-shrink: 0;
+  border-radius: 10px;
+  padding: 10px 12px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 600;
+  color: #92400e;
+  background: linear-gradient(90deg, #fffbeb 0%, #fef3c7 55%, #fde68a 100%);
+  line-height: 1.35;
+}
+
+.zt-action-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 18px;
+  flex: 0 0 auto;
+  align-items: stretch;
+}
+
+@media (min-width: 1440px) {
+  .zt-action-grid {
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  }
+}
+
+.zt-quick-card,
+.zt-talk-card {
+  background: #fff;
+  border: 1px solid #e8eef7;
+  border-radius: var(--zt-card-radius);
+  padding: 18px 18px 16px;
+  box-shadow: var(--zt-card-shadow);
+}
+
+.zt-quick-card {
+  min-width: 0;
+}
+
+.zt-talk-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 10px;
+  height: auto;
+}
+
+.zt-quick-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.zt-rocket {
+  font-size: 18px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.zt-quick-title h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--zt-ink);
+  line-height: 1.35;
+  min-width: 0;
+}
+
+.zt-quick-row {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  margin-top: 14px;
+  /* 笔记本小屏可换行；≥1024（lg）单行 */
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+@media (min-width: 1024px) {
+  .zt-quick-row {
+    flex-wrap: nowrap;
+  }
+}
+
+.zt-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 14px 14px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid #e8eef5;
+}
+
+.zt-step.is-current {
+  background: var(--zt-primary-soft);
+  border-color: #cfe0ff;
+}
+
+.zt-step.is-pending {
+  opacity: 1;
+}
+
+.zt-step-n {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: var(--zt-primary);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.zt-step.is-pending .zt-step-n {
+  background: #e2e8f0;
+  color: #64748b;
+}
+
+.zt-step strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--zt-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.zt-step em {
+  display: block;
+  margin-top: 2px;
+  font-style: normal;
+  font-size: 12px;
+  color: var(--zt-mute);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.zt-step-arrow {
+  color: #cbd5e1;
+  flex-shrink: 0;
+  align-self: center;
+  font-size: 15px;
+}
+
+.zt-quick-cta {
+  flex-shrink: 0;
+  align-self: center;
+  height: 46px;
+  padding: 0 24px;
+  border: none;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  background: var(--zt-primary);
+  box-shadow: 0 8px 20px rgba(22, 119, 255, 0.28);
+}
+
+.zt-quick-cta:hover {
+  background: #0958d9;
+}
+
+.zt-talk-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.zt-talk-who {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--zt-ink);
+}
+
+.zt-talk-who img {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  object-fit: cover;
+  background: var(--zt-primary-soft);
+  flex-shrink: 0;
+}
+
+.zt-talk-live {
+  flex-shrink: 0;
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 700;
+  color: #059669;
+  background: #ecfdf5;
+  border-radius: 999px;
+  padding: 4px 10px;
+}
+
+.zt-talk-hint {
+  margin: 0;
+  font-size: 13px;
+  color: var(--zt-mute);
+  line-height: 1.5;
+}
+
+.zt-talk-input {
+  height: 48px;
+  padding: 0 8px 0 16px;
+  border-radius: 14px;
+  border: 1px solid #d9e3f2;
+  background: #f8fafc;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+}
+
+.zt-talk-input input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 13px;
+  color: var(--zt-ink);
+}
+
+.zt-talk-input input::placeholder {
+  color: #94a3b8;
+}
+
+.zt-talk-input button {
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  border: none;
+  border-radius: 999px;
+  background: var(--zt-primary);
+  color: #fff;
+  opacity: 0.9;
+  cursor: pointer;
+  font-size: 14px;
+  display: grid;
+  place-items: center;
+}
+
+.zt-talk-input button:hover {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zt-cap,
+  .zt-orbit-hero::before {
+    animation: none !important;
+    will-change: auto;
+  }
+}
+
+/* 笔记本 / 中屏：收紧页面留白与协作卡高度硬顶 */
+@media (max-width: 1439px) {
+  .zt-page {
+    padding: 18px 20px 20px;
+    min-height: 0;
+    height: auto;
+  }
+
+  .zt-welcome h1 {
+    font-size: 26px;
+  }
+
+  .zt-main-grid {
+    flex: 0 0 auto;
+    gap: 16px;
+  }
+
+  .zt-pair-col-wrap {
+    height: auto;
+    align-self: stretch;
+  }
+
+  .zt-pair-card {
+    min-height: 0;
+  }
+
+  .zt-cap-tip {
+    max-width: 100%;
+    border-radius: 14px;
+  }
+
+  .zt-cap-ico,
+  .zt-cap-ico img {
+    width: 36px;
+    height: 36px;
+  }
+
+  .zt-cap-copy strong {
+    font-size: 13px;
+  }
+
+  .zt-cap-copy em {
+    font-size: 11.5px;
+  }
+
+  .zt-step {
+    flex: 1 1 160px;
+  }
+
+  .zt-step-arrow {
+    display: none;
+  }
+
+  .zt-quick-cta {
+    margin-left: auto;
+  }
+}
+
+@media (max-width: 1023px) {
+  .zt-page {
+    padding: 16px 14px 20px;
+  }
+
+  .zt-step-arrow {
+    display: none;
+  }
+
+  .zt-quick-cta {
+    width: 100%;
+    margin-left: 0;
+  }
+}
+
+@media (max-width: 720px) {
+  .zt-visual-img {
+    max-height: 200px;
+    max-width: min(320px, 78%);
+  }
+
+  .zt-caps-board {
+    grid-template-columns: 1fr;
+  }
+
+  .zt-cap-copy em {
+    white-space: normal;
+  }
+
+  .zt-pair-body {
+    grid-template-columns: 1fr;
+  }
+
+  .zt-pair-plus {
+    display: none;
+  }
+}
+
 .board {
   --chat-inline: 22px;
   display: grid;
@@ -10168,21 +11850,92 @@ onUnmounted(() => {
   gap: 12px;
   flex: 1;
   min-height: 0;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   transition: grid-template-columns 0.28s ease;
 }
 
 .board.focus-collapsed {
   /* 右栏收起：中间白板铺满剩余宽度，与左栏顶底对齐 */
-  grid-template-columns: minmax(300px, 340px) minmax(0, 1fr);
+  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
   align-items: stretch;
 }
 
 .board.is-cold-start.focus-collapsed {
-  grid-template-columns: minmax(320px, 380px) minmax(0, 1fr);
+  grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
+}
+
+.board.is-compact {
+  grid-template-columns: minmax(220px, 260px) minmax(0, 1fr);
 }
 
 .col.right {
   animation: focus-panel-in 0.28s ease;
+}
+
+.col.right.right-as-drawer {
+  position: fixed;
+  right: 0;
+  top: var(--layout-topbar-h, 56px);
+  bottom: 0;
+  z-index: 40;
+  width: min(360px, 92vw);
+  max-width: 100%;
+  border-radius: 14px 0 0 14px;
+  box-shadow: 0 25px 50px -12px rgba(15, 23, 42, 0.28);
+  animation: right-drawer-in 0.22s ease;
+}
+
+@keyframes right-drawer-in {
+  from {
+    opacity: 0.6;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.right-assist-mask {
+  position: fixed;
+  inset: var(--layout-topbar-h, 56px) 0 0 0;
+  z-index: 39;
+  border: none;
+  padding: 0;
+  margin: 0;
+  background: rgba(15, 23, 42, 0.28);
+  cursor: pointer;
+}
+
+.right-assist-fab {
+  position: fixed;
+  right: 16px;
+  bottom: 24px;
+  z-index: 35;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 14px;
+  border: 1px solid #dbeafe;
+  border-radius: 999px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow:
+    0 10px 28px rgba(37, 99, 235, 0.22),
+    0 2px 8px rgba(15, 23, 42, 0.08);
+  transition:
+    transform 0.15s ease,
+    background 0.15s ease;
+}
+
+.right-assist-fab:hover {
+  background: #dbeafe;
+  transform: translateY(-1px);
 }
 
 @keyframes focus-panel-in {
@@ -12651,9 +14404,9 @@ onUnmounted(() => {
 .briefing-text.md-body :deep(.reply-line.is-item) {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  padding: 3px 0 3px 4px;
-  margin-bottom: 6px;
+  gap: 6px;
+  padding: 1px 0 1px 2px;
+  margin-bottom: 2px;
 }
 
 .bubble.assistant .md-body :deep(.reply-line.is-item:last-child),
@@ -13840,56 +15593,48 @@ onUnmounted(() => {
   font-size: 13px;
 }
 
-@media (max-width: 1280px) {
-  .board {
-    grid-template-columns: minmax(252px, 280px) minmax(0, 1fr) minmax(240px, 280px);
+@media (max-width: 1279px) {
+  .cockpit:not(.cockpit--zero-team) {
+    padding: 12px 12px 16px;
   }
-  .board.focus-collapsed {
-    grid-template-columns: minmax(280px, 320px) minmax(0, 1fr);
-  }
-  .board.is-cold-start.focus-collapsed {
-    grid-template-columns: minmax(300px, 340px) minmax(0, 1fr);
-  }
-}
 
-@media (max-width: 1200px) {
-  .board {
-    grid-template-columns: minmax(260px, 300px) minmax(0, 1fr);
+  .board,
+  .board.focus-collapsed,
+  .board.is-cold-start.focus-collapsed,
+  .board.is-compact {
+    grid-template-columns: minmax(200px, 240px) minmax(0, 1fr);
   }
-  .board.focus-collapsed {
-    grid-template-columns: minmax(280px, 320px) minmax(0, 1fr);
-  }
-  .board.is-cold-start.focus-collapsed {
-    grid-template-columns: minmax(300px, 340px) minmax(0, 1fr);
-  }
-  .right {
-    grid-column: 1 / -1;
-    min-height: 280px;
-  }
-  .board.focus-collapsed .right {
-    display: none;
+
+  .board.is-compact .col.left {
+    min-width: 0;
   }
 }
 
 @media (max-width: 860px) {
-  .cockpit {
-    padding: 12px;
+  .cockpit:not(.cockpit--zero-team) {
+    padding: 10px;
   }
-  .board {
+  .board,
+  .board.focus-collapsed,
+  .board.is-compact {
     grid-template-columns: 1fr;
   }
   .msg-row {
     max-width: 96%;
   }
+  .col.right.right-as-drawer {
+    width: 100%;
+    border-radius: 0;
+  }
 }
 </style>
 
 <style>
-/* 首诊评估：居中毛玻璃弹框。挂到 body，不能写在 scoped 里。 */
+/* 首诊评估：单层白底主容器 + 暗色微毛玻璃遮罩。挂到 body，不能写在 scoped 里。 */
 .el-overlay.intake-glass-overlay {
-  background-color: rgba(15, 23, 42, 0.16) !important;
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  background-color: rgba(15, 23, 42, 0.3) !important;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
 }
 
 .intake-glass-overlay .el-overlay-dialog {
@@ -13902,21 +15647,17 @@ onUnmounted(() => {
 .intake-glass-dialog.el-dialog {
   display: flex;
   flex-direction: column;
-  width: 88vw !important;
-  max-width: 90vw;
-  height: 88vh;
-  max-height: 90vh;
+  width: 96vw !important;
+  max-width: 1520px;
+  height: 90vh;
+  max-height: 960px;
   margin: 0;
   padding: 0;
   overflow: hidden;
-  border-radius: 20px;
-  border: 1px solid rgba(255, 255, 255, 0.72);
-  background: rgba(255, 255, 255, 0.72);
-  backdrop-filter: blur(28px) saturate(1.6);
-  -webkit-backdrop-filter: blur(28px) saturate(1.6);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.85),
-    0 24px 64px rgba(15, 23, 42, 0.22);
+  border-radius: 16px;
+  border: 1px solid rgba(226, 232, 240, 0.8);
+  background: #fff;
+  box-shadow: 0 25px 50px -12px rgba(15, 23, 42, 0.25);
 }
 
 .intake-glass-dialog .el-dialog__header {
@@ -13928,22 +15669,12 @@ onUnmounted(() => {
   min-height: 0;
   padding: 0;
   overflow: hidden;
-  background: transparent;
+  background: #fff;
 }
 
 .intake-glass-dialog .el-dialog__body > .assess-shell,
 .intake-glass-dialog .intake {
   height: 100%;
-  background: transparent;
-}
-
-.intake-glass-dialog .intake .top {
-  background: rgba(255, 255, 255, 0.42);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.55);
-}
-
-.intake-glass-dialog .intake .nav {
-  background: rgba(255, 255, 255, 0.28);
-  border-right: 1px solid rgba(255, 255, 255, 0.45);
+  background: #fff;
 }
 </style>
