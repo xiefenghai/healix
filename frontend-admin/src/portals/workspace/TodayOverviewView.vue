@@ -6,7 +6,7 @@
  */
 import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { api, getStaffName } from '../../shared/http'
+import { api, getStaffDisplayName, getStaffName, orgSessionTick } from '../../shared/http'
 import mascotUrl from '../../assets/mascot-today.png'
 import type { CareChatSseHandler } from '../../shared/care-chat-sse'
 import { debounce } from '../../shared/debounce'
@@ -72,7 +72,10 @@ const scheduleUnreadReload = debounce(() => {
   void loadUnreadPatients()
 }, 500)
 
-const staffName = computed(() => getStaffName() || '健管师')
+const staffName = computed(() => {
+  void orgSessionTick.value
+  return getStaffDisplayName() || getStaffName() || '健管师'
+})
 const currentDate = computed(() => {
   const now = new Date()
   const y = now.getFullYear()
