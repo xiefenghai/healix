@@ -86,6 +86,13 @@ public class WorkspaceTaskService {
         LocalDate today = LocalDate.now(JobCronSupport.ZONE);
         dto.setDoneTodayCount(taskMapper.countDoneToday(
                 requireTenantId(), orgId, staffId, today.atStartOfDay(), today.plusDays(1).atStartOfDay()));
+        dto.setDueTodayCount(taskMapper.countDueToday(
+                requireTenantId(),
+                orgId,
+                staffId,
+                LocalDateTime.now(JobCronSupport.ZONE),
+                today.atStartOfDay(),
+                today.plusDays(1).atStartOfDay()));
         return dto;
     }
 

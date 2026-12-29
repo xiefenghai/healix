@@ -443,6 +443,13 @@ function onSwitchOrg() {
   padding: 0;
   overflow: hidden;
   height: calc(100vh - 56px);
+  display: flex;
+  flex-direction: column;
+}
+
+.content.flush > * {
+  flex: 1;
+  min-height: 0;
 }
 
 .collapse-btn {
