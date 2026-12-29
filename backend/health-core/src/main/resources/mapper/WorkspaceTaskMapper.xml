@@ -349,4 +349,30 @@
           AND done_at &lt; #{to}
           AND (done_by_staff_id = #{staffId} OR assignee_staff_id = #{staffId})
     </select>
+
+    <select id="countDoneInRange" resultType="long">
+        SELECT COUNT(1)
+        FROM workspace_task
+        WHERE org_id = #{orgId}
+          AND tenant_id = #{tenantId}
+          AND status = 'DONE'
+          AND is_deleted = 0
+          AND done_at &gt;= #{from}
+          AND done_at &lt; #{to}
+          AND (done_by_staff_id = #{staffId} OR assignee_staff_id = #{staffId})
+    </select>
+
+    <select id="countDueToday" resultType="long">
+        SELECT COUNT(1)
+        FROM workspace_task
+        WHERE org_id = #{orgId}
+          AND tenant_id = #{tenantId}
+          AND status = 'OPEN'
+          AND is_deleted = 0
+          AND due_at IS NOT NULL
+          AND due_at &gt;= #{now}
+          AND due_at &gt;= #{from}
+          AND due_at &lt; #{to}
+          AND (assignee_staff_id = #{staffId} OR assignee_staff_id IS NULL)
+    </select>
 </mapper>

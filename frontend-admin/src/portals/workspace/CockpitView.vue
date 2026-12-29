@@ -1037,6 +1037,7 @@ const zeroTeamDraft = ref('')
 const zeroTeamTalkInputRef = ref<HTMLInputElement | null>(null)
 
 function trySendZeroTeamDraft() {
+  zeroTeamTalkInputRef.value?.blur()
   ElMessage.warning('请先创建专属健管组，再与 AI 健管智能体对话')
 }
 
