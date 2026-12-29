@@ -2,12 +2,14 @@ package com.healix.web.b.worktask;
 
 import com.healix.common.result.ApiResult;
 import com.healix.common.result.PageResult;
+import com.healix.core.worktask.dto.TaskCompletionTrendDto;
 import com.healix.core.worktask.dto.WorkspaceTaskDetailDto;
 import com.healix.core.worktask.dto.WorkspaceTaskListItemDto;
 import com.healix.core.worktask.dto.WorkspaceTaskSummaryDto;
 import com.healix.core.worktask.service.WorkspaceTaskService;
 import com.healix.security.SecurityUtils;
 import jakarta.validation.constraints.NotBlank;
+import java.util.List;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import org.springframework.validation.annotation.Validated;
@@ -30,6 +32,12 @@ public class BWorkspaceTaskController {
     @GetMapping("/summary")
     public ApiResult<WorkspaceTaskSummaryDto> summary() {
         return ApiResult.ok(workspaceTaskService.summary(SecurityUtils.requireCurrentOrgId()));
+    }
+
+    @GetMapping("/trend")
+    public ApiResult<List<TaskCompletionTrendDto>> trend(
+            @RequestParam(defaultValue = "7") int days) {
+        return ApiResult.ok(workspaceTaskService.trend(SecurityUtils.requireCurrentOrgId(), days));
     }
 
     @GetMapping

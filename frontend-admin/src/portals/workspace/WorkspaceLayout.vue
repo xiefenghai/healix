@@ -16,8 +16,9 @@ const router = useRouter()
 
 const BIZ_MENUS = [
   { path: '/workspace/cockpit', label: '智能驾驶舱', icon: 'dashboard', group: '日常工作' },
-  { path: '/workspace/tasks', label: '工作台', icon: 'ticket', group: '日常工作' },
+  { path: '/workspace/today', label: '今日任务', icon: 'timer', group: '日常工作' },
   { path: '/workspace/patients', label: '患者管理', icon: 'user', group: '日常工作' },
+  { path: '/workspace/tasks', label: '工作台任务', icon: 'ticket', group: '日常工作' },
   { path: '/workspace/care-chat', label: '患者沟通', icon: 'chat', group: '日常工作' },
   { path: '/workspace/adherence', label: '依从性看板', icon: 'chart', group: '日常工作' },
   { path: '/workspace/care-teams', label: '健管组', icon: 'team', group: '组织管理' },
@@ -54,9 +55,12 @@ const orgSwitchable = computed(() => {
   return !!getCurrentOrgId()
 })
 const isCockpit = computed(() => route.path.startsWith('/workspace/cockpit'))
+const isToday = computed(() => route.path.startsWith('/workspace/today'))
+const isFlushPage = computed(() => isCockpit.value || isToday.value)
 
 const pageTitle = computed(() => {
   if (route.path.startsWith('/workspace/cockpit')) return '智能驾驶舱'
+  if (route.path.startsWith('/workspace/today')) return '今日任务'
   if (route.path.startsWith('/workspace/tasks')) return '工作台任务'
   if (route.path.startsWith('/workspace/care-chat')) return '患者沟通'
   if (route.path.startsWith('/workspace/adherence')) return '依从性看板'
@@ -201,7 +205,7 @@ onBeforeUnmount(() => {
     :menus="menus"
     :hide-sider="hideSider"
     :org-switchable="orgSwitchable"
-    :flush-content="isCockpit"
+    :flush-content="isFlushPage"
     @switch-org="switchOrg"
   >
     <template v-if="isCockpit" #chips>
@@ -215,7 +219,7 @@ onBeforeUnmount(() => {
       </button>
     </template>
     <RouterView />
-    <AgentFloatingRobot v-if="!isCockpit" />
+    <AgentFloatingRobot v-if="!isFlushPage" />
   </AdminShell>
 </template>
 

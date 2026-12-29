@@ -47,9 +47,29 @@ export function getStaffId(): string | null {
   try {
     const part = token.split('.')[1]
     if (!part) return null
-    const json = atob(part.replace(/-/g, '+').replace(/_/g, '/'))
+    const binary = atob(part.replace(/-/g, '+').replace(/_/g, '/'))
+    const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0))
+    const json = new TextDecoder().decode(bytes)
     const payload = JSON.parse(json) as { staffId?: unknown }
     return typeof payload.staffId === 'string' && payload.staffId ? payload.staffId : null
+  } catch {
+    return null
+  }
+}
+
+/** 从 JWT 解析当前员工姓名（B 端机构工作台）。 */
+export function getStaffName(): string | null {
+  const token = getToken()
+  if (!token) return null
+  try {
+    const part = token.split('.')[1]
+    if (!part) return null
+    const binary = atob(part.replace(/-/g, '+').replace(/_/g, '/'))
+    const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0))
+    const json = new TextDecoder().decode(bytes)
+    const payload = JSON.parse(json) as { name?: unknown; displayName?: unknown; staffName?: unknown }
+    const name = payload.name ?? payload.displayName ?? payload.staffName
+    return typeof name === 'string' && name ? name : null
   } catch {
     return null
   }

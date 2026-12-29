@@ -96,4 +96,19 @@ public interface WorkspaceTaskMapper {
             @Param("staffId") String staffId,
             @Param("from") LocalDateTime from,
             @Param("to") LocalDateTime to);
+
+    long countDoneInRange(
+            @Param("tenantId") String tenantId,
+            @Param("orgId") String orgId,
+            @Param("staffId") String staffId,
+            @Param("from") LocalDateTime from,
+            @Param("to") LocalDateTime to);
+
+    long countDueToday(
+            @Param("tenantId") String tenantId,
+            @Param("orgId") String orgId,
+            @Param("staffId") String staffId,
+            @Param("now") LocalDateTime now,
+            @Param("from") LocalDateTime from,
+            @Param("to") LocalDateTime to);
 }
