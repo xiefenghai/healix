@@ -48,10 +48,15 @@ const router = createRouter({
       children: [
         {
           path: '',
-          redirect: () => (getCurrentOrgId() ? '/workspace/cockpit' : '/workspace/orgs'),
+          redirect: () => (getCurrentOrgId() ? '/workspace/today' : '/workspace/orgs'),
         },
         { path: 'orgs', component: () => import('../portals/workspace/OrgPickerView.vue') },
         { path: 'security', component: () => import('../shared/SecuritySettingsView.vue') },
+        {
+          path: 'today',
+          component: () => import('../portals/workspace/TodayOverviewView.vue'),
+          meta: { requireOrg: true },
+        },
         {
           path: 'cockpit',
           component: () => import('../portals/workspace/CockpitView.vue'),
