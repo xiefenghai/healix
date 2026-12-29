@@ -6,8 +6,7 @@
  */
 import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
-import { api, getCurrentOrgName, getStaffName } from '../../shared/http'
+import { api, getStaffName } from '../../shared/http'
 import mascotUrl from '../../assets/mascot-today.png'
 import type { CareChatSseHandler } from '../../shared/care-chat-sse'
 import { debounce } from '../../shared/debounce'
@@ -16,6 +15,7 @@ interface TaskSummary {
   publicOpenCount: number
   mineOpenCount: number
   doneTodayCount: number
+  dueTodayCount?: number
 }
 
 interface CockpitSummary {
@@ -73,7 +73,6 @@ const scheduleUnreadReload = debounce(() => {
 }, 500)
 
 const staffName = computed(() => getStaffName() || '健管师')
-const orgName = computed(() => getCurrentOrgName() || '机构')
 const currentDate = computed(() => {
   const now = new Date()
   const y = now.getFullYear()
@@ -101,13 +100,7 @@ const pendingCount = computed(() => {
 
 const completedTodayCount = computed(() => taskSummary.value?.doneTodayCount || 0)
 const overdueCount = computed(() => cockpitSummary.value?.overdueCount || 0)
-const dueTodayCount = computed(() => {
-  return priorityTasks.value.filter(t => t.badges.includes('OVERDUE') || priorityIsDueToday(t)).length
-})
-
-function priorityIsDueToday(_t: PriorityTask) {
-  return false
-}
+const dueTodayCount = computed(() => taskSummary.value?.dueTodayCount || 0)
 
 const displayPriorityTasks = computed(() => priorityTasks.value.slice(0, 4))
 const unreadTotalCount = computed(() => unreadPatients.value.reduce((s, p) => s + p.staffUnreadCount, 0))
@@ -142,23 +135,35 @@ const aiSuggestions = computed(() => {
   return suggestions.slice(0, 3)
 })
 
+/** 趋势「今天」柱与顶部「今日已完成」同源，避免两处数字不一致 */
+const displayTrend = computed(() => {
+  if (!trend.value.length) return []
+  const points = trend.value.map((p) => ({ ...p }))
+  const last = points[points.length - 1]
+  if (last) last.completedCount = completedTodayCount.value
+  return points
+})
+
+const trendHasRecords = computed(() => displayTrend.value.some((p) => p.completedCount > 0))
+
 const trendAverage = computed(() => {
-  if (!trend.value.length) return 0
-  const sum = trend.value.reduce((s, p) => s + p.completedCount, 0)
-  return Math.round(sum / trend.value.length)
+  if (!displayTrend.value.length) return 0
+  const sum = displayTrend.value.reduce((s, p) => s + p.completedCount, 0)
+  return Math.round(sum / displayTrend.value.length)
 })
 
 const trendMax = computed(() => {
-  if (!trend.value.length) return 15
-  const max = Math.max(...trend.value.map(p => p.completedCount))
-  return Math.max(15, Math.ceil(max / 5) * 5 + 5)
+  if (!displayTrend.value.length) return 15
+  const max = Math.max(...displayTrend.value.map((p) => p.completedCount), 0)
+  if (max <= 0) return 5
+  return Math.max(5, Math.ceil(max / 5) * 5)
 })
 
 const trendLabels = computed(() => {
   const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
-  return trend.value.map((p, i) => {
-    if (i === trend.value.length - 1) return '今天'
-    const d = new Date(p.date)
+  return displayTrend.value.map((p, i) => {
+    if (i === displayTrend.value.length - 1) return '今天'
+    const d = new Date(`${p.date}T00:00:00`)
     return weekdays[d.getDay()]
   })
 })
@@ -231,18 +236,30 @@ function actionLabel(task: PriorityTask): string {
 }
 
 async function loadTaskSummary() {
-  const res = await api<{ data: TaskSummary }>('/api/b/v1/workspace/tasks/summary')
-  taskSummary.value = res.data
+  try {
+    const res = await api<{ data: TaskSummary }>('/api/b/v1/workspace/tasks/summary')
+    taskSummary.value = res.data
+  } catch {
+    taskSummary.value = { publicOpenCount: 0, mineOpenCount: 0, doneTodayCount: 0, dueTodayCount: 0 }
+  }
 }
 
 async function loadCockpitSummary() {
-  const res = await api<{ data: CockpitSummary }>('/api/b/v1/cockpit/summary')
-  cockpitSummary.value = res.data
+  try {
+    const res = await api<{ data: CockpitSummary }>('/api/b/v1/cockpit/summary')
+    cockpitSummary.value = res.data
+  } catch {
+    cockpitSummary.value = { openTaskCount: 0, overdueCount: 0, urgentCount: 0, watchCount: 0, mineCount: 0 }
+  }
 }
 
 async function loadPriorityTasks() {
-  const res = await api<{ data: PriorityTask[] }>('/api/b/v1/cockpit/priority?tab=urgent')
-  priorityTasks.value = res.data || []
+  try {
+    const res = await api<{ data: PriorityTask[] }>('/api/b/v1/cockpit/priority?tab=urgent')
+    priorityTasks.value = res.data || []
+  } catch {
+    priorityTasks.value = []
+  }
 }
 
 async function loadUnreadPatients() {
@@ -259,17 +276,9 @@ async function loadUnreadPatients() {
 async function loadTrend() {
   try {
     const res = await api<{ data: TrendPoint[] }>('/api/b/v1/workspace/tasks/trend?days=7')
-    trend.value = res.data || []
+    trend.value = Array.isArray(res.data) ? res.data : []
   } catch {
-    const today = new Date()
-    trend.value = Array.from({ length: 7 }, (_, i) => {
-      const d = new Date(today)
-      d.setDate(d.getDate() - 6 + i)
-      return {
-        date: d.toISOString().slice(0, 10),
-        completedCount: Math.floor(Math.random() * 8) + 5,
-      }
-    })
+    trend.value = []
   }
 }
 
@@ -283,8 +292,6 @@ async function load() {
       loadUnreadPatients(),
       loadTrend(),
     ])
-  } catch (e) {
-    ElMessage.error(e instanceof Error ? e.message : '加载失败')
   } finally {
     loading.value = false
   }
@@ -347,34 +354,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="today-overview" v-loading="loading">
-    <!-- 顶部栏 -->
-    <header class="topbar">
-      <div class="tb-left">
-        <div class="crumb">综合健康管理 <span>/</span> <b>今日任务</b></div>
-        <div class="datepill">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4M16 3v4M4 10h16"/></svg>
-          {{ currentDate }}
-        </div>
-      </div>
-      <div class="tb-right">
-        <div class="search-box">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>
-          搜索患者姓名、手机号…
-        </div>
-        <div class="org-badge">
-          <div class="org-icon">{{ (orgName || '机').slice(0, 1) }}</div>
-          <div class="org-text">
-            <div class="org-name">{{ orgName }}</div>
-          </div>
-        </div>
-        <div class="user-badge">
-          <div class="user-avatar">{{ (staffName || '管').slice(0, 1) }}</div>
-          {{ staffName }}
-        </div>
-      </div>
-    </header>
-
-    <!-- 主内容区 -->
+    <!-- 主内容区：面包屑 / 机构 / 头像复用 WorkspaceLayout 顶栏 -->
     <main class="main">
       <!-- 顶部两卡 -->
       <div class="toprow">
@@ -384,8 +364,14 @@ onBeforeUnmount(() => {
             <div class="mono">{{ (staffName || '管').slice(0, 1) }}</div>
           </div>
           <div class="gcopy">
-            <h1>{{ greeting }}，{{ staffName }}</h1>
-            <p>今天有 <b>{{ dueTodayCount || priorityTasks.length }}</b> 项到期任务和 <b>{{ unreadPatients.length }}</b> 位患者待回复，智能体已按轻重缓急排好顺序。</p>
+            <div class="ghead">
+              <h1>{{ greeting }}，{{ staffName }}</h1>
+              <div class="datepill">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4M16 3v4M4 10h16"/></svg>
+                {{ currentDate }}
+              </div>
+            </div>
+            <p>今天有 <b>{{ dueTodayCount }}</b> 项到期任务和 <b>{{ unreadPatients.length }}</b> 位患者待回复，智能体已按轻重缓急排好顺序。</p>
           </div>
         </section>
 
@@ -466,7 +452,7 @@ onBeforeUnmount(() => {
                   <span class="chev">›</span>
                 </span>
               </div>
-              <div v-if="!displayPriorityTasks.length" class="empty-hint">暂无待办任务，好好休息！</div>
+              <div v-if="!displayPriorityTasks.length" class="empty-hint compact">暂无待办任务，好好休息！</div>
             </div>
           </section>
 
@@ -506,7 +492,7 @@ onBeforeUnmount(() => {
                 <button type="button" class="link">查看更多 ›</button>
               </div>
             </div>
-            <div class="chart">
+            <div v-if="trendHasRecords" class="chart">
               <div class="yaxis">
                 <span>{{ trendMax }}</span>
                 <span>{{ Math.round(trendMax * 2 / 3) }}</span>
@@ -518,7 +504,7 @@ onBeforeUnmount(() => {
                   <i></i><i></i><i></i><i></i>
                 </div>
                 <div class="bars">
-                  <div v-for="(p, i) in trend" :key="p.date" :class="['barcol', { today: i === trend.length - 1 }]">
+                  <div v-for="(p, i) in displayTrend" :key="p.date" :class="['barcol', { today: i === displayTrend.length - 1 }]">
                     <span class="val">{{ p.completedCount }}</span>
                     <div class="bar" :style="{ height: `${Math.min(100, (p.completedCount / trendMax) * 100)}%` }"></div>
                   </div>
@@ -528,6 +514,7 @@ onBeforeUnmount(() => {
                 </div>
               </div>
             </div>
+            <div v-else class="empty-hint compact">暂无近 7 天完成记录</div>
           </section>
 
           <!-- AI 今日任务建议 -->
@@ -590,9 +577,11 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .today-overview {
-  min-height: 100vh;
+  height: 100%;
+  min-height: 0;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   background:
     radial-gradient(900px 520px at 8% -8%, rgba(176, 208, 255, 0.55) 0%, rgba(176, 208, 255, 0) 62%),
     radial-gradient(820px 560px at 100% 0%, rgba(198, 222, 255, 0.62) 0%, rgba(198, 222, 255, 0) 60%),
@@ -600,142 +589,44 @@ onBeforeUnmount(() => {
     linear-gradient(180deg, #edf4ff 0%, #f3f8ff 46%, #f7faff 100%);
 }
 
-/* Topbar */
-.topbar {
-  height: 60px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 28px 0 26px;
-  position: relative;
-  z-index: 2;
-}
-
-.tb-left, .tb-right {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-.crumb {
-  font-size: 13.5px;
-  color: #7d8aa0;
-}
-
-.crumb b {
-  color: #16233a;
-  font-weight: 700;
-}
-
-.crumb span {
-  margin: 0 8px;
-  color: #b7c3d6;
-}
-
 .datepill {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 34px;
-  padding: 0 14px;
+  height: 30px;
+  padding: 0 12px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.78);
   box-shadow: 0 4px 14px rgba(37, 99, 235, 0.06);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   color: #2a3a55;
+  white-space: nowrap;
+  flex: 0 0 auto;
 }
 
 .datepill svg {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
   color: #5b7bb0;
-}
-
-.search-box {
-  width: 280px;
-  height: 36px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.82);
-  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.06), inset 0 0 0 1px rgba(255, 255, 255, 0.9);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 16px;
-  color: #93a1b8;
-  font-size: 13px;
-}
-
-.search-box svg {
-  width: 15px;
-  height: 15px;
-}
-
-.org-badge {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  border-radius: 999px;
-  padding: 4px 14px 4px 4px;
-  background: rgba(255, 255, 255, 0.86);
-  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.06);
-}
-
-.org-icon {
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  background: linear-gradient(145deg, #ffb15c, #f08a3a);
-  color: #fff;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.org-name {
-  font-size: 12.5px;
-  font-weight: 700;
-  color: #243044;
-}
-
-.user-badge {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13.5px;
-  font-weight: 650;
-  color: #1d2a42;
-}
-
-.user-avatar {
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  background: linear-gradient(145deg, #7c8cff, #4f63ee);
-  color: #fff;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 13px;
-  font-weight: 700;
-  box-shadow: 0 0 0 2px #fff, 0 4px 10px rgba(79, 99, 238, 0.25);
 }
 
 /* Main */
 .main {
   flex: 1;
-  padding: 8px 26px 22px;
+  min-height: 0;
+  height: 100%;
+  padding: 14px 22px 14px;
   display: grid;
-  grid-template-rows: 164px minmax(0, 1fr) 72px;
-  gap: 18px;
+  grid-template-rows: auto minmax(0, 1fr) 64px;
+  gap: 12px;
+  box-sizing: border-box;
 }
 
 /* Cards */
 .card {
   background: rgba(255, 255, 255, 0.92);
-  border-radius: 22px;
+  border-radius: 20px;
   box-shadow: 0 10px 30px rgba(37, 99, 235, 0.06), 0 1px 2px rgba(37, 99, 235, 0.03);
   position: relative;
 }
@@ -843,7 +734,8 @@ onBeforeUnmount(() => {
 .toprow {
   display: grid;
   grid-template-columns: minmax(0, 1.63fr) minmax(0, 1fr);
-  gap: 18px;
+  gap: 12px;
+  min-height: 132px;
 }
 
 /* Greeting Card */
@@ -857,14 +749,14 @@ onBeforeUnmount(() => {
   box-shadow: 0 10px 30px rgba(37, 99, 235, 0.07), inset 0 0 0 1px rgba(255, 255, 255, 0.75);
   display: flex;
   align-items: center;
-  padding: 0 36px 0 32px;
+  padding: 16px 28px 16px 24px;
 }
 
 .portrait {
   position: relative;
-  width: 104px;
-  height: 104px;
-  flex: 0 0 104px;
+  width: 88px;
+  height: 88px;
+  flex: 0 0 88px;
   border-radius: 50%;
   background: linear-gradient(160deg, #ffffff 0%, #e8f1ff 100%);
   box-shadow: 0 0 0 5px rgba(255, 255, 255, 0.85), 0 12px 26px rgba(37, 99, 235, 0.14);
@@ -875,26 +767,35 @@ onBeforeUnmount(() => {
 }
 
 .portrait .mono {
-  width: 92px;
-  height: 92px;
+  width: 76px;
+  height: 76px;
   border-radius: 50%;
   background: radial-gradient(circle at 35% 28%, #f4f8ff 0%, #d5e6ff 55%, #bcd6fb 100%);
   display: flex;
   align-items: center;
   justify-content: center;
   color: #2b5fc4;
-  font-size: 38px;
+  font-size: 32px;
   font-weight: 700;
   letter-spacing: 1px;
 }
 
 .gcopy {
   position: relative;
-  margin-left: 26px;
+  margin-left: 22px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ghead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 
 .gcopy h1 {
-  font-size: 34px;
+  font-size: 28px;
   font-weight: 750;
   letter-spacing: -0.4px;
   color: #12203a;
@@ -903,8 +804,8 @@ onBeforeUnmount(() => {
 }
 
 .gcopy p {
-  margin-top: 12px;
-  font-size: 15.5px;
+  margin-top: 8px;
+  font-size: 14.5px;
   color: #4d6180;
   line-height: 1.5;
   margin-bottom: 0;
@@ -917,7 +818,7 @@ onBeforeUnmount(() => {
 
 /* Overview Card */
 .overview-card {
-  padding: 20px 26px 18px;
+  padding: 14px 22px 12px;
   display: flex;
   flex-direction: column;
 }
@@ -947,7 +848,7 @@ onBeforeUnmount(() => {
 }
 
 .stat-value {
-  font-size: 42px;
+  font-size: 36px;
   font-weight: 750;
   line-height: 1.05;
   letter-spacing: -1px;
@@ -990,30 +891,30 @@ onBeforeUnmount(() => {
 .midrow {
   display: grid;
   grid-template-columns: minmax(0, 1.63fr) minmax(0, 1fr);
-  gap: 18px;
+  gap: 12px;
   min-height: 0;
 }
 
 .col-left, .col-right {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 12px;
   min-height: 0;
 }
 
 /* Plan Card */
 .plan-card {
   flex: 1.62 1 0;
-  padding: 20px 22px 16px;
+  padding: 14px 18px 10px;
   display: flex;
   flex-direction: column;
   min-height: 0;
 }
 
 .focus-bar {
-  margin-top: 16px;
-  border-radius: 16px;
-  padding: 14px 16px 14px 18px;
+  margin-top: 10px;
+  border-radius: 14px;
+  padding: 10px 14px 10px 14px;
   display: flex;
   align-items: center;
   gap: 14px;
@@ -1093,10 +994,11 @@ onBeforeUnmount(() => {
 
 .task-row {
   flex: 1;
+  min-height: 48px;
   display: grid;
-  grid-template-columns: 84px 44px 196px minmax(0, 1fr) 124px 112px;
+  grid-template-columns: 84px 40px 196px minmax(0, 1fr) 124px 112px;
   align-items: center;
-  column-gap: 14px;
+  column-gap: 12px;
   padding: 0 6px;
   position: relative;
 }
@@ -1128,13 +1030,13 @@ onBeforeUnmount(() => {
 .pri.pri-low { background: #edf4ff; color: #2563eb; }
 
 .pav {
-  width: 42px;
-  height: 42px;
+  width: 36px;
+  height: 36px;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 700;
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.8), 0 4px 10px rgba(37, 99, 235, 0.08);
 }
@@ -1234,20 +1136,19 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  flex: 1;
   color: #94a3b8;
   font-size: 14px;
 }
 
 .empty-hint.compact {
-  padding: 20px 0;
-  min-height: 60px;
+  padding: 16px 0 10px;
+  min-height: 48px;
 }
 
 /* Communication Card */
 .comm-card {
   flex: 1 1 0;
-  padding: 18px 22px 16px;
+  padding: 12px 18px 10px;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -1262,10 +1163,11 @@ onBeforeUnmount(() => {
 
 .comm-row {
   flex: 1;
+  min-height: 44px;
   display: grid;
-  grid-template-columns: 40px 92px 92px minmax(0, 1fr) 78px;
+  grid-template-columns: 36px 92px 92px minmax(0, 1fr) 78px;
   align-items: center;
-  column-gap: 14px;
+  column-gap: 12px;
   padding: 0 6px;
   position: relative;
 }
@@ -1329,7 +1231,7 @@ onBeforeUnmount(() => {
 /* Trend Card */
 .trend-card {
   flex: 1 1 0;
-  padding: 18px 22px 14px;
+  padding: 12px 18px 10px;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -1459,7 +1361,7 @@ onBeforeUnmount(() => {
 /* AI Card */
 .ai-card {
   flex: 1.12 1 0;
-  padding: 18px 22px 18px;
+  padding: 12px 18px 12px;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -1502,10 +1404,10 @@ onBeforeUnmount(() => {
 
 .mascot-wrap img {
   position: relative;
-  height: 220px;
+  height: 168px;
   width: auto;
   display: block;
-  margin-top: 6px;
+  margin-top: 4px;
   filter: drop-shadow(0 14px 18px rgba(37, 99, 235, 0.14));
 }
 
@@ -1577,13 +1479,15 @@ onBeforeUnmount(() => {
 
 /* Quick Bar */
 .quick-bar {
-  border-radius: 22px;
+  border-radius: 18px;
   background: rgba(255, 255, 255, 0.9);
   box-shadow: 0 10px 30px rgba(37, 99, 235, 0.06);
   display: flex;
   align-items: center;
-  padding: 0 18px 0 24px;
-  gap: 14px;
+  padding: 0 16px 0 20px;
+  gap: 12px;
+  min-height: 64px;
+  box-sizing: border-box;
 }
 
 .qt {
@@ -1604,8 +1508,8 @@ onBeforeUnmount(() => {
 }
 
 .qbtn {
-  height: 44px;
-  padding: 0 20px 0 8px;
+  height: 40px;
+  padding: 0 16px 0 8px;
   border-radius: 14px;
   display: flex;
   align-items: center;
@@ -1661,58 +1565,128 @@ onBeforeUnmount(() => {
 /* Responsive adjustments */
 @media (max-width: 1600px) {
   .task-row {
-    grid-template-columns: 80px 42px 160px minmax(0, 1fr) 110px 100px;
-    column-gap: 10px;
+    grid-template-columns: 78px 36px 148px minmax(0, 1fr) 118px 104px;
+    column-gap: 8px;
+  }
+
+  .act {
+    padding: 0 10px 0 8px;
+    font-size: 12.5px;
   }
   
   .comm-row {
-    grid-template-columns: 38px 80px 85px minmax(0, 1fr) 70px;
+    grid-template-columns: 36px 80px 85px minmax(0, 1fr) 70px;
     column-gap: 10px;
   }
 }
 
 @media (max-width: 1440px) {
-  .toprow {
-    grid-template-columns: 1fr 1fr;
+  .main {
+    padding: 10px 16px 10px;
+    gap: 10px;
+    grid-template-rows: auto minmax(0, 1fr) 58px;
   }
-  
+
+  .toprow,
   .midrow {
     grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  .col-left, .col-right {
+    gap: 10px;
+  }
+
+  .toprow {
+    min-height: 112px;
   }
   
   .gcopy h1 {
-    font-size: 28px;
+    font-size: 24px;
   }
   
   .portrait {
-    width: 80px;
-    height: 80px;
-    flex: 0 0 80px;
+    width: 68px;
+    height: 68px;
+    flex: 0 0 68px;
   }
   
   .portrait .mono {
-    width: 72px;
-    height: 72px;
+    width: 58px;
+    height: 58px;
+    font-size: 24px;
+  }
+
+  .stat-value {
     font-size: 30px;
   }
   
   .mascot-wrap img {
-    height: 180px;
+    height: 132px;
+  }
+
+  .quick-bar {
+    min-height: 58px;
+    gap: 8px;
+    padding: 0 12px 0 14px;
+  }
+
+  .qbtn {
+    height: 36px;
+    padding: 0 12px 0 6px;
+    font-size: 13px;
+  }
+
+  .task-row {
+    grid-template-columns: 72px 32px 128px minmax(0, 1fr) 112px 92px;
+    column-gap: 6px;
+  }
+
+  .who b {
+    font-size: 14px;
+  }
+
+  .act {
+    height: 30px;
+    padding: 0 8px 0 6px;
+    font-size: 12px;
+    gap: 4px;
+  }
+
+  .when {
+    font-size: 12px;
+    gap: 4px;
+  }
+}
+
+@media (max-height: 900px) {
+  .main {
+    padding: 10px 16px 10px;
+    gap: 10px;
+  }
+
+  .speech li {
+    font-size: 13px;
+  }
+
+  .cta {
+    height: 36px;
+    margin-top: 10px;
   }
 }
 
 @media (max-width: 1280px) {
   .main {
-    grid-template-rows: auto minmax(0, 1fr) 72px;
+    grid-template-rows: auto minmax(0, 1fr) 58px;
   }
   
   .toprow {
     grid-template-columns: 1fr;
-    gap: 14px;
+    gap: 10px;
   }
   
   .greet-card {
-    min-height: 120px;
+    min-height: 108px;
   }
   
   .midrow {
@@ -1724,7 +1698,7 @@ onBeforeUnmount(() => {
   }
   
   .task-row {
-    grid-template-columns: 70px 40px minmax(100px, 1fr) minmax(0, 1fr) auto auto;
+    grid-template-columns: 70px 36px minmax(100px, 1fr) minmax(0, 1fr) auto auto;
   }
 }
 </style>
