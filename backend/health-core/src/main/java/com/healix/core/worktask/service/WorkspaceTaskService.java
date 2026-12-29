@@ -8,6 +8,7 @@ import com.healix.common.exception.BusinessException;
 import com.healix.common.result.PageResult;
 import com.healix.common.util.AuditDetails;
 import com.healix.common.util.JsonUtils;
+import com.healix.core.worktask.dto.TaskCompletionTrendDto;
 import com.healix.core.audit.enums.AuditActionEnum;
 import com.healix.core.audit.service.AuditService;
 import com.healix.core.care.domain.CareTeam;
@@ -93,6 +94,22 @@ public class WorkspaceTaskService {
         dto.setDoneTodayCount(taskMapper.countDoneToday(
                 requireTenantId(), orgId, staffId, today.atStartOfDay(), today.plusDays(1).atStartOfDay()));
         return dto;
+    }
+
+    public List<TaskCompletionTrendDto> trend(String orgId, int days) {
+        orgWorkspaceService.requireOrgWorkspaceAccess(orgId);
+        String staffId = requireStaffId();
+        String tenantId = requireTenantId();
+        int safeDays = Math.max(1, Math.min(days, 90));
+        LocalDate today = LocalDate.now(JobCronSupport.ZONE);
+        List<TaskCompletionTrendDto> out = new ArrayList<>();
+        for (int i = safeDays - 1; i >= 0; i--) {
+            LocalDate d = today.minusDays(i);
+            long count = taskMapper.countDoneInRange(
+                    tenantId, orgId, staffId, d.atStartOfDay(), d.plusDays(1).atStartOfDay());
+            out.add(TaskCompletionTrendDto.of(d, (int) count));
+        }
+        return out;
     }
 
     public PageResult<WorkspaceTaskListItemDto> page(

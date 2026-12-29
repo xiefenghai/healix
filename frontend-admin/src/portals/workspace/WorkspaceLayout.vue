@@ -17,6 +17,7 @@ const router = useRouter()
 
 const BIZ_MENUS = [
   { path: '/workspace/cockpit', label: '智能驾驶舱', icon: 'dashboard', group: '' },
+  { path: '/workspace/today', label: '今日任务', icon: 'timer', group: '日常工作' },
   { path: '/workspace/patients', label: '患者管理', icon: 'user', group: '日常工作' },
   { path: '/workspace/tasks', label: '工作台任务', icon: 'ticket', group: '日常工作' },
   { path: '/workspace/care-chat', label: '患者沟通', icon: 'chat', group: '日常工作' },
@@ -57,6 +58,7 @@ const orgSwitchable = computed(() => {
   return !!getCurrentOrgId()
 })
 const isCockpit = computed(() => route.path.startsWith('/workspace/cockpit'))
+const isToday = computed(() => route.path.startsWith('/workspace/today'))
 const isIntakeWorkspace = computed(
   () =>
     /\/workspace\/patients\/[^/]+\/intake(?:\/|$)/.test(route.path) ||
@@ -71,7 +73,7 @@ const isFullscreenWorkspace = computed(
 const isOrgPicker = computed(() => route.path.startsWith('/workspace/orgs'))
 const hideSiderEffective = computed(() => hideSider.value || isFullscreenWorkspace.value)
 const flushContent = computed(
-  () => isCockpit.value || isFullscreenWorkspace.value || isOrgPicker.value,
+  () => isCockpit.value || isToday.value || isFullscreenWorkspace.value || isOrgPicker.value,
 )
 const hideCrumbs = computed(() => isOrgPicker.value)
 
@@ -80,6 +82,7 @@ const pageTitle = computed(() => {
   if (isIntakeWorkspace.value) return '首诊问卷'
   if (isCarePlanComposeWorkspace.value) return 'AI 重新生成方案预览'
   if (route.path.startsWith('/workspace/cockpit')) return '智能驾驶舱'
+  if (route.path.startsWith('/workspace/today')) return '今日任务'
   if (route.path.startsWith('/workspace/tasks')) return '工作台任务'
   if (route.path.startsWith('/workspace/care-chat')) return '患者沟通'
   if (route.path.startsWith('/workspace/adherence')) return '依从性看板'
@@ -268,7 +271,7 @@ onBeforeUnmount(() => {
       </button>
     </template>
     <RouterView />
-    <AgentFloatingRobot v-if="!isCockpit && !isFullscreenWorkspace" />
+    <AgentFloatingRobot v-if="!isCockpit && !isToday && !isFullscreenWorkspace" />
   </AdminShell>
 </template>
 
