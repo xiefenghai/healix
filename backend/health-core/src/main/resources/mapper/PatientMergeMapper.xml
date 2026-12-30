@@ -152,6 +152,12 @@
           AND s.is_deleted = 0
     </update>
 
+    <update id="moveMediaFiles">
+        UPDATE media_file
+        SET people_id = #{targetPeopleId}
+        WHERE people_id = #{sourcePeopleId}
+    </update>
+
     <update id="moveChatMessagesToTargetThread">
         UPDATE care_chat_message m
         JOIN care_chat_thread s

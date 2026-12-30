@@ -76,9 +76,6 @@ public interface WorkspaceTaskMapper {
             @Param("taskType") String taskType,
             @Param("bizKey") String bizKey);
 
-    WorkspaceTask findLatestClosedNudge(
-            @Param("orgId") String orgId, @Param("peopleId") String peopleId);
-
     List<WorkspaceTask> listOpenByPeople(@Param("orgId") String orgId, @Param("peopleId") String peopleId);
 
     List<WorkspaceTask> listMetricAlertsByPeople(

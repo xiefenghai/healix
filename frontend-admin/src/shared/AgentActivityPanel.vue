@@ -114,7 +114,7 @@ function humanizeDetail(detail?: string) {
     .replace(/\bOCR_LAB\b/g, '检验单识别')
     .replace(/\bOCR_EXAM\b/g, '检查单识别')
     .replace(/\bOCR_MED\b/g, '用药单识别')
-    .replace(/\bCHAT_EXTRACT\b/g, '整理这段记录')
+    .replace(/\bCHAT_EXTRACT\b/g, '整理录入')
     .replace(/已选择能力\s*[·.]\s*/g, '已选择：')
     .replace(/正在调用\s*/g, '')
 }

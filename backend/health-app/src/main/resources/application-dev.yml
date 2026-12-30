@@ -2,7 +2,12 @@ spring:
   config:
     activate:
       on-profile: dev
-    import: optional:classpath:application-local.yml
+    # .env.storage 放在 jar 之外，本机密钥不会被打进发布包；按不同启动目录依次查找
+    import:
+      - optional:classpath:application-local.yml
+      - optional:file:./backend/.env.storage[.properties]
+      - optional:file:./.env.storage[.properties]
+      - optional:file:../.env.storage[.properties]
   influx:
     enabled: false
 

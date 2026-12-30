@@ -17,6 +17,11 @@ const FIELD_LABEL =
 /** 列表前缀：数字 / 中点 / 短横 / 实心圆点（模型常输出 • 或 -无空格） */
 const LIST_PREFIX = /^(\d+[、.．）)]\s*|[·•]\s*|-\s*)/
 
+/** 只有项目符号、没有正文：会在气泡里撑出空白行（常见于模型输出空的 `-` / `·`） */
+function isEmptyListMarkerLine(trimmed: string): boolean {
+  return /^(?:\d+[、.．）)]|[·•\-])\s*$/.test(trimmed)
+}
+
 /**
  * 把「一、标题1.条目」「。2.下一条」等粘连拆成多行（与后端 AgentReplyPlainText 对齐）。
  * 流式输出未 sanitize 时前端兜底，避免标题与首条粘在一行整行加粗。
@@ -47,6 +52,8 @@ function tightenBlankLines(input: string): string {
   for (const raw of lines) {
     const trimmed = raw.trim()
     if (!trimmed) continue
+    // 丢掉空项目符号，避免「1. 2. · 3.」中间多出一块空白
+    if (isEmptyListMarkerLine(trimmed)) continue
     if (out.length > 0 && isSectionTitleLine(trimmed)) {
       out.push('')
     }
@@ -107,10 +114,12 @@ function formatSectionTitleHtml(trimmed: string): string {
   return `<div class="section-title"><span class="sec-name">${escapeHtml(trimmed)}</span></div>`
 }
 
-function formatListItemHtml(trimmed: string): string {
+function formatListItemHtml(trimmed: string): string | null {
+  if (isEmptyListMarkerLine(trimmed)) return null
   const m = LIST_PREFIX.exec(trimmed)
   if (m && m[0].length < trimmed.length) {
-    const body = trimmed.slice(m[0].length)
+    const body = trimmed.slice(m[0].length).trim()
+    if (!body) return null
     return (
       `<div class="reply-line is-item">` +
       `<span class="item-idx">${escapeHtml(m[0].trim() || '-')}</span>` +
@@ -149,7 +158,8 @@ export function formatAssistantPlainHtml(text: string | undefined | null): strin
       parts.push('<div class="reply-sec">')
       openSec = true
       parts.push(formatSectionTitleHtml(glued[1].trim()))
-      parts.push(formatListItemHtml(glued[2].trim()))
+      const gluedItem = formatListItemHtml(glued[2].trim())
+      if (gluedItem) parts.push(gluedItem)
       continue
     }
 
@@ -166,7 +176,8 @@ export function formatAssistantPlainHtml(text: string | undefined | null): strin
       openSec = true
     }
     if (isListItemLine(trimmed)) {
-      parts.push(formatListItemHtml(trimmed))
+      const item = formatListItemHtml(trimmed)
+      if (item) parts.push(item)
     } else {
       parts.push(`<div class="reply-line">${enrichBodyLine(escapeHtml(trimmed))}</div>`)
     }

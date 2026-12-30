@@ -69,6 +69,7 @@ class AgentHarnessArchitectureTest {
                     "ocrMed(",
                     "ocrAutoClassify(",
                     "answerGeneralChat(",
+                    "askUserClarify(",
                     "patientContext(",
                     "orgBrief(",
                     "listCapabilities(",

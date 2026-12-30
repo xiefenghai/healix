@@ -301,6 +301,7 @@ public class OpsTenantAdminService {
             item.setDisplayName(row.getDisplayName());
             item.setMobile(row.getMobile());
             item.setTitle(row.getTitle());
+            item.setGender(row.getGender());
             item.setStatus(row.getStatus());
             item.setRoles(rolesByStaff.getOrDefault(row.getStaffId(), List.of()));
             item.setDefaultOrgId(defaultOrgByStaff.get(row.getStaffId()));

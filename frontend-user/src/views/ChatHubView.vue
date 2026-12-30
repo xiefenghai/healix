@@ -7,6 +7,8 @@ import { onCareChatEvent, type CareChatSseEvent } from '../shared/care-chat-real
 import { debounce } from '../shared/debounce'
 import { ensureActivePeople } from '../shared/patient-context'
 import PatientCapsuleBar from '../shared/PatientCapsuleBar.vue'
+import ChatAttachButton from '../shared/care-chat/ChatAttachButton.vue'
+import type { MediaFile } from '../shared/care-chat/media'
 import ChatMessageBubble from '../shared/care-chat/ChatMessageBubble.vue'
 import { parseMetricSummary } from '../shared/care-chat/parse-metric-summary'
 import type { ChatRenderKind } from '../shared/care-chat/types'
@@ -41,6 +43,7 @@ interface ChatMessage {
   senderType: string
   senderName?: string
   content: string
+  media?: MediaFile | null
   gmtCreated?: string
   recalled?: boolean
 }
@@ -528,6 +531,7 @@ function onSse(ev: CareChatSseEvent) {
       senderType: ev.message.senderType || 'STAFF',
       senderName: ev.message.senderName,
       content: ev.message.content || '',
+      media: ev.message.media,
       gmtCreated: ev.message.gmtCreated,
     },
   ]
@@ -557,6 +561,26 @@ async function sendCareText(text: string) {
       },
     )
     draft.value = ''
+    if (!messages.value.some((m) => m.id === res.data.id)) {
+      messages.value = [...messages.value, res.data]
+    }
+    pinnedToBottom.value = true
+    await scrollBottom(true)
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '发送失败')
+  } finally {
+    sending.value = false
+  }
+}
+
+async function sendCareMedia(mediaFileId: string, id: string) {
+  const clientMsgId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  try {
+    const res = await api<{ data: ChatMessage }>(`/api/c/v1/care-chat/threads/${id}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ mediaFileId, clientMsgId }),
+    })
+    if (id !== threadId.value) return
     if (!messages.value.some((m) => m.id === res.data.id)) {
       messages.value = [...messages.value, res.data]
     }
@@ -1139,6 +1163,7 @@ onBeforeUnmount(() => {
                   :time-label="formatTime(row.msg.gmtCreated)"
                   :text="row.msg.content"
                   :metric="row.summary"
+                  :media="row.msg.media"
                 />
               </div>
             </template>
@@ -1209,6 +1234,13 @@ onBeforeUnmount(() => {
           </template>
         </div>
         <div class="composer">
+          <ChatAttachButton
+            v-if="inCare && threadId"
+            :scope="threadId"
+            :disabled="!canSend || sending"
+            @busy="sending = $event"
+            @uploaded="sendCareMedia"
+          />
           <textarea
             v-model="draft"
             rows="1"
@@ -1612,6 +1644,16 @@ onBeforeUnmount(() => {
   background: #eff6ff;
   border-color: #dbeafe;
 }
+.msg .bubble.has-media {
+  max-width: 80%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.msg .bubble.has-media :deep(.bubble-meta) {
+  padding: 0 4px;
+}
 .msg .bubble-text {
   font-size: 14px;
   color: #1e293b;
@@ -1811,6 +1853,7 @@ onBeforeUnmount(() => {
 }
 .composer textarea {
   flex: 1;
+  min-width: 0;
   min-height: 40px;
   max-height: 108px;
   border: 1px solid #e2e8f0;

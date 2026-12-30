@@ -16,7 +16,8 @@ import org.springframework.util.StringUtils;
  */
 public final class ChatExtractIntakeNormalizer {
 
-    static final int MAX_ROWS = 12;
+    /** 与题目清单上限一致。同一题只保留一行，因此一次可以收齐当前可见题目。 */
+    static final int MAX_ROWS = 180;
     private static final Set<String> TYPES = Set.of("ENUM", "MULTI", "NUMBER", "TEXT", "DATE", "TIME", "YEAR");
     private static final int MAX_TEXT = 200;
 

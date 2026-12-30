@@ -1,5 +1,9 @@
 package com.healix.web.b.carechat;
 
+import com.healix.agent.carechat.CareChatExtractService;
+import com.healix.agent.carechat.CareChatExtractService.ExtractPreview;
+import com.healix.agent.carechat.ChatReplySuggestionGenerator;
+import com.healix.agent.carechat.ChatReplySuggestionGenerator.ReplySuggestions;
 import com.healix.common.result.ApiResult;
 import com.healix.core.carechat.dto.CareChatInboxDto;
 import com.healix.core.carechat.dto.CareChatMessageDto;
@@ -34,6 +38,8 @@ public class BCareChatController {
 
     private final CareChatFacade careChatFacade;
     private final CareChatSseHub careChatSseHub;
+    private final ChatReplySuggestionGenerator replySuggestionGenerator;
+    private final CareChatExtractService careChatExtractService;
 
     @GetMapping("/patients/{peopleId}/care-chat")
     public ApiResult<CareChatSessionDto> open(@PathVariable String peopleId) {
@@ -65,7 +71,37 @@ public class BCareChatController {
                 SecurityUtils.requireStaffId(),
                 SecurityUtils.requireContext().getAccountId(),
                 body.getContent(),
-                body.getClientMsgId()));
+                body.getClientMsgId(),
+                body.getMediaFileId()));
+    }
+
+    public record AiSuggestionsRequest(Boolean forceRefresh) {}
+
+    /** AI 建议回复与风险提示：只返回草稿，不发送消息。 */
+    @PostMapping("/patients/{peopleId}/care-chat/ai-suggestions")
+    public ApiResult<ReplySuggestions> aiSuggestions(
+            @PathVariable String peopleId, @RequestBody(required = false) AiSuggestionsRequest body) {
+        return ApiResult.ok(replySuggestionGenerator.generate(
+                SecurityUtils.requireTenantId(),
+                SecurityUtils.requireCurrentOrgId(),
+                peopleId,
+                SecurityUtils.requireStaffId(),
+                body != null && Boolean.TRUE.equals(body.forceRefresh())));
+    }
+
+    public record ExtractRequest(List<String> messageIds, Integer recentCount) {}
+
+    /** 从患者消息提取入档草稿；确认写入走 /cockpit/patients/{peopleId}/chat-extract/confirm。 */
+    @PostMapping("/patients/{peopleId}/care-chat/extract")
+    public ApiResult<ExtractPreview> extract(
+            @PathVariable String peopleId, @RequestBody(required = false) ExtractRequest body) {
+        return ApiResult.ok(careChatExtractService.extract(
+                SecurityUtils.requireTenantId(),
+                SecurityUtils.requireCurrentOrgId(),
+                peopleId,
+                SecurityUtils.requireStaffId(),
+                body == null ? null : body.messageIds(),
+                body == null ? null : body.recentCount()));
     }
 
     @PostMapping("/patients/{peopleId}/care-chat/read")
@@ -86,22 +122,28 @@ public class BCareChatController {
     @GetMapping("/care-chat/unread-count")
     public ApiResult<Map<String, Long>> unreadCount() {
         long count = careChatFacade.staffUnreadTotal(
-                SecurityUtils.requireTenantId(), SecurityUtils.requireCurrentOrgId());
+                SecurityUtils.requireTenantId(),
+                SecurityUtils.requireCurrentOrgId(),
+                SecurityUtils.requireStaffId());
         return ApiResult.ok(Map.of("count", count));
     }
 
     @GetMapping("/care-chat/inbox")
     public ApiResult<CareChatInboxDto> inbox() {
         return ApiResult.ok(careChatFacade.inboxForStaff(
-                SecurityUtils.requireTenantId(), SecurityUtils.requireCurrentOrgId()));
+                SecurityUtils.requireTenantId(),
+                SecurityUtils.requireCurrentOrgId(),
+                SecurityUtils.requireStaffId()));
     }
 
-    /** 机构沟通 SSE：未读 / 新消息推送（B 侧栏与沟通页订阅）。 */
+    /** 机构沟通 SSE：只推送当前员工可见范围内的未读 / 新消息（B 侧栏与沟通页订阅）。 */
     @GetMapping(value = "/care-chat/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter events(HttpServletResponse response) {
         AgentSseSupport.prepareSseResponse(response);
         SseEmitter emitter = careChatSseHub.subscribeOrg(
-                SecurityUtils.requireTenantId(), SecurityUtils.requireCurrentOrgId());
+                SecurityUtils.requireTenantId(),
+                SecurityUtils.requireCurrentOrgId(),
+                SecurityUtils.requireStaffId());
         AgentSseSupport.openStream(emitter, response);
         return emitter;
     }

@@ -2,7 +2,7 @@
   "code": "WL_RISK_SCREEN",
   "version": 2,
   "title": "减重风险筛查",
-  "script": "还有几题是为了让减重方案更安全。碰到不想谈的，直接说跳过就行，我们完全理解。",
+  "script": "还有两件和减重安全有关的事，方便的话请按实际情况说，不想细说也可以先停一下。以前有没有出现过吃得停不下来、吐出来，或者长时间刻意不吃饭？这次您希望多快看到体重变化？",
   "items": [
     {
       "field": "basic.psych.eatingDisorderHistory",

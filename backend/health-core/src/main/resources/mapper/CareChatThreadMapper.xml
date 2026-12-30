@@ -84,11 +84,23 @@
         WHERE id = #{id} AND is_deleted = 0
     </update>
 
-    <select id="sumStaffUnreadByOrg" resultType="long">
-        SELECT COALESCE(SUM(staff_unread_count), 0)
-        FROM care_chat_thread
-        WHERE tenant_id = #{tenantId}
-          AND org_id = #{orgId}
-          AND is_deleted = 0
+    <!-- 患者范围与收件箱一致：机构内有效在管且档案未删除 -->
+    <select id="listStaffUnreadRows" resultType="com.healix.core.carechat.dto.CareChatUnreadRow">
+        SELECT t.people_id, c.id AS care_team_id, t.staff_unread_count
+        FROM care_chat_thread t
+        LEFT JOIN care_team_member pm
+          ON pm.org_id = t.org_id AND pm.people_id = t.people_id
+         AND pm.is_deleted = 0 AND pm.member_type = 'PATIENT'
+        LEFT JOIN care_team c ON c.id = pm.team_id AND c.is_deleted = 0
+        WHERE t.tenant_id = #{tenantId}
+          AND t.org_id = #{orgId}
+          AND t.is_deleted = 0
+          AND t.staff_unread_count &gt; 0
+          AND EXISTS (
+            SELECT 1 FROM people_org_membership m
+            WHERE m.org_id = t.org_id AND m.people_id = t.people_id
+              AND m.status = 'ACTIVE' AND m.left_at IS NULL AND m.is_deleted = 0
+          )
+          AND EXISTS (SELECT 1 FROM people_profile p WHERE p.id = t.people_id AND p.is_deleted = 0)
     </select>
 </mapper>

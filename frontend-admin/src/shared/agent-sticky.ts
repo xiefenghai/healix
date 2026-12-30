@@ -75,6 +75,29 @@ export function looksLikeArchiveContinue(userText: string): boolean {
   return false
 }
 
+/** 像在往问卷/档案里补事实，而不是明确要求出方案 */
+export function looksLikeIntakeFacts(userText: string): boolean {
+  const text = (userText || '').trim()
+  if (!text) return false
+  if (/(生成|制定|重新生成|重写).{0,6}方案|一键生成方案|帮我出方案/.test(text)) return false
+  return containsAny(text, [
+    '诉求',
+    '期望',
+    '目标',
+    '血压',
+    '血糖',
+    '体重',
+    '腰围',
+    '过敏',
+    '用药',
+    '病史',
+    '睡眠',
+    '运动习惯',
+    '面诊',
+    '患者说',
+  ])
+}
+
 /** 若用户话术不像续写该能力，返回 null（清粘性）。 */
 export function resolveStickyCapabilityHint(
   sticky: string | null | undefined,
@@ -88,6 +111,8 @@ export function resolveStickyCapabilityHint(
     return null
   }
   if (sticky === 'CARE_PLAN') {
+    // 报诉求/指标等录入数据时，不要继续粘在方案能力上
+    if (looksLikeIntakeFacts(text)) return null
     return containsAny(text, CARE_PLAN_CONTINUE) ? sticky : null
   }
   if (sticky === 'REPORT_SUMMARY') {

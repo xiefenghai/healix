@@ -30,7 +30,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 /**
- * LLM 门面：文本 chat/stream 走 langchain4j；识图走 DeepSeek HTTP（关 thinking）。
+ * LLM 门面：文本 chat/stream 走 langchain4j；关闭思考的文本调用与识图走 DeepSeek HTTP。
  */
 @Slf4j
 @Service
@@ -50,13 +50,20 @@ public class LlmClient {
         this.deepSeekChatCompletionsClient = deepSeekChatCompletionsClient;
     }
 
+    private NonThinkingChatClient nonThinkingClient;
+
+    @Autowired(required = false)
+    void setNonThinkingClient(NonThinkingChatClient nonThinkingClient) {
+        this.nonThinkingClient = nonThinkingClient;
+    }
+
     @Value("${healix.agent.enabled:false}")
     private boolean enabled;
 
     @Value("${healix.agent.provider:deepseek}")
     private String provider;
 
-    @Value("${healix.agent.models.chat:deepseek-chat}")
+    @Value("${healix.agent.models.chat:deepseek-flash}")
     private String chatModelName;
 
     @Value("${healix.agent.vision.model:}")
@@ -81,6 +88,10 @@ public class LlmClient {
 
     public boolean isEnabled() {
         return enabled && chatModel != null;
+    }
+
+    public boolean isVisionEnabled() {
+        return enabled && deepSeekChatCompletionsClient != null;
     }
 
     public LlmResponse chat(String systemPrompt, String userMessage, List<ChatTurn> history) {
@@ -115,6 +126,36 @@ public class LlmClient {
             return result;
         } catch (Exception e) {
             logFailure(scene, "chat", started, e);
+            endHarnessModel(source, chatModelName, started, null, e);
+            return LlmResponse.disabled();
+        }
+    }
+
+    /** 关闭思考模式的单轮调用，响应更快；不可用时回落普通 chat。 */
+    public LlmResponse chatWithoutThinking(String scene, String systemPrompt, String userMessage) {
+        if (!isEnabled() || nonThinkingClient == null) {
+            return chat(scene, systemPrompt, userMessage, List.of());
+        }
+        String mode = "chat-no-thinking";
+        long started = System.currentTimeMillis();
+        log.info(
+                "[LLM] start scene={} mode={} provider={} model={} systemChars={} userChars={}",
+                scene,
+                mode,
+                provider,
+                chatModelName,
+                length(systemPrompt),
+                length(userMessage));
+        logRequestPayload(scene, mode, systemPrompt, userMessage, List.of());
+        AgentModelSource source = beginHarnessModel(chatModelName);
+        try {
+            LlmResponse result = nonThinkingClient.chat(systemPrompt, userMessage);
+            logLlmReturnMeta(chatModelName, result);
+            logSuccess(scene, mode, started, result);
+            endHarnessModel(source, chatModelName, started, result, null);
+            return result;
+        } catch (Exception e) {
+            logFailure(scene, mode, started, e);
             endHarnessModel(source, chatModelName, started, null, e);
             return LlmResponse.disabled();
         }
@@ -281,7 +322,7 @@ public class LlmClient {
         if (deepSeekChatCompletionsClient == null) {
             throw new BusinessException(
                     "检验单 OCR 需要识图模型。请配置 healix.agent.vision"
-                            + "（默认 deepseek-v4-flash-vision-exp，复用 DEEPSEEK_API_KEY / healix.agent.api-key）");
+                            + "（默认 deepseek-flash，复用 DEEPSEEK_API_KEY / healix.agent.api-key）");
         }
         String modelLabel = StringUtils.hasText(visionModelName) ? visionModelName : chatModelName;
         long started = System.currentTimeMillis();

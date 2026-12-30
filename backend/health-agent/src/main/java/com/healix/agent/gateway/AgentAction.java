@@ -7,7 +7,7 @@ import java.util.Map;
 import org.springframework.util.StringUtils;
 
 /**
- * B 端灵犀回复附带的可点击动作。
+ * B 端健管智能体回复附带的可点击动作。
  *
  * <p>{@code path} 含义随 {@code type} 变化：
  * <ul>
@@ -15,7 +15,8 @@ import org.springframework.util.StringUtils;
  *   <li>{@code NAVIGATE}：路由 path
  *   <li>{@code CALL_API}：API 键（NUDGE / NUDGE_BATCH / CREATE_FOLLOWUP / PUBLISH_REPORT / PUBLISH_CARE_PLAN /
  *       SEND_CARE_CHAT / CLAIM_TASK / COMPLETE_TASK / ACK_TASK / CREATE_ARCHIVE / CHANGE_CARE_TEAM），点击后调现有 B API 并回执
- *   <li>{@code TRIGGER_CAPABILITY}：会话内能力码（CARE_PLAN / REPORT_SUMMARY / CREATE_ARCHIVE），点击后自动发带 hint 的消息
+ *   <li>{@code TRIGGER_CAPABILITY}：会话内能力码（CARE_PLAN / REPORT_SUMMARY / CREATE_ARCHIVE /
+ *       CHAT_EXTRACT / GENERAL_CHAT 等），点击后自动发带 hint 的消息；意图澄清卡也用此类型
  * </ul>
  */
 public record AgentAction(
@@ -204,7 +205,7 @@ public record AgentAction(
     /**
      * 确认办结工作台 OPEN 任务（人点按钮后执行；表单类任务带最小默认字段）。
      *
-     * @param taskType PLAN_NUDGE / METRIC_ALERT 等
+     * @param taskType METRIC_ALERT / FOLLOW_UP 等
      */
     public static AgentAction completeTask(
             String label, String peopleId, String taskId, String taskType, String summary) {

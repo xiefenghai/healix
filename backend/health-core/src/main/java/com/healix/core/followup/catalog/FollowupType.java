@@ -4,7 +4,7 @@ import java.util.Set;
 
 /**
  * 用户可建随访类型（content_json.followupType / 业务字段 followup_type）。
- * 与 {@link FollowupRecordType} 区分：后者为记录通道 PERIODIC / METRIC_REVIEW / PLAN_NUDGE。
+ * 与 {@link FollowupRecordType} 区分：后者为记录通道 PERIODIC / METRIC_REVIEW / EXERCISE_REVIEW。
  */
 public enum FollowupType {
     ROUTINE,

@@ -3,8 +3,6 @@ package com.healix.core.worktask.service;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.healix.common.domain.EntityMeta;
 import com.healix.common.util.JsonUtils;
-import com.healix.core.adherence.service.AdherenceQueryService;
-import com.healix.core.adherence.service.AdherenceQueryService.PlanStreakSnapshot;
 import com.healix.core.care.domain.CareTeamMember;
 import com.healix.core.care.mapper.CareTeamMemberMapper;
 import com.healix.core.careplan.domain.CarePlan;
@@ -27,6 +25,7 @@ import com.healix.core.followup.catalog.FollowupRecordType;
 import com.healix.core.followup.catalog.FollowupType;
 import com.healix.core.followup.domain.FollowupRecord;
 import com.healix.core.followup.mapper.FollowupRecordMapper;
+import com.healix.core.followup.service.CheckinFollowupService;
 import com.healix.core.followup.support.FollowupContentValidator;
 import com.healix.core.worktask.catalog.WorkspaceTaskCloseReason;
 import com.healix.core.worktask.catalog.WorkspaceTaskPriority;
@@ -69,8 +68,7 @@ public class WorkspaceTaskGenerator {
             int expired,
             int teamAssignOpened,
             int planCreateOpened,
-            int planNudgeOpened,
-            int planNudgeUpdated,
+            int checkinFollowupOpened,
             int metricOpened,
             int metricMerged) {}
 
@@ -82,8 +80,8 @@ public class WorkspaceTaskGenerator {
     private final CarePlanMapper carePlanMapper;
     private final CarePlanVersionMapper carePlanVersionMapper;
     private final VitalRecordMapper vitalRecordMapper;
-    private final AdherenceQueryService adherenceQueryService;
     private final MetricAbnormalEvaluator metricAbnormalEvaluator;
+    private final CheckinFollowupService checkinFollowupService;
 
     @Transactional
     public ScanCounts scanOrg(String tenantId, String orgId, LocalDate scanDay) {
@@ -91,8 +89,7 @@ public class WorkspaceTaskGenerator {
         int expired = taskMapper.expireOrphans(orgId, now);
         int teamOpened = 0;
         int planOpened = 0;
-        int nudgeOpened = 0;
-        int nudgeUpdated = 0;
+        int checkinOpened = 0;
         int metricOpened = 0;
         int metricMerged = 0;
 
@@ -172,18 +169,15 @@ public class WorkspaceTaskGenerator {
                                 (int) Math.max(1, daysLeft + 1))) {
                     planOpened++;
                 }
-            }
-            PlanStreakSnapshot streak = adherenceQueryService.lookupPlanStreak(tenantId, peopleId, scanDay);
-            if (streak.hasActivePlan() && streak.streakDays() >= 3) {
-                int[] nudge = upsertNudge(tenantId, orgId, peopleId, scanDay, streak.streakDays());
-                nudgeOpened += nudge[0];
-                nudgeUpdated += nudge[1];
+                if (daysLeft >= 0 && checkinFollowupService.syncForScan(tenantId, orgId, peopleId, scanDay)) {
+                    checkinOpened++;
+                }
             }
             int[] metric = backfillMetrics(tenantId, orgId, peopleId, scanDay);
             metricOpened += metric[0];
             metricMerged += metric[1];
         }
-        return new ScanCounts(expired, teamOpened, planOpened, nudgeOpened, nudgeUpdated, metricOpened, metricMerged);
+        return new ScanCounts(expired, teamOpened, planOpened, checkinOpened, metricOpened, metricMerged);
     }
 
     static String planRenewSummary(LocalDate horizonEnd, long daysLeft) {
@@ -1007,228 +1001,6 @@ public class WorkspaceTaskGenerator {
         return ids;
     }
 
-    public record StaffNudgeResult(String taskId, boolean created, boolean reused) {}
-
-    /**
-     * 激励火苗中断 ≥3 天：开或更新 OPEN 的 {@link WorkspaceTaskType#PLAN_NUDGE}（与方案未完成催办同键，不重复派单）。
-     *
-     * @param inactiveDays 距最近一次打卡的天数（≥3）
-     * @return 新建 1 / 更新 1 / 跳过 0
-     */
-    @Transactional
-    public int upsertFlameNudge(String tenantId, String orgId, String peopleId, int inactiveDays, LocalDate scanDay) {
-        if (inactiveDays < 3 || !StringUtils.hasText(orgId)) {
-            return 0;
-        }
-        LocalDate day = scanDay != null ? scanDay : LocalDate.now(JobCronSupport.ZONE);
-        WorkspaceTask open = taskMapper.findOpen(tenantId, orgId, WorkspaceTaskType.PLAN_NUDGE.name(), peopleId);
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("flameInactiveDays", inactiveDays);
-        payload.put("source", "REWARD_FLAME");
-        String summary = "火苗已中断 " + inactiveDays + " 天，建议联系续打卡";
-        if (open != null) {
-            // 保留已有方案连续天数信息
-            Map<String, Object> old = parsePayload(open.getPayloadJson());
-            if (old.get("streakDays") != null) {
-                payload.put("streakDays", old.get("streakDays"));
-            }
-            if (old.get("source") != null && !"REWARD_FLAME".equals(String.valueOf(old.get("source")))) {
-                summary = open.getSummary() + "；火苗中断 " + inactiveDays + " 天";
-                if (summary.length() > 120) {
-                    summary = summary.substring(0, 120);
-                }
-            }
-            taskMapper.updatePayload(open.getId(), summary, JsonUtils.toJson(payload));
-            return 1;
-        }
-        boolean ok = openIfAbsent(
-                tenantId,
-                orgId,
-                peopleId,
-                WorkspaceTaskType.PLAN_NUDGE,
-                peopleId,
-                "REWARD_FLAME",
-                day,
-                summary,
-                payload,
-                false);
-        return ok ? 1 : 0;
-    }
-
-    private Map<String, Object> parsePayload(String json) {
-        if (!StringUtils.hasText(json)) {
-            return Map.of();
-        }
-        try {
-            Map<String, Object> m = JsonUtils.fromJson(json, new TypeReference<>() {});
-            return m == null ? Map.of() : m;
-        } catch (Exception e) {
-            return Map.of();
-        }
-    }
-
-    /**
-     * 看板人工催办：开或复用 OPEN 的 PLAN_NUDGE（不走 Job 冷却规则）。
-     */
-    @Transactional
-    public StaffNudgeResult openPlanNudgeFromBoard(
-            String tenantId, String orgId, String peopleId, int streakDays, LocalDate boardDay) {
-        LocalDate day = boardDay != null ? boardDay : LocalDate.now(JobCronSupport.ZONE);
-        int streak = Math.max(0, streakDays);
-        WorkspaceTask open = taskMapper.findOpen(tenantId, orgId, WorkspaceTaskType.PLAN_NUDGE.name(), peopleId);
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("streakDays", streak);
-        payload.put("source", "STAFF_BOARD");
-        String summary = streak >= 3
-                ? "连续 " + streak + " 天方案未完成（看板催办）"
-                : "看板催办：方案打卡跟进";
-        if (open != null) {
-            taskMapper.updatePayload(open.getId(), summary, JsonUtils.toJson(payload));
-            return new StaffNudgeResult(open.getId(), false, true);
-        }
-        boolean ok = openIfAbsent(
-                tenantId,
-                orgId,
-                peopleId,
-                WorkspaceTaskType.PLAN_NUDGE,
-                peopleId,
-                "STAFF_BOARD",
-                day,
-                summary,
-                payload,
-                false);
-        WorkspaceTask created = taskMapper.findOpen(tenantId, orgId, WorkspaceTaskType.PLAN_NUDGE.name(), peopleId);
-        if (created == null) {
-            throw new IllegalStateException("PLAN_NUDGE 创建失败");
-        }
-        return new StaffNudgeResult(created.getId(), ok, !ok);
-    }
-
-    /**
-     * 患者补打卡使某日方案应打任务已完成（due&gt;0 且无 pending）时：
-     * 各机构 OPEN 的 {@code PLAN_NUDGE} 条件自闭（{@code close_reason=CONDITION}）。
-     *
-     * @return 关闭的任务数
-     */
-    @Transactional
-    public int onPlanDayCompletedByCheckin(String tenantId, String peopleId, LocalDate completedDay) {
-        if (!StringUtils.hasText(tenantId) || !StringUtils.hasText(peopleId) || completedDay == null) {
-            return 0;
-        }
-        LocalDateTime now = LocalDateTime.now(JobCronSupport.ZONE);
-        int closed = 0;
-        for (PatientOrgMembership m : membershipMapper.listActiveByPeople(peopleId)) {
-            if (m.getTenantId() != null && !tenantId.equals(m.getTenantId())) {
-                continue;
-            }
-            WorkspaceTask open =
-                    taskMapper.findOpen(tenantId, m.getOrgId(), WorkspaceTaskType.PLAN_NUDGE.name(), peopleId);
-            if (open == null) {
-                continue;
-            }
-            closePlanNudgeByCondition(open, completedDay, now, "PATIENT_CHECKIN");
-            closed++;
-        }
-        return closed;
-    }
-
-    private void closePlanNudgeByCondition(
-            WorkspaceTask open, LocalDate completedDay, LocalDateTime now, String trigger) {
-        Map<String, Object> payload = JsonUtils.fromJson(open.getPayloadJson(), new TypeReference<>() {});
-        if (payload == null) {
-            payload = new LinkedHashMap<>();
-        } else {
-            payload = new LinkedHashMap<>(payload);
-        }
-        payload.put("autoClose", trigger);
-        if (completedDay != null) {
-            payload.put("completedCheckinDate", completedDay.toString());
-        }
-        String base = StringUtils.hasText(open.getSummary()) ? open.getSummary() : WorkspaceTaskType.PLAN_NUDGE.label();
-        String summary = base + " · 患者已补打卡，条件关闭";
-        taskMapper.updatePayload(open.getId(), summary, JsonUtils.toJson(payload));
-        taskMapper.close(
-                open.getId(),
-                WorkspaceTaskStatus.DONE.name(),
-                WorkspaceTaskCloseReason.CONDITION.name(),
-                now,
-                null,
-                now);
-    }
-
-    private int[] upsertNudge(String tenantId, String orgId, String peopleId, LocalDate scanDay, int streakDays) {
-        WorkspaceTask open = taskMapper.findOpen(tenantId, orgId, WorkspaceTaskType.PLAN_NUDGE.name(), peopleId);
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("streakDays", streakDays);
-        String summary = "连续 " + streakDays + " 天方案未完成";
-        if (open != null) {
-            // 连续已打断 / 当日已恢复：条件自闭，避免健管师仍看到过期催办
-            if (streakDays < 3) {
-                closePlanNudgeByCondition(open, scanDay, LocalDateTime.now(JobCronSupport.ZONE), "STREAK_RECOVERED");
-                return new int[] {0, 0};
-            }
-            taskMapper.updatePayload(open.getId(), summary, JsonUtils.toJson(payload));
-            return new int[] {0, 1};
-        }
-        if (!shouldOpenNudge(tenantId, orgId, peopleId, scanDay, streakDays)) {
-            return new int[] {0, 0};
-        }
-        boolean ok = openIfAbsent(
-                tenantId,
-                orgId,
-                peopleId,
-                WorkspaceTaskType.PLAN_NUDGE,
-                peopleId,
-                "JOB",
-                scanDay,
-                summary,
-                payload,
-                false);
-        return new int[] {ok ? 1 : 0, 0};
-    }
-
-    private boolean shouldOpenNudge(String tenantId, String orgId, String peopleId, LocalDate scanDay, int streakDays) {
-        if (streakDays < 3) {
-            return false;
-        }
-        WorkspaceTask last = taskMapper.findLatestClosedNudge(orgId, peopleId);
-        if (last == null) {
-            return true;
-        }
-        if (WorkspaceTaskCloseReason.FORM.matches(last.getCloseReason())) {
-            String result = lastNudgeContactResult(last.getId());
-            if ("UNREACHED".equals(result)) {
-                return true;
-            }
-            LocalDate closeDay = last.getDoneAt() == null
-                    ? calendarDay(last.getGmtModified())
-                    : last.getDoneAt().toLocalDate();
-            return adherenceQueryService.hasCompletedDueDayAfter(tenantId, peopleId, closeDay, scanDay);
-        }
-        if (WorkspaceTaskCloseReason.CANCEL.matches(last.getCloseReason())) {
-            LocalDate closeDay = last.getDoneAt() == null
-                    ? calendarDay(last.getGmtModified())
-                    : last.getDoneAt().toLocalDate();
-            return adherenceQueryService.hasCompletedDueDayAfter(tenantId, peopleId, closeDay, scanDay);
-        }
-        // CONDITION（患者补打卡）等：关单时本轮已结束；之后再连续≥3 即可开新催办
-        return true;
-    }
-
-    private String lastNudgeContactResult(String taskId) {
-        FollowupRecord form =
-                followupRecordMapper.findLatestByTaskAndType(taskId, FollowupRecordType.PLAN_NUDGE.name());
-        if (form == null || !StringUtils.hasText(form.getContentJson())) {
-            return null;
-        }
-        Map<String, Object> content = JsonUtils.fromJson(form.getContentJson(), new TypeReference<>() {});
-        if (content == null) {
-            return null;
-        }
-        Object v = content.get("contactResult");
-        return v == null ? null : String.valueOf(v);
-    }
-
     private boolean openIfAbsent(
             String tenantId,
             String orgId,
@@ -1482,7 +1254,8 @@ public class WorkspaceTaskGenerator {
 
     /** 患者自添加药待核对：同患者合并为一张 OPEN 任务，摘要随待核对药品刷新。 */
     @Transactional
-    public void syncMedicationVerify(String tenantId, String peopleId, List<String> pendingDrugNames) {
+    public void syncMedicationVerify(
+            String tenantId, String peopleId, List<String> pendingDrugNames, String doneByStaffId) {
         String orgId = resolveOrgId(tenantId, null, peopleId);
         if (!StringUtils.hasText(orgId)) {
             return;
@@ -1497,7 +1270,7 @@ public class WorkspaceTaskGenerator {
                         WorkspaceTaskStatus.DONE.name(),
                         WorkspaceTaskCloseReason.CONDITION.name(),
                         now,
-                        null,
+                        StringUtils.hasText(doneByStaffId) ? doneByStaffId : null,
                         now);
             }
             return;
@@ -1548,43 +1321,6 @@ public class WorkspaceTaskGenerator {
                 false);
     }
 
-    /** 风险评估提示疑似已患病：同人同病种只保留一张。 */
-    @Transactional
-    public void onAssessmentSuspected(
-            String tenantId, String peopleId, String diseaseCode, String summary, Map<String, Object> payload) {
-        String orgId = resolveOrgId(tenantId, null, peopleId);
-        if (!StringUtils.hasText(orgId)) {
-            return;
-        }
-        openIfAbsent(
-                tenantId,
-                orgId,
-                peopleId,
-                WorkspaceTaskType.ASSESSMENT_SUSPECTED,
-                peopleId + ":" + diseaseCode,
-                "EVENT",
-                LocalDate.now(JobCronSupport.ZONE),
-                summary,
-                payload,
-                false);
-    }
-
-    /** 已建病种档案（或疑似解除）：关闭对应的疑似任务。 */
-    @Transactional
-    public void closeAssessmentSuspected(String tenantId, String peopleId, String diseaseCode) {
-        String orgId = resolveOrgId(tenantId, null, peopleId);
-        if (!StringUtils.hasText(orgId)) {
-            return;
-        }
-        WorkspaceTask open = taskMapper.findOpen(
-                tenantId, orgId, WorkspaceTaskType.ASSESSMENT_SUSPECTED.name(), peopleId + ":" + diseaseCode);
-        if (open == null) {
-            return;
-        }
-        LocalDateTime now = LocalDateTime.now(JobCronSupport.ZONE);
-        taskMapper.close(open.getId(), WorkspaceTaskStatus.DONE.name(), WorkspaceTaskCloseReason.CONDITION.name(), now, null, now);
-    }
-
     /**
      * 风险引擎不再适用或等级已回落：关掉该引擎下 OPEN 的评估升级单（bizKey = peopleId:engineCode:tier）。
      */
@@ -1629,48 +1365,6 @@ public class WorkspaceTaskGenerator {
         }
     }
 
-    /** 患者问卷覆盖档案已有值：提醒负责健管师（含新旧值）。 */
-    @Transactional
-    public void onArchiveSelfReport(
-            String tenantId, String peopleId, String submissionId, String summary, Map<String, Object> payload) {
-        String orgId = resolveOrgId(tenantId, null, peopleId);
-        if (!StringUtils.hasText(orgId)) {
-            return;
-        }
-        openIfAbsent(
-                tenantId,
-                orgId,
-                peopleId,
-                WorkspaceTaskType.ARCHIVE_SELF_REPORT,
-                submissionId,
-                "EVENT",
-                LocalDate.now(JobCronSupport.ZONE),
-                summary,
-                payload,
-                false);
-    }
-
-    /** 发给患者的问卷过期未填。 */
-    @Transactional
-    public void onQuestionnaireExpired(
-            String tenantId, String orgId, String peopleId, String requestId, String summary, Map<String, Object> payload) {
-        String resolved = resolveOrgId(tenantId, orgId, peopleId);
-        if (!StringUtils.hasText(resolved)) {
-            return;
-        }
-        openIfAbsent(
-                tenantId,
-                resolved,
-                peopleId,
-                WorkspaceTaskType.QUESTIONNAIRE_EXPIRED,
-                requestId,
-                "JOB",
-                LocalDate.now(JobCronSupport.ZONE),
-                summary,
-                payload,
-                false);
-    }
-
     /** 反馈处理完成：关闭关联的 MED_FEEDBACK。 */
     @Transactional
     public void closeMedicationFeedback(String taskId, String staffId) {
@@ -1696,12 +1390,6 @@ public class WorkspaceTaskGenerator {
         return plan != null && "ACTIVE".equals(plan.getStatus()) && StringUtils.hasText(plan.getCurrentVersionId());
     }
 
-    private static LocalDate calendarDay(LocalDateTime t) {
-        if (t == null) {
-            return LocalDate.MIN;
-        }
-        return t.toLocalDate();
-    }
 
     private static Map<String, Object> readPayload(String json) {
         Map<String, Object> map = JsonUtils.fromJson(json, new TypeReference<>() {});

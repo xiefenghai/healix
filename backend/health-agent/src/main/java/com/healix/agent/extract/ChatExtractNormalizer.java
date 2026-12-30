@@ -972,6 +972,19 @@ public final class ChatExtractNormalizer {
         return at >= 0 ? quote.substring(at) : quote;
     }
 
+    static boolean vaguePeriod(String text) {
+        for (String word : VAGUE_PERIODS) {
+            if (text.contains(word)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static LocalTime clockOf(String quote) {
+        return timeOf(tailAfterVague(quote));
+    }
+
     static LocalDate dateOf(String quote, LocalDate today) {
         if (quote.contains("前天")) {
             return today.minusDays(2);

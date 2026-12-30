@@ -1,6 +1,19 @@
 type StopHandle = () => void
 
 const listeners = new Set<(peopleId: string) => void>()
+const draftDiscardListeners = new Set<(peopleId: string) => void>()
+const reportSettledListeners = new Set<(ev: AgentReportSettledEvent) => void>()
+
+export type AgentReportSettleReason = 'published' | 'skipped' | 'voided'
+
+export interface AgentReportSettledEvent {
+  peopleId: string
+  reason: AgentReportSettleReason
+  reportId?: string
+}
+
+/** 兼容本地旧名 */
+export type AgentReportDraftSettledEvent = AgentReportSettledEvent
 
 export function emitAgentCarePlanUpdated(peopleId: string) {
   listeners.forEach((cb) => {
@@ -30,10 +43,9 @@ export function onAgentCarePlanUpdated(
   }
 }
 
-const discardedListeners = new Set<(peopleId: string) => void>()
-
+/** 未发布方案草稿已丢弃（驾驶舱应收掉确认发布气泡） */
 export function emitAgentCarePlanDraftDiscarded(peopleId: string) {
-  discardedListeners.forEach((cb) => {
+  draftDiscardListeners.forEach((cb) => {
     try {
       cb(peopleId)
     } catch {
@@ -47,26 +59,21 @@ export function onAgentCarePlanDraftDiscarded(
   cb: (peopleId: string) => void,
 ): StopHandle {
   const resolveId = typeof peopleId === 'function' ? peopleId : () => peopleId
-  const listener = (discardedPeopleId: string) => {
-    if (discardedPeopleId && discardedPeopleId === resolveId()) cb(discardedPeopleId)
+  const listener = (updatedPeopleId: string) => {
+    if (!updatedPeopleId) return
+    const current = resolveId()
+    if (current && updatedPeopleId !== current) return
+    cb(updatedPeopleId)
   }
-  discardedListeners.add(listener)
+  draftDiscardListeners.add(listener)
   return () => {
-    discardedListeners.delete(listener)
+    draftDiscardListeners.delete(listener)
   }
 }
 
-export type AgentReportSettleReason = 'published' | 'skipped' | 'voided'
-
-export interface AgentReportSettledEvent {
-  peopleId: string
-  reason: AgentReportSettleReason
-  reportId?: string
-}
-
-const reportSettledListeners = new Set<(ev: AgentReportSettledEvent) => void>()
-
+/** 管理报告草稿已发布/跳过/作废（会话应收掉确认发布，且勿误标「已发布」） */
 export function emitAgentReportDraftSettled(ev: AgentReportSettledEvent) {
+  if (!ev.peopleId) return
   reportSettledListeners.forEach((cb) => {
     try {
       cb(ev)
@@ -82,7 +89,10 @@ export function onAgentReportDraftSettled(
 ): StopHandle {
   const resolveId = typeof peopleId === 'function' ? peopleId : () => peopleId
   const listener = (ev: AgentReportSettledEvent) => {
-    if (ev.peopleId && ev.peopleId === resolveId()) cb(ev)
+    if (!ev.peopleId) return
+    const current = resolveId()
+    if (current && ev.peopleId !== current) return
+    cb(ev)
   }
   reportSettledListeners.add(listener)
   return () => {

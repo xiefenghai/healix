@@ -9,9 +9,14 @@ import {
   FOLLOWUP_METHOD_OPTIONS,
   LIFESTYLE_LEVEL_OPTIONS,
   PLAN_SATISFACTION_OPTIONS,
+  buildPlanAdherencePayload,
   buildRoutineFollowupPayload,
+  emptyPlanAdherenceSection,
+  hydratePlanAdherenceSection,
+  validatePlanAdherenceSection,
   validateRoutineForm,
 } from '../shared/labels'
+import PlanAdherenceFields from '../shared/PlanAdherenceFields.vue'
 
 interface FollowupDetail {
   id: string
@@ -37,6 +42,10 @@ const lifestyleLevel = ref('FAIR')
 const planSatisfaction = ref('SATISFIED')
 const lifestyleNote = ref('')
 const unsatisfiedReason = ref('')
+const planSection = ref(emptyPlanAdherenceSection())
+const isPlanAdherence = computed(
+  () => (detail.value?.content?.followupType || detail.value?.followupType) === 'PLAN_ADHERENCE',
+)
 
 type PickerField = 'contactTarget' | 'followupMethod' | 'lifestyleLevel' | 'planSatisfaction'
 
@@ -94,6 +103,7 @@ async function load() {
       if (typeof content.followupMethod === 'string') followupMethod.value = content.followupMethod
       if (typeof content.guidance === 'string') guidance.value = content.guidance
       const section = content.section as Record<string, unknown> | undefined
+      planSection.value = hydratePlanAdherenceSection(section)
       if (section) {
         if (typeof section.adherenceNote === 'string') adherenceNote.value = section.adherenceNote
         if (typeof section.lifestyleLevel === 'string') lifestyleLevel.value = section.lifestyleLevel
@@ -110,7 +120,7 @@ async function load() {
 }
 
 async function submit() {
-  const err = validateRoutineForm({
+  const err = isPlanAdherence.value ? validatePlanAdherenceSection(planSection.value) : validateRoutineForm({
     contactTarget: contactTarget.value,
     followupMethod: followupMethod.value,
     adherenceNote: adherenceNote.value,
@@ -124,7 +134,14 @@ async function submit() {
   }
   submitting.value = true
   try {
-    const body = buildRoutineFollowupPayload({
+    const body = isPlanAdherence.value
+      ? buildPlanAdherencePayload({
+          contactTarget: contactTarget.value,
+          followupMethod: followupMethod.value,
+          guidance: guidance.value,
+          section: planSection.value,
+        })
+      : buildRoutineFollowupPayload({
       contactTarget: contactTarget.value,
       followupMethod: followupMethod.value,
       guidance: guidance.value,
@@ -162,7 +179,7 @@ onMounted(load)
     <van-nav-bar title="办结随访" left-arrow @click-left="router.back()" />
     <van-loading v-if="loading" class="hx-loading" vertical>加载中</van-loading>
     <section v-else class="form hx-surface">
-      <p class="notice hx-muted">手机端支持常规健康回访办结；入组随访等请用电脑端</p>
+      <p class="notice hx-muted">手机端支持常规健康回访、打卡跟进和方案执行随访办结；入组随访等请用电脑端</p>
       <van-cell
         title="联系对象"
         is-link
@@ -175,29 +192,32 @@ onMounted(load)
         :value="optionLabel(FOLLOWUP_METHOD_OPTIONS, followupMethod)"
         @click="openPicker('followupMethod', '随访方式', FOLLOWUP_METHOD_OPTIONS)"
       />
-      <van-field v-model="adherenceNote" rows="2" autosize type="textarea" label="打卡概况" required />
-      <van-cell
-        title="生活习惯"
-        is-link
-        :value="optionLabel(LIFESTYLE_LEVEL_OPTIONS, lifestyleLevel)"
-        @click="openPicker('lifestyleLevel', '生活习惯', LIFESTYLE_LEVEL_OPTIONS)"
-      />
-      <van-cell
-        title="方案满意度"
-        is-link
-        :value="optionLabel(PLAN_SATISFACTION_OPTIONS, planSatisfaction)"
-        @click="openPicker('planSatisfaction', '方案满意度', PLAN_SATISFACTION_OPTIONS)"
-      />
-      <van-field
-        v-if="planSatisfaction === 'UNSATISFIED'"
-        v-model="unsatisfiedReason"
-        rows="2"
-        autosize
-        type="textarea"
-        label="不满意原因"
-        required
-      />
-      <van-field v-model="lifestyleNote" rows="2" autosize type="textarea" label="生活备注" />
+      <PlanAdherenceFields v-if="isPlanAdherence" v-model="planSection" />
+      <template v-else>
+        <van-field v-model="adherenceNote" rows="2" autosize type="textarea" label="打卡概况" required />
+        <van-cell
+          title="生活习惯"
+          is-link
+          :value="optionLabel(LIFESTYLE_LEVEL_OPTIONS, lifestyleLevel)"
+          @click="openPicker('lifestyleLevel', '生活习惯', LIFESTYLE_LEVEL_OPTIONS)"
+        />
+        <van-cell
+          title="方案满意度"
+          is-link
+          :value="optionLabel(PLAN_SATISFACTION_OPTIONS, planSatisfaction)"
+          @click="openPicker('planSatisfaction', '方案满意度', PLAN_SATISFACTION_OPTIONS)"
+        />
+        <van-field
+          v-if="planSatisfaction === 'UNSATISFIED'"
+          v-model="unsatisfiedReason"
+          rows="2"
+          autosize
+          type="textarea"
+          label="不满意原因"
+          required
+        />
+        <van-field v-model="lifestyleNote" rows="2" autosize type="textarea" label="生活备注" />
+      </template>
       <van-field v-model="guidance" rows="2" autosize type="textarea" label="指导建议" />
       <van-button block type="primary" round :loading="submitting" class="submit" @click="submit">
         确认办结

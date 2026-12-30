@@ -3,11 +3,12 @@
  * 智能驾驶舱三栏页：左优先名单 · 中机构/患者会话 · 右焦点快照。
  * 顶栏 chips 由 WorkspaceLayout 注入 cockpitChipHandler 回调。
  */
-import { avatarGradients, palette } from '../../shared/palette'
+import { palette } from '../../shared/palette'
 import { computed, inject, nextTick, onMounted, onUnmounted, ref, type Ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { api, getCurrentOrgId, getStaffId } from '../../shared/http'
+import { api, apiUpload, getCurrentOrgId, getStaffId } from '../../shared/http'
+import { startWavRecording, voiceMaxSeconds, type WavRecordingSession } from '../../shared/agent-voice'
 import { postSse, isAbortError } from '../../shared/agent-stream'
 import {
   appendProgress,
@@ -27,7 +28,6 @@ import WorkspaceTaskFormDialog from './WorkspaceTaskFormDialog.vue'
 import JoinCareTeamDialog from './JoinCareTeamDialog.vue'
 import CreateCareTeamDrawer from './CreateCareTeamDrawer.vue'
 import CreateArchiveDrawer, { type CreateArchivePreset } from './CreateArchiveDrawer.vue'
-import UnassignedAssignDrawer from './UnassignedAssignDrawer.vue'
 import IntakeBatchSendDialog from './IntakeBatchSendDialog.vue'
 import BatchServeWorkbenchDrawer, {
   type BatchServePatient,
@@ -52,8 +52,21 @@ import {
 import { formatAssistantPlainHtml, visibleAnswerFromRawStream } from '../../shared/agent-plain-text'
 import { AGENT_LOGO, AGENT_NAME } from '../../shared/agent-brand'
 import { debounce } from '../../shared/debounce'
-import CarePlanThinkStream from '../../shared/CarePlanThinkStream.vue'
 import AgentCarePlanCard from '../../shared/AgentCarePlanCard.vue'
+import AgentCapabilityPanel from './zero-team/AgentCapabilityPanel.vue'
+import CapabilityGlyph from './zero-team/CapabilityGlyph.vue'
+import ServiceFlowCard from './zero-team/ServiceFlowCard.vue'
+import AgentWorkbench from './agent-workbench/AgentWorkbench.vue'
+import { POOL_PROMPT, type WbBridge, type WbTeam } from './agent-workbench/workbench-data'
+import {
+  zeroTeamCapabilities,
+  zeroTeamCapsLeftKeys,
+  zeroTeamCapsRightKeys,
+  serviceFlowStages,
+  serviceFlowIndexOf,
+  type ProfileDemoMode,
+  type ZeroTeamCapabilityKey,
+} from './zero-team/capability-catalog'
 import AgentOcrReviewCard from '../../shared/AgentOcrReviewCard.vue'
 import ChatExtractReviewCard from '../../shared/ChatExtractReviewCard.vue'
 import { asChatExtract, chatExtractFromActions, type ChatExtractReview, type ChatExtractRow } from '../../shared/chat-extract'
@@ -91,6 +104,8 @@ interface Summary {
   unassignedPatientCount?: number
   orgPatientCount?: number
   primaryCareTeamCount?: number
+  pendingCarePlanDraftCount?: number
+  pendingReportDraftCount?: number
   rewardWeekPoints?: number | null
   rewardFullDayCount?: number | null
   rewardActiveTodayCount?: number | null
@@ -100,6 +115,7 @@ interface Summary {
 interface PriorityCard {
   peopleId: string
   displayName: string
+  gender?: string | null
   age?: number | null
   diseaseLabels?: string[]
   riskLevel?: string
@@ -300,10 +316,8 @@ type TabKey = 'urgent' | 'watch' | 'mine'
 type ChipKind = 'tasks' | 'overdue'
 
 /** 需跳转方案/报告审阅页的任务类型 */
-const FORM_CLOSE_TASK_TYPES = new Set(['PLAN_NUDGE', 'METRIC_ALERT', 'EXERCISE_ALERT', 'FOLLOW_UP'])
+const FORM_CLOSE_TASK_TYPES = new Set(['METRIC_ALERT', 'EXERCISE_ALERT', 'FOLLOW_UP'])
 const DRAFT_TASK_TYPES = new Set(['PLAN_CREATE', 'PLAN_REVIEW', 'REPORT_REVIEW'])
-
-const AVATAR_TONES = [...avatarGradients]
 
 const MED_FREQUENCY_CODES = new Set(MED_FREQUENCY_FALLBACK.map((o) => o.value))
 const MED_DOSE_UNIT_CODES = new Set(MED_DOSE_UNIT_FALLBACK.map((o) => o.value))
@@ -342,6 +356,12 @@ const tab = ref<TabKey>('urgent')
 const cards = ref<PriorityCard[]>([])
 const searchKeyword = ref('')
 const minePatientGroups = ref<MinePatientGroup[]>([])
+/** 未按关键字筛选的完整名单，供引导工作台判断进度 */
+const fullMinePatientGroups = ref<MinePatientGroup[]>([])
+let mineGroupsFiltered = false
+watch(minePatientGroups, (groups) => {
+  if (!mineGroupsFiltered) fullMinePatientGroups.value = groups
+})
 /** 扁平患者卡（姓名提示等）；由 minePatientGroups 派生 */
 const searchResults = computed(() => minePatientGroups.value.flatMap((g) => g.cards))
 /** 主责组内患者（不含公共池 / 未分组） */
@@ -889,11 +909,99 @@ const composerPlaceholder = computed(() => {
 })
 
 const composerSendHint = computed(() => {
+  if (recording.value) return `正在录音 ${recordSeconds.value}s · 再点麦克风结束`
+  if (recognizing.value) return '正在识别语音…'
   if (intakeDocked.value) {
     return 'Enter 发送 · 可写入问卷的内容会先整理成核对清单'
   }
   return 'Enter 发送 · 智能体自行判断建档、整理录入或其它操作'
 })
+
+const recording = ref(false)
+const recognizing = ref(false)
+const recordSeconds = ref(0)
+let wavSession: WavRecordingSession | null = null
+let recordTicker: number | null = null
+let recordAutoStop: number | null = null
+
+function clearRecordTimers() {
+  if (recordTicker != null) {
+    window.clearInterval(recordTicker)
+    recordTicker = null
+  }
+  if (recordAutoStop != null) {
+    window.clearTimeout(recordAutoStop)
+    recordAutoStop = null
+  }
+}
+
+function cancelVoiceCapture() {
+  clearRecordTimers()
+  wavSession?.cancel()
+  wavSession = null
+  recording.value = false
+  recordSeconds.value = 0
+}
+
+function voiceStartError(e: unknown) {
+  if (e instanceof DOMException) {
+    if (e.name === 'NotAllowedError' || e.name === 'PermissionDeniedError') return '请允许使用麦克风后再试'
+    if (e.name === 'NotFoundError' || e.name === 'DevicesNotFoundError') return '没有找到可用麦克风'
+    if (e.name === 'NotReadableError' || e.name === 'TrackStartError') return '麦克风被占用，请关闭其他录音后再试'
+  }
+  return e instanceof Error && e.message ? e.message : '无法开始录音'
+}
+
+async function toggleVoiceInput() {
+  if (recognizing.value || sending.value || uploading.value || isArchivedSession.value) return
+  if (recording.value) {
+    await finishVoiceInput()
+    return
+  }
+  try {
+    wavSession = await startWavRecording()
+    recording.value = true
+    recordSeconds.value = 0
+    recordTicker = window.setInterval(() => {
+      recordSeconds.value += 1
+    }, 1000)
+    recordAutoStop = window.setTimeout(() => {
+      void finishVoiceInput()
+    }, voiceMaxSeconds() * 1000)
+  } catch (e) {
+    cancelVoiceCapture()
+    ElMessage.error(voiceStartError(e))
+  }
+}
+
+async function finishVoiceInput() {
+  if (!wavSession || recognizing.value) return
+  const session = wavSession
+  wavSession = null
+  clearRecordTimers()
+  recording.value = false
+  recognizing.value = true
+  try {
+    const blob = await session.stop()
+    const file = new File([blob], 'speech.wav', { type: 'audio/wav' })
+    const res = await apiUpload<{ data: { text?: string; durationMs?: number } }>('/api/b/v1/agent/asr', file)
+    const text = (res.data?.text || '').trim()
+    if (!text) {
+      ElMessage.warning('没有识别到有效语音，请再说一遍')
+      return
+    }
+    const current = input.value.trim()
+    input.value = current ? `${current} ${text}` : text
+    await nextTick()
+    composerInputRef.value?.focus()
+  } catch (e) {
+    session.cancel()
+    ElMessage.error(e instanceof Error ? e.message : '语音识别失败')
+  } finally {
+    recognizing.value = false
+    recordSeconds.value = 0
+  }
+}
 
 /** 尚未有主责健管组：建档入口应锁定，只引导先建组 */
 const needsPrimaryTeam = computed(() => (summary.value.primaryCareTeamCount ?? 0) <= 0)
@@ -933,9 +1041,44 @@ const leftRailReady = ref(false)
 
 /**
  * 零组冷启宽幅引导：尚未创建任何健管组时，隐藏左右窄栏，改用居中三层引导画布。
- * 建组成功（primaryCareTeamCount > 0）后立即切回正式三栏工作台。
+ * zeroTeamGuideBypass：进入首次引导工作台，建组、认领后仍停留，开始管理患者时切到正式驾驶舱。
  */
-const showZeroTeamGuide = computed(() => leftRailReady.value && needsPrimaryTeam.value)
+const zeroTeamGuideBypass = ref(false)
+/** 引导中直接聚焦了患者：本次不再回到欢迎页 */
+const zeroTeamGuideSkipped = ref(false)
+const showZeroTeamGuide = computed(
+  () =>
+    leftRailReady.value &&
+    needsPrimaryTeam.value &&
+    !zeroTeamGuideBypass.value &&
+    !zeroTeamGuideSkipped.value,
+)
+/** 首次进入的引导工作台 */
+const showAgentWorkbench = computed(() => leftRailReady.value && zeroTeamGuideBypass.value)
+const agentWorkbenchRef = ref<InstanceType<typeof AgentWorkbench> | null>(null)
+const workbenchChatOpen = ref(false)
+
+function workbenchOnboardingKey() {
+  return `healix.cockpit.onboarding:${getCurrentOrgId() || '_'}:${getStaffId() || '_'}`
+}
+
+function setWorkbenchOnboarding(on: boolean) {
+  zeroTeamGuideBypass.value = on
+  try {
+    if (on) localStorage.setItem(workbenchOnboardingKey(), '1')
+    else localStorage.removeItem(workbenchOnboardingKey())
+  } catch {
+    /* ignore quota / private mode */
+  }
+}
+
+function hasWorkbenchOnboarding() {
+  try {
+    return localStorage.getItem(workbenchOnboardingKey()) === '1'
+  } catch {
+    return false
+  }
+}
 
 /**
  * 左栏「新手起步」清单已由零组宽幅引导替代。
@@ -946,111 +1089,194 @@ const isColdStart = computed(() => false)
 
 /**
  * 零组冷启 · 智能体能力胶囊（1~6 服务闭环，左右分列）。
- * 文案保持现有服务闭环；图标使用设计稿 3D 能力胶囊素材。
+ * 目录与演示数据集中在 zero-team/capability-catalog.ts。
  */
-type ZeroTeamCapability = {
-  key: string
-  step: number
-  title: string
-  desc: string
-  detail: string
-  icon: string
-}
-
-/** 顺时针轨道节点：11→1→3→5→7→9 点方向 */
-const zeroTeamCapabilities: ZeroTeamCapability[] = [
-  {
-    key: 'archive',
-    step: 1,
-    icon: '/images/capsule-icons/01-smart-reminder.png',
-    title: '一句话极速建档',
-    desc: '口述或粘贴文字，秒级创建档案',
-    detail: '口述或粘贴一段文字，即可快速创建患者档案，减少重复录入。',
-  },
-  {
-    key: 'assess-parse',
-    step: 2,
-    icon: '/images/capsule-icons/02-patient-chat.png',
-    title: '智能评估解析',
-    desc: '信息自动填表，提炼评估摘要',
-    detail: '自动解析评估信息并预填表单，提炼关键摘要供你核对确认。',
-  },
-  {
-    key: 'report-ocr',
-    step: 3,
-    icon: '/images/capsule-icons/03-records.png',
-    title: '报告与指标识别',
-    desc: '拍照/文字识别，自动录入指标',
-    detail: '支持拍照或文字识别检验报告，自动提取并录入关键指标。',
-  },
-  {
-    key: 'plan-gen',
-    step: 4,
-    icon: '/images/capsule-icons/04-plan.png',
-    title: '个性化方案生成',
-    desc: '结合健康画像，起草专属方案',
-    detail: '结合健康画像辅助起草个性化管理方案，由你审核后落地执行。',
-  },
-  {
-    key: 'followup',
-    step: 5,
-    icon: '/images/capsule-icons/05-assessment.png',
-    title: '随访与异常干预',
-    desc: '追踪打卡节律，指标异常预警',
-    detail: '跟踪打卡与执行节律，指标异常时及时预警，方便你介入干预。',
-  },
-  {
-    key: 'portrait',
-    step: 6,
-    icon: '/images/capsule-icons/06-followup.png',
-    title: '动态画像与总结',
-    desc: '数据更新重塑画像，生成总结',
-    detail: '随数据更新持续重塑健康画像，并生成阶段性总结供复盘。',
-  },
-]
-
-const activeZeroTeamCapKey = ref<string | null>(null)
+const activeZeroTeamCapKey = ref<ZeroTeamCapabilityKey | null>(null)
 const activeZeroTeamCap = computed(
   () => zeroTeamCapabilities.find((c) => c.key === activeZeroTeamCapKey.value) ?? null,
 )
+const seenZeroTeamCaps = ref<ZeroTeamCapabilityKey[]>([])
+const ztCapPlay = ref(false)
+const ztCapPlayKey = ref(0)
 
-function toggleZeroTeamCap(key: string) {
-  activeZeroTeamCapKey.value = activeZeroTeamCapKey.value === key ? null : key
+function selectZeroTeamCap(key: ZeroTeamCapabilityKey) {
+  const firstVisit = !seenZeroTeamCaps.value.includes(key)
+  activeZeroTeamCapKey.value = key
+  ztCapPlay.value = firstVisit
+  if (firstVisit) {
+    seenZeroTeamCaps.value = [...seenZeroTeamCaps.value, key]
+    ztCapPlayKey.value += 1
+  }
 }
 
-/** 右侧分工：对照设计稿 4 条 */
+/** 服务流程阶段与能力胶囊共用 activeZeroTeamCapKey，画像演示再按 tab 区分 05/06。 */
+const ztProfileMode = ref<ProfileDemoMode>('summary')
+const activeServiceFlowIndex = computed(() =>
+  serviceFlowIndexOf(activeZeroTeamCapKey.value, ztProfileMode.value),
+)
+
+/** 首次进入时按 01→06 串联播放一轮，用户手动操作后停止。 */
+const ztFlowAuto = ref(false)
+let ztFlowTimer: number | null = null
+
+function clearZtFlowTimer() {
+  if (ztFlowTimer != null) {
+    window.clearTimeout(ztFlowTimer)
+    ztFlowTimer = null
+  }
+}
+
+function stopZtFlowAuto() {
+  ztFlowAuto.value = false
+  clearZtFlowTimer()
+}
+
+function showServiceFlowStage(index: number, forcePlay = false) {
+  const stage = serviceFlowStages[index]
+  if (!stage) return
+  const sameCap = activeZeroTeamCapKey.value === stage.cap
+  const modeChanged = !!stage.profileMode && stage.profileMode !== ztProfileMode.value
+  if (stage.profileMode) ztProfileMode.value = stage.profileMode
+  if (!sameCap) selectZeroTeamCap(stage.cap)
+  if (forcePlay || (sameCap && modeChanged)) {
+    ztCapPlay.value = true
+    ztCapPlayKey.value += 1
+  }
+}
+
+function selectServiceFlowStage(index: number) {
+  stopZtFlowAuto()
+  showServiceFlowStage(index)
+}
+
+function onZtDemoDone() {
+  if (!ztFlowAuto.value) return
+  const next = activeServiceFlowIndex.value + 1
+  if (next >= serviceFlowStages.length) {
+    stopZtFlowAuto()
+    return
+  }
+  clearZtFlowTimer()
+  ztFlowTimer = window.setTimeout(() => {
+    ztFlowTimer = null
+    if (ztFlowAuto.value) showServiceFlowStage(next, true)
+  }, 1500)
+}
+
+onUnmounted(clearZtFlowTimer)
+
+function replayZeroTeamCapDemo() {
+  if (!activeZeroTeamCapKey.value) return
+  stopZtFlowAuto()
+  ztCapPlay.value = true
+  ztCapPlayKey.value += 1
+}
+
+function toggleZeroTeamCap(key: string, event?: Event) {
+  const capKey = key as ZeroTeamCapabilityKey
+  stopZtFlowAuto()
+  if (activeZeroTeamCapKey.value !== capKey) {
+    if (capKey === 'portrait') ztProfileMode.value = 'summary'
+    selectZeroTeamCap(capKey)
+  }
+  // 避免按钮获焦时浏览器 scrollIntoView 带动整页跳动
+  const target = event?.currentTarget
+  if (target instanceof HTMLElement) {
+    requestAnimationFrame(() => target.blur())
+  }
+}
+
+watch(
+  showZeroTeamGuide,
+  (on) => {
+    if (!on) {
+      stopZtFlowAuto()
+      return
+    }
+    if (!activeZeroTeamCapKey.value) {
+      ztFlowAuto.value = !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      selectZeroTeamCap('archive')
+    }
+  },
+  { immediate: true },
+)
+
+/** 右侧分工：AI 执行者 / 健管师专业者 */
 const zeroTeamAgentDuties = [
   '智能提醒与任务执行',
-  '资料整理与分析',
-  '方案生成与优化',
-  '跟踪随访与评估',
+  '患者资料整理与分析',
+  '沟通话术推荐',
+  '健康评估辅助',
+  '管理方案生成与优化',
+  '随访跟踪与异常提醒',
 ]
 
 const zeroTeamProDuties = [
   '专业评估与判断',
-  '个性化方案制定',
+  '制定个性化管理方案',
+  '审核 AI 建议与方案',
   '情感陪伴与激励',
-  '健康价值传递',
+  '提供专业指导与情绪支持',
+  '建立长期信任关系',
 ]
 
 const zeroTeamDraft = ref('')
 const zeroTeamTalkInputRef = ref<HTMLInputElement | null>(null)
+/** 跳过冷启引导进入智能体工作台；可选把输入框文案带入并发送 */
+async function enterAgentWorkbenchFromGuide(opts?: { sendDraft?: boolean }) {
+  const draft = zeroTeamDraft.value.trim()
+  workbenchChatOpen.value = false
+  searchKeyword.value = ''
+  tab.value = 'mine'
+  zeroTeamGuideBypass.value = true
+  await nextTick()
+  if (!draft) return
+  zeroTeamDraft.value = ''
+  if (opts?.sendDraft) agentWorkbenchRef.value?.send(draft)
+  else agentWorkbenchRef.value?.fill(draft)
+}
 
 function trySendZeroTeamDraft() {
   zeroTeamTalkInputRef.value?.blur()
-  ElMessage.warning('请先创建专属健管组，再与 AI 健管智能体对话')
+  if (!zeroTeamDraft.value.trim()) {
+    void enterAgentWorkbenchFromGuide()
+    return
+  }
+  void enterAgentWorkbenchFromGuide({ sendDraft: true })
 }
 
-const zeroTeamCapsLeft = computed(() => zeroTeamCapabilities.filter((c) => c.step <= 3))
-const zeroTeamCapsRight = computed(() => zeroTeamCapabilities.filter((c) => c.step >= 4))
+/** 建档抽屉挂在工作台中栏，先进入工作台再打开 */
+async function createFirstClientFromGuide() {
+  await enterAgentWorkbenchFromGuide()
+  openCreateArchiveDrawer(null)
+}
+
+const zeroTeamTalkPreviews = [
+  { key: 'htn-plan', label: '高血压管理方案怎么定', body: '如何为高血压患者制定健康管理方案？' },
+  { key: 'intake-summary', label: '首诊评估怎么做', body: '如何为患者做首诊评估？' },
+  { key: 'capabilities', label: '系统能做什么', body: '帮我了解系统能做什么' },
+] as const
+
+function previewZeroTeamTalkExample(key: (typeof zeroTeamTalkPreviews)[number]['key']) {
+  const item = zeroTeamTalkPreviews.find((p) => p.key === key)
+  if (!item) return
+  zeroTeamDraft.value = item.body
+  void enterAgentWorkbenchFromGuide({ sendDraft: true })
+}
+
+const zeroTeamCapsLeft = computed(() =>
+  zeroTeamCapsLeftKeys
+    .map((key) => zeroTeamCapabilities.find((c) => c.key === key))
+    .filter((c): c is (typeof zeroTeamCapabilities)[number] => !!c),
+)
+const zeroTeamCapsRight = computed(() =>
+  zeroTeamCapsRightKeys
+    .map((key) => zeroTeamCapabilities.find((c) => c.key === key))
+    .filter((c): c is (typeof zeroTeamCapabilities)[number] => !!c),
+)
 
 /** 冷启主视觉（public，柔边 PNG + CSS mask，保持 16:10） */
-const ZERO_TEAM_HERO_SRC = '/images/hero-copilot.png?v=soft-orbit-r9'
-
-function openCreateCareTeamFromGuide() {
-  createCareTeamPresetName.value = null
-  createCareTeamOpen.value = true
-}
+const ZERO_TEAM_HERO_SRC = '/images/hero-copilot.png?v=ribbon-restore-1'
 
 /**
  * 零数据新手：无主责组且机构内无患者。
@@ -1565,6 +1791,11 @@ const stageQuickActions = computed((): QuickActionItem[] => {
     .filter((item): item is QuickActionItem => !!item)
 })
 
+/** 快捷办理里没有问卷入口时，在指标说明中补上 */
+const showIntakeFactLink = computed(
+  () => !!focus.value?.intakeSubmitted && !stageQuickActions.value.some((qa) => qa.key === 'intakeDetail'),
+)
+
 function quickActionIconPath(icon?: QuickActionItem['icon']): string {
   switch (icon) {
     case 'followup':
@@ -1634,30 +1865,111 @@ const leftUrgentSub = computed(() => {
   return '按紧急度排序'
 })
 
-const todoTasks = computed(() => focus.value?.openTasks || [])
+/** 从今日任务带入的任务，在右栏置顶并标出 */
+const handoffTaskId = ref<string | null>(null)
+const todoTasks = computed(() => {
+  const list = focus.value?.openTasks || []
+  const id = handoffTaskId.value
+  const hit = id ? list.find((t) => t.id === id) : undefined
+  return hit ? [hit, ...list.filter((t) => t !== hit)] : list
+})
 const pendingDrafts = computed(() => focus.value?.pendingDrafts || [])
-const pendingDraftCount = computed(() => pendingDrafts.value.length)
-const FOCUS_LIST_LIMIT = 2
-const pendingDraftsExpanded = ref(false)
-const todoTasksExpanded = ref(false)
-const visiblePendingDrafts = computed(() =>
-  pendingDraftsExpanded.value
-    ? pendingDrafts.value
-    : pendingDrafts.value.slice(0, FOCUS_LIST_LIMIT),
-)
-const pendingDraftMore = computed(() =>
-  Math.max(0, pendingDrafts.value.length - FOCUS_LIST_LIMIT),
-)
-const visibleTodoTasks = computed(() =>
-  todoTasksExpanded.value ? todoTasks.value : todoTasks.value.slice(0, FOCUS_LIST_LIMIT),
-)
-const todoTaskMore = computed(() => Math.max(0, todoTasks.value.length - FOCUS_LIST_LIMIT))
+interface FocusTodoItem {
+  key: string
+  kind: 'draft' | 'task'
+  title: string
+  meta: string
+  overdue: boolean
+  cta: string
+  tip: string
+  run: () => void
+  handoff?: boolean
+}
+
+/** 右栏待办：待确认草稿与工作台任务合并成一个列表 */
+const focusTodoItems = computed((): FocusTodoItem[] => {
+  const drafts = pendingDrafts.value.map((d, i): FocusTodoItem => ({
+    key: `d-${d.kind}-${d.id || d.title}-${i}`,
+    kind: 'draft',
+    title: draftTitleLine(d),
+    meta: draftMetaLine(d),
+    overdue: false,
+    cta: shortDraftCta(
+      d.kind === 'CARE_PLAN' && isPreliminaryPlanContext(focus.value) ? '审阅' : d.actionLabel,
+    ),
+    tip: `${d.title}${d.summary ? ' · ' + d.summary : ''}`,
+    run: () => openPendingDraft(d),
+  }))
+  const tasks = todoTasks.value.map((t): FocusTodoItem => ({
+    key: `t-${t.id}`,
+    kind: 'task',
+    title: todoTaskTitle(t),
+    meta: !t.overdue && isDraftTask(t) ? `${todoTaskMeta(t)} · 草稿` : todoTaskMeta(t),
+    overdue: !!t.overdue,
+    cta: '办理',
+    tip: `${t.taskTypeLabel} · ${t.summary || '待处理'}${t.overdue ? ' · 超期' : ''}`,
+    run: () => openTodoTask(t),
+  }))
+  if (handoffTaskId.value && tasks[0]?.key === `t-${handoffTaskId.value}`) {
+    tasks[0].handoff = true
+    return [tasks[0], ...drafts, ...tasks.slice(1)]
+  }
+  return [...drafts, ...tasks]
+})
+
+const FOCUS_TODO_LIMIT = 4
+const focusTodosExpanded = ref(false)
+/** 折叠时两类各露 2 条，不足的名额由另一类补上 */
+const visibleFocusTodos = computed(() => {
+  const all = focusTodoItems.value
+  if (focusTodosExpanded.value || all.length <= FOCUS_TODO_LIMIT) return all
+  if (all[0]?.handoff) {
+    const rest = all.slice(1)
+    const drafts = rest.filter((x) => x.kind === 'draft')
+    const tasks = rest.filter((x) => x.kind === 'task')
+    const room = FOCUS_TODO_LIMIT - 1
+    const take = Math.min(drafts.length, Math.max(1, room - tasks.length))
+    return [all[0], ...drafts.slice(0, take), ...tasks.slice(0, room - take)]
+  }
+  const draftN = pendingDrafts.value.length
+  const taskN = all.length - draftN
+  const takeDraft = Math.min(draftN, Math.max(2, FOCUS_TODO_LIMIT - taskN))
+  return [
+    ...all.slice(0, takeDraft),
+    ...all.slice(draftN, draftN + FOCUS_TODO_LIMIT - takeDraft),
+  ]
+})
+
+const allergyExpanded = ref(false)
+const allergyOverflow = ref(false)
+const allergyTextRef = ref<HTMLElement | null>(null)
+const focusAllergy = computed(() => {
+  const t = (focus.value?.allergyText || '').trim()
+  return ['无已知过敏', '没有过敏', '未询问', '未采集'].includes(t) ? '' : t
+})
+let allergyObserver: ResizeObserver | null = null
+watch(allergyTextRef, (el) => {
+  allergyObserver?.disconnect()
+  allergyObserver = null
+  allergyOverflow.value = false
+  if (!el) return
+  allergyObserver = new ResizeObserver(() => {
+    if (!allergyExpanded.value) allergyOverflow.value = el.scrollWidth > el.clientWidth + 1
+  })
+  allergyObserver.observe(el)
+})
+watch(focusAllergy, async () => {
+  await nextTick()
+  const el = allergyTextRef.value
+  if (el && !allergyExpanded.value) allergyOverflow.value = el.scrollWidth > el.clientWidth + 1
+})
+onUnmounted(() => allergyObserver?.disconnect())
 
 watch(
   () => focus.value?.peopleId,
   () => {
-    pendingDraftsExpanded.value = false
-    todoTasksExpanded.value = false
+    focusTodosExpanded.value = false
+    allergyExpanded.value = false
   },
 )
 const planRatePendingFirst = computed(() => {
@@ -1669,8 +1981,7 @@ const planRatePendingFirst = computed(() => {
 const planRateLabel = computed(() => {
   const r = focus.value?.planRate7d
   if (r != null) return rateText(r)
-  if (planRatePendingFirst.value) return '待首次打卡'
-  return '—'
+  return '未开始'
 })
 /** 右栏「近 7 天」：服药 57% · 饮食 5/7 · 运动 2/7 */
 const executionText = computed(() => {
@@ -1872,7 +2183,6 @@ const intakeCompleteness = computed(() => {
   }
 })
 const assessmentTags = computed(() => focus.value?.assessmentTags || [])
-const assessmentAlert = computed(() => assessmentTags.value.some((t) => t.tone === 'danger'))
 
 /** 首条真「今日简报」进固定区；切焦点等 system notice 进对话流。 */
 function isBriefingLike(m: {
@@ -2117,7 +2427,6 @@ const briefingUiActions = computed(() => {
 /** 默认收起简报，把视线留给名单与对话；可手动展开 */
 const briefingCollapsed = ref(true)
 /** 右栏指标详情（备注/链接）默认收起 */
-const focusMetricsExpanded = ref(false)
 /** 刷新简报请求中（防连点，并配合占位打字动画） */
 const briefingLoading = ref(false)
 const briefingShownText = computed(() => {
@@ -2246,15 +2555,22 @@ function continueHintPatient() {
 
 watch(input, () => debouncedComposerNameHint())
 watch(focusPeopleId, (id) => {
+  cancelVoiceCapture()
   if (id) composerNameHint.value = null
-  focusMetricsExpanded.value = false
   expandedActionKeys.value = {}
 })
 
-const diseaseText = computed(() => {
-  const labels = focus.value?.diseaseLabels || []
-  if (!labels.length) return '暂无病种'
-  return labels.slice(0, 2).join(' · ')
+const focusMetaText = computed(() => {
+  const f = focus.value
+  if (!f) return ''
+  const labels = (f.diseaseLabels || []).slice(0, 2)
+  return [
+    focusAge.value != null ? `${focusAge.value} 岁` : '',
+    genderLabel(f.gender),
+    ...(labels.length ? labels : ['暂无病种']),
+  ]
+    .filter(Boolean)
+    .join(' · ')
 })
 
 function nowClock() {
@@ -2352,8 +2668,8 @@ function cardSopStage(card: PriorityCard): 'unassigned' | 'new' | 'review' | 'pl
   ) {
     return 'plan'
   }
-  // 打卡跟进：已在管，勿落到「点击开始首诊」
-  if (badges.includes('PLAN_NUDGE') || cardHasTask(card, 'PLAN_NUDGE')) {
+  // 打卡跟进：已在管，勿落到「开始首诊」
+  if ((card.taskTypeLabels || []).includes('打卡跟进')) {
     return 'active'
   }
   if (
@@ -2374,7 +2690,7 @@ function cardNodeBadge(
   card: PriorityCard,
 ): { text: string; tone: string; action?: CardNodeAction } | null {
   if (isUnassignedCard(card)) return null
-  if (cardHasTask(card, 'ASSESSMENT_ESCALATION', '评估升级') || cardHasTask(card, 'ASSESSMENT_SUSPECTED')) {
+  if (cardHasTask(card, 'ASSESSMENT_ESCALATION', '评估升级')) {
     return { text: '确认风险', tone: 'cta-danger', action: 'assess' }
   }
   const stage = cardSopStage(card)
@@ -2434,29 +2750,38 @@ function cardListStatus(card: PriorityCard): { text: string; tone: string } | nu
 }
 
 /** 名单卡唯一第二行：逾期主因 > 超期数 > 非重复备注 > 待办数 */
-function cardPrimaryReason(card: PriorityCard): { text: string; alert: boolean } | null {
+function cardPrimaryReason(
+  card: PriorityCard,
+): { text: string; tone: 'danger' | 'warn' | 'muted' } | null {
   const overdue = overdueIntakeHeadline(card)
-  if (overdue) return { text: overdue, alert: true }
+  if (overdue) return { text: overdue, tone: 'warn' }
 
   const overdueN = card.overdueTaskCount ?? 0
   if (overdueN > 0) {
+    // 只有风险类动作标红，其余超期弱化，避免整列都是红字
+    const action = cardListAction(card)
+    const status = action ? null : cardListStatus(card)
+    const risky =
+      action?.tone === 'cta-danger' ||
+      action?.tone === 'high' ||
+      (status?.tone === 'high' && status.text !== '有超期')
     return {
       text: overdueN === 1 ? '有 1 项超期待办' : `${overdueN} 项超期待办`,
-      alert: true,
+      tone: risky ? 'danger' : 'muted',
     }
   }
 
   if (cardListAction(card)) {
     const note = footerNote(card)
-    if (note && note.length <= 18) return { text: note, alert: false }
+    if (note && note.length <= 18) return { text: note, tone: 'muted' }
     return null
   }
 
   const note = footerNote(card)
-  if (note && note !== '需关注') return { text: note, alert: false }
+  if (note && note !== '需关注') return { text: note, tone: 'muted' }
 
   const open = card.openTaskCount ?? 0
-  if (open > 0) return { text: `${open} 项待办`, alert: false }
+  if (open > 0) return { text: `${open} 项待办`, tone: 'muted' }
   return null
 }
 
@@ -2469,6 +2794,7 @@ async function onCardNodeAction(ev: Event, card: PriorityCard) {
     autoAsk: false,
     reason: card.topReason || node.text,
   })
+  if (showAgentWorkbench.value) return
   if (node.action === 'plan' || node.action === 'plan-review') {
     goCarePlan()
     return
@@ -2561,18 +2887,9 @@ function nameInitial(name?: string) {
   return n ? n.slice(0, 1) : '?'
 }
 
-function avatarTone(idOrName?: string) {
-  const s = idOrName || ''
-  let h = 0
-  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0
-  return AVATAR_TONES[h % AVATAR_TONES.length]
-}
-
 function isDraftTask(t: FocusTask) {
   return DRAFT_TASK_TYPES.has(t.taskType)
 }
-
-const draftTaskCount = computed(() => todoTasks.value.filter(isDraftTask).length)
 
 /** 优先展示中文任务标签，否则回退类型码 / 相关 badge */
 function cardMeta(card: PriorityCard) {
@@ -2732,6 +3049,80 @@ function inboxDueLabel(item: DraftInboxItem) {
   return `${d} 前`
 }
 
+const INBOX_GROUP_ORDER = ['PLAN_CREATE', 'PLAN_REVIEW', 'REPORT_REVIEW']
+const INBOX_GROUP_LIMIT = 4
+const inboxFilter = ref('ALL')
+const inboxExpanded = ref(false)
+
+/** 待确认收件箱按任务类型分组 */
+const inboxGroups = computed(() => {
+  const map = new Map<string, { key: string; label: string; items: DraftInboxItem[] }>()
+  for (const item of draftInbox.value) {
+    const key = item.taskType || item.kind
+    let g = map.get(key)
+    if (!g) {
+      g = { key, label: item.taskTypeLabel || '待确认', items: [] }
+      map.set(key, g)
+    }
+    g.items.push(item)
+  }
+  const rank = (k: string) => {
+    const i = INBOX_GROUP_ORDER.indexOf(k)
+    return i < 0 ? INBOX_GROUP_ORDER.length : i
+  }
+  return [...map.values()].sort((a, b) => rank(a.key) - rank(b.key))
+})
+
+watch(inboxGroups, (groups) => {
+  if (groups.length !== 1) inboxExpanded.value = false
+  if (inboxFilter.value !== 'ALL' && !groups.some((g) => g.key === inboxFilter.value)) {
+    inboxFilter.value = 'ALL'
+  }
+})
+
+const visibleInboxGroups = computed(() => {
+  const groups = inboxGroups.value
+  if (inboxFilter.value !== 'ALL') {
+    return groups.filter((g) => g.key === inboxFilter.value).map((g) => ({ ...g, shown: g.items, more: false }))
+  }
+  return groups.map((g) => {
+    const more = g.items.length > INBOX_GROUP_LIMIT
+    const full = groups.length === 1 && inboxExpanded.value
+    return { ...g, shown: full ? g.items : g.items.slice(0, INBOX_GROUP_LIMIT), more }
+  })
+})
+
+const inboxBodyRef = ref<HTMLElement | null>(null)
+function setInboxFilter(key: string) {
+  inboxFilter.value = key
+  inboxExpanded.value = false
+  if (inboxBodyRef.value) inboxBodyRef.value.scrollTop = 0
+}
+
+function expandInboxGroup(key: string) {
+  if (inboxGroups.value.length === 1) inboxExpanded.value = !inboxExpanded.value
+  else setInboxFilter(key)
+}
+
+/** 收件箱摘要：去掉重复的动作提示，报告周期缩成月-日 */
+function inboxSummary(item: DraftInboxItem) {
+  const raw = (item.summary || '').trim()
+  if (!raw) return '待处理'
+  const report = raw.match(/^(.+?)审阅\s*·\s*(.*)$/)
+  if (report) {
+    const period = report[2]!.trim()
+    const range = period.match(/^(\d{4})-(\d{2}-\d{2})\s*[～~-]\s*(\d{4})-(\d{2}-\d{2})$/)
+    const short = range && range[1] === range[3] ? `${range[2]}～${range[4]}` : period
+    return short ? `${report[1]} · ${short}` : report[1]!
+  }
+  return raw.replace(/[，,]\s*请[^，,]*$/, '') || raw
+}
+
+function inboxDue(item: DraftInboxItem) {
+  if (!item.overdue && /到期/.test(item.summary || '')) return ''
+  return inboxDueLabel(item)
+}
+
 async function loadPriority() {
   if (tab.value === 'mine') return
   loading.value = true
@@ -2822,6 +3213,7 @@ async function searchPatients() {
     const res = await api<{
       data: Array<{ careTeamId: string; careTeamName: string; patients?: PriorityCard[] }>
     }>(`/api/b/v1/cockpit/my-patient-groups${qs}`)
+    mineGroupsFiltered = !!q
     minePatientGroups.value = (res.data || []).map((g) => ({
       careTeamId: g.careTeamId,
       careTeamName: g.careTeamName?.trim() || '未命名组',
@@ -2915,11 +3307,13 @@ function stageBucketKey(careTeamId: string, bucket: string) {
 }
 
 function isMineStageBucketCollapsed(careTeamId: string, bucket: string) {
-  // 默认：待首诊展开，其余折叠（仅当该组人数 > 分页阈值时启用分组折叠）
+  // 默认只展开第一个分桶（仅当该组人数 > 分页阈值时启用分组折叠）
   const key = stageBucketKey(careTeamId, bucket)
   if (collapsedMineStageBuckets.value.has(key)) return true
   if (collapsedMineStageBuckets.value.has(`open:${key}`)) return false
-  return bucket !== 'intake'
+  if (bucket === 'intake') return false
+  const group = minePatientGroups.value.find((g) => g.careTeamId === careTeamId)
+  return (group && mineTeamBuckets(group)?.[0]?.key) !== bucket
 }
 
 function toggleMineStageBucket(careTeamId: string, bucket: string) {
@@ -3082,10 +3476,6 @@ const displayMinePatientGroups = computed(() => {
   })
   return groups
 })
-
-const unassignedWorkbenchOpen = ref(false)
-
-const unassignedWorkbenchPatients = computed(() => unassignedMineGroup.value?.cards || [])
 
 /** 批量分配成功后待发卷的上下文 */
 const pendingIntakeBatch = ref<{
@@ -3358,12 +3748,20 @@ function onBatchServePlan(peopleIds: string[]) {
   void searchPatients()
 }
 
-/** 橙条：批量分配入口。未分组名单默认展开，点人名即可，不必先弹窗。 */
+/** 公共池认领改到健管组页，驾驶舱不再打开中间认领表。 */
+function careTeamPoolPath(teamId?: string | null) {
+  const q = new URLSearchParams({ tab: 'pool' })
+  if (teamId) q.set('teamId', teamId)
+  return `/workspace/care-teams?${q.toString()}`
+}
+
 function openUnassignedInbox() {
-  tab.value = 'mine'
-  void searchPatients().then(() => {
-    unassignedWorkbenchOpen.value = true
-  })
+  if (needsPrimaryTeam.value) {
+    ElMessage.warning('请先创建健管组')
+    flashTeamStep()
+    return
+  }
+  void router.push(careTeamPoolPath())
 }
 
 /** 左侧「+ 新建组」：打开创建健管组弹窗（支持再建多组） */
@@ -3534,6 +3932,7 @@ const todayBoardItems = computed(() => {
 })
 
 const showTodayBoard = computed(() => !focus.value && todayBoardOpen.value)
+const showDraftInbox = computed(() => !focus.value && !showTodayBoard.value && draftInbox.value.length > 0)
 
 function openTodayBoard() {
   todayBoardOpen.value = true
@@ -4576,13 +4975,21 @@ function markHistoricalCreateCareTeamActionsDone() {
   }
 }
 
-/** 创建健管组成功：若机构有公共池/未分配患者，优先引导认领；否则引导建档。 */
+/** 创建健管组成功：立即进入正式驾驶舱；再按公共池情况引导认领/建档。 */
 async function onCareTeamCreated(team: { id: string; name: string }) {
   markHistoricalCreateCareTeamActionsDone()
+  const inWorkbench = showAgentWorkbench.value
+  if (inWorkbench) setWorkbenchOnboarding(true)
   await loadSummary()
   tab.value = 'mine'
   await searchPatients()
-  flashArchiveStep()
+  if (inWorkbench) {
+    workbenchChatOpen.value = false
+  } else {
+    flashArchiveStep()
+    await nextTick()
+    composerInputRef.value?.focus()
+  }
   if (focusPeopleId.value) return
   const name = team?.name?.trim() || '专属小分队'
   const n = unassignedGuideCount.value
@@ -4616,6 +5023,9 @@ async function onCareTeamCreated(team: { id: string; name: string }) {
   }
   cacheOrgSession()
   void scrollToBottom()
+  if (!focusPeopleId.value && unassignedGuideCount.value > 0) {
+    await router.push(careTeamPoolPath(team?.id))
+  }
 }
 
 function pushIntakeReadyNudge(peopleId: string, displayName: string) {
@@ -4852,6 +5262,7 @@ async function copyIntakeFillLink(peopleId: string) {
 /** 建档已落库、抽屉进入分配步：第二步立刻打勾，AI 同步播报（抽屉仍开着）。 */
 function onArchivePendingAssign(payload: { peopleId: string; displayName: string }) {
   onboardingArchiveDone.value = true
+  if (showAgentWorkbench.value) workbenchChatOpen.value = true
   const pid = payload.peopleId
   const display = (payload.displayName || '患者').trim() || '患者'
   if (!pid) return
@@ -4951,6 +5362,15 @@ async function selectPatient(
   peopleId: string,
   opts?: { autoAsk?: boolean; reason?: string; forceRestore?: boolean },
 ) {
+  if (showAgentWorkbench.value && needsPrimaryTeam.value) {
+    if (opts?.reason === '建档完成') {
+      workbenchChatOpen.value = true
+      return
+    }
+    ElMessage.info('请先创建健管组，再认领和管理患者')
+    agentWorkbenchRef.value?.openCreateTeam()
+    return
+  }
   const prevPeopleId = focusPeopleId.value
   const switching = prevPeopleId !== peopleId
   // 同一位未分组患者再点卡片：引导气泡必须留着，不能被焦点刷新冲掉
@@ -5407,7 +5827,7 @@ function openOrgBatchFollowFromChip() {
       flashTeamStep()
       return
     }
-    unassignedWorkbenchOpen.value = true
+    void router.push(careTeamPoolPath())
     return
   }
   ElMessage.info('暂无患者可跟进，请先刷新左侧名单')
@@ -5504,6 +5924,7 @@ function quickCapability(code: string, label: string) {
 
 /** @param keepInput 自动追问时保留输入框内容 */
 function onComposerEnter() {
+  if (recording.value || recognizing.value) return
   if (!input.value.trim()) return
   // 无 capabilityHint：后端 ReAct 在建档 / 整理录入 / 方案等工具间选择
   void sendMessage(input.value)
@@ -5890,6 +6311,7 @@ async function sendMessage(
   image?: { base64: string; mimeType: string; name?: string; previewUrl?: string } | null,
   intakeFields?: { code: string; label: string; type: string; options?: { code: string; label: string }[] }[] | null,
 ) {
+  if (recording.value || recognizing.value) return
   const stickyHint = resolveStickyCapabilityHint(stickyCapability.value, text.trim())
   if (stickyCapability.value && !capabilityHint && !stickyHint && !image) {
     stickyCapability.value = null
@@ -6135,8 +6557,10 @@ async function sendMessage(
             (data.capability === 'OCR_LAB' ||
               data.capability === 'OCR_EXAM' ||
               data.capability === 'OCR_MED' ||
-              data.capability === 'GENERAL_CHAT')
+              data.capability === 'GENERAL_CHAT' ||
+              data.capability === 'INTENT_CLARIFY')
           ) {
+            // INTENT_CLARIFY 只清 sticky，不走轻量气泡（保留思考/工具轨迹）
             stickyCapability.value = null
           }
         }
@@ -7197,11 +7621,7 @@ function openTodoTask(task: FocusTask) {
     openSheet('medications')
     return
   }
-  if (
-    task.taskType === 'ASSESSMENT_ESCALATION' ||
-    task.taskType === 'ASSESSMENT_SUSPECTED' ||
-    task.taskType === 'QUESTIONNAIRE_EXPIRED'
-  ) {
+  if (task.taskType === 'ASSESSMENT_ESCALATION') {
     // 评估闭环：抽屉看详情；正式办结走工作台「处理」或气泡 ACK_TASK
     openSheet('assessments')
     return
@@ -7212,6 +7632,35 @@ function openTodoTask(task: FocusTask) {
     return
   }
   goTasks()
+}
+
+const assessmentAckBusy = ref(false)
+const sheetAssessmentTask = computed(() => {
+  if (!focus.value || focus.value.peopleId !== sheetPeopleId.value) return null
+  return todoTasks.value.find((t) => (t.taskType || '').toUpperCase() === 'ASSESSMENT_ESCALATION') || null
+})
+
+async function ackSheetAssessment() {
+  const task = sheetAssessmentTask.value
+  const peopleId = sheetPeopleId.value
+  if (!task || !peopleId || assessmentAckBusy.value) return
+  assessmentAckBusy.value = true
+  try {
+    const detail = await api<{ data: { assigneeStaffId?: string | null; status?: string } }>(
+      `/api/b/v1/workspace/tasks/${task.id}`,
+    )
+    if (detail.data?.status === 'OPEN' && !detail.data.assigneeStaffId) {
+      await api(`/api/b/v1/workspace/tasks/${task.id}/claim`, { method: 'POST' })
+    }
+    await api(`/api/b/v1/workspace/tasks/${task.id}/ack`, { method: 'POST' })
+    ElMessage.success('已核对评估升级')
+    await refreshAfterTaskChange(peopleId)
+    if (!sheetAssessmentTask.value) sheetOpen.value = false
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '办结失败')
+  } finally {
+    assessmentAckBusy.value = false
+  }
 }
 
 function isCarePlanPath(path?: string) {
@@ -8771,6 +9220,8 @@ function ensureZeroTeamWelcome() {
 let zeroTeamScrubStarted = false
 async function resetOrgChatIfPatientGhosts() {
   if (!needsPrimaryTeam.value || zeroTeamScrubStarted) return
+  // 已聚焦患者时，当前是患者会话而非机构会话
+  if (focusPeopleId.value) return
   if (!messages.value.some(messageHasPatientGhost)) return
   zeroTeamScrubStarted = true
   abortActiveChat('zero-team-reset')
@@ -8891,7 +9342,18 @@ onMounted(async () => {
       applyDefaultCockpitTab()
     }
 
-    if (qPeople) {
+    if (qPeople && route.query.from === 'today-tasks') {
+      zeroTeamGuideSkipped.value = true
+      handoffTaskId.value = typeof route.query.taskId === 'string' ? route.query.taskId : null
+      await selectPatient(qPeople, { forceRestore: true })
+      // 衔接参数只消费一次，刷新页面不再重复引导
+      if (route.path.startsWith('/workspace/cockpit') && route.query.from) {
+        const q = { ...route.query }
+        delete q.from
+        delete q.taskId
+        void router.replace({ query: q })
+      }
+    } else if (qPeople) {
       await selectPatient(qPeople, { autoAsk: false, forceRestore: true })
     } else {
       const freshDay = await startFreshOrgSessionForNewDay()
@@ -8912,6 +9374,13 @@ onMounted(async () => {
     if (qTab !== 'urgent' && qTab !== 'watch' && qTab !== 'mine') {
       applyDefaultCockpitTab()
     }
+    if (hasWorkbenchOnboarding()) {
+      if (focusPeopleId.value || needsPrimaryTeam.value) setWorkbenchOnboarding(false)
+      else {
+        tab.value = 'mine'
+        zeroTeamGuideBypass.value = true
+      }
+    }
     leftRailReady.value = true
   } catch (e) {
     leftRailReady.value = true
@@ -8920,6 +9389,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  cancelVoiceCapture()
   // 离开驾驶舱（如进制定页）时固化当前患者会话，返回可直接恢复
   if (focusPeopleId.value) cachePatientSession(focusPeopleId.value)
   else cacheOrgSession()
@@ -8942,10 +9412,224 @@ onUnmounted(() => {
     refreshTasksTimer = null
   }
 })
+
+/* ---------- 首次进入引导工作台：复用驾驶舱的名单、会话与动作 ---------- */
+
+const workbenchBridge = computed<WbBridge>(() => ({
+  teams: fullMinePatientGroups.value.filter((g) => !isUnassignedMineGroup(g)),
+  pool: fullMinePatientGroups.value.find((g) => isUnassignedMineGroup(g))?.cards || [],
+  poolCount: unassignedGuideCount.value,
+  loading: searchLoading.value,
+  hasTeam: !needsPrimaryTeam.value,
+  chatOpen: workbenchChatOpen.value,
+  sending: sending.value || uploading.value,
+  historyBusy: historyBusy.value,
+  historyLoading: historyLoading.value,
+  history: historyRows.value.map((row) => ({
+    id: row.sessionId,
+    title: row.title || '未命名会话',
+    preview: row.preview || '暂无消息',
+    at: formatSessionTime(row.gmtModified || row.gmtCreated),
+    count: row.messageCount || 0,
+    status: sessionStatusLabel(row.status),
+    active: row.sessionId === sessionId.value,
+  })),
+  archived: isArchivedSession.value,
+  recording: recording.value,
+  recognizing: recognizing.value,
+  recordSeconds: recordSeconds.value,
+  placeholder:
+    createArchiveOpen.value || (isArchivedSession.value && workbenchChatOpen.value)
+      ? composerPlaceholder.value
+      : '描述一位患者的情况，或直接粘贴健康资料',
+}))
+
+const workbenchMessages = computed(() => {
+  const list = threadMessages.value
+    .map((msg, idx) => ({ msg, idx }))
+    .filter(({ msg }) => !isZeroTeamWelcome(msg) && !isBriefingLike(msg))
+  if (list.length || !isArchivedSession.value) return list
+  return messages.value.map((msg, idx) => ({ msg, idx }))
+})
+
+function leaveAgentWorkbench() {
+  zeroTeamGuideSkipped.value = true
+  workbenchChatOpen.value = false
+  setWorkbenchOnboarding(false)
+}
+
+watch(focusPeopleId, (id) => {
+  if (id && showAgentWorkbench.value) leaveAgentWorkbench()
+})
+
+watch(createCareTeamOpen, (open) => {
+  if (!open || !showAgentWorkbench.value) return
+  const name = createCareTeamPresetName.value || ''
+  createCareTeamOpen.value = false
+  agentWorkbenchRef.value?.openCreateTeam(name)
+})
+
+watch(createArchiveOpen, (open) => {
+  if (!open && showAgentWorkbench.value) void refreshWorkbenchRoster()
+})
+
+async function refreshWorkbenchRoster() {
+  searchKeyword.value = ''
+  try {
+    await Promise.all([loadSummary(), searchPatients()])
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '刷新患者列表失败')
+  }
+}
+
+function pushWorkbenchReply(userText: string, reply: Omit<ChatMessage, 'role'>) {
+  messages.value.push({ role: 'user', content: userText, at: nowClock() })
+  messages.value.push({ role: 'assistant', at: nowClock(), ...reply })
+  cacheOrgSession()
+  void scrollToBottom()
+}
+
+async function sendFromWorkbench(text: string) {
+  if (sending.value || historyBusy.value) return
+  if (text === POOL_PROMPT && !needsPrimaryTeam.value) {
+    agentWorkbenchRef.value?.openPool()
+    return
+  }
+  if (isArchivedSession.value && !workbenchChatOpen.value) {
+    await startNewChat()
+    if (isArchivedSession.value) return
+  }
+  if (isArchivedSession.value) {
+    ElMessage.info('当前为历史会话，请先点击「继续此会话」')
+    return
+  }
+  workbenchChatOpen.value = true
+  if (input.value.trim() === text) input.value = ''
+
+  // 「帮我建一个高血压管理组」这类带方向的建组话术
+  const named = text.match(/^(?:帮我|请|我想|我要|麻烦)?(?:再)?(?:建|创建|新建)(?:一个|个)?([^，,。？?]{1,16}组)$/)
+  if (named?.[1] && !asksCreateCareTeamIntent(text) && !/患者|分组|入组/.test(named[1])) {
+    const name = named[1].trim()
+    pushWorkbenchReply(text, {
+      content: `好的，已为您打开创建面板并填写名称「${name}」，请点击确认创建。`,
+      actions: [{ type: 'NAVIGATE', path: 'create-care-team', label: '打开创建面板', payload: { name } }],
+      intent: 'ORG_CHAT_OPEN_CREATE_CARE_TEAM',
+    })
+    agentWorkbenchRef.value?.openCreateTeam(name)
+    return
+  }
+
+  if (text === POOL_PROMPT) {
+    await refreshWorkbenchRoster()
+    const pool = unassignedMineGroup.value?.cards || []
+    if (!pool.length) {
+      pushWorkbenchReply(text, {
+        content: '公共池目前没有待认领患者。',
+        actions: [{ type: 'NAVIGATE', path: 'create-care-team', label: '去创建我的健管组' }],
+      })
+      return
+    }
+    const counts = new Map<string, number>()
+    for (const c of pool) for (const t of c.diseaseLabels || []) counts.set(t, (counts.get(t) ?? 0) + 1)
+    const top = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 3)
+    const names = pool.slice(0, 5).map((c) => c.displayName).join('、')
+    pushWorkbenchReply(text, {
+      content:
+        `公共池目前有 ${pool.length} 位患者待认领：${names}${pool.length > 5 ? ' 等' : ''}。` +
+        (top.length ? `\n其中较多的是：${top.map(([t, n]) => `${t} ${n} 位`).join('，')}。` : '') +
+        '\n先创建一个健管组，就可以把他们认领到组里。',
+      actions: [
+        { type: 'NAVIGATE', path: 'create-care-team', label: '去创建我的健管组' },
+        { type: 'NAVIGATE', path: 'unassigned-workbench', label: '打开公共池' },
+      ],
+    })
+    return
+  }
+
+  await sendMessage(text, true)
+  if (showAgentWorkbench.value && !searchKeyword.value.trim()) void refreshWorkbenchRoster()
+}
+
+/** 引导工作台的公共池在建组前也可查看 */
+function isWorkbenchPoolAction(a: AgentAction) {
+  return isUnassignedWorkbenchAction(a) && (needsPrimaryTeam.value || a.payload?.disabled !== true)
+}
+
+function isWorkbenchActionLocked(a: AgentAction) {
+  return !isWorkbenchPoolAction(a) && isBubbleActionLocked(a)
+}
+
+function onWorkbenchAction(a: AgentAction) {
+  if (isWorkbenchPoolAction(a)) {
+    agentWorkbenchRef.value?.openPool()
+    return
+  }
+  if (isBubbleActionLocked(a)) {
+    onBubbleActionClick(a)
+    return
+  }
+  if (a.type === 'SET_COCKPIT_TAB' && a.path) {
+    if (/未分组/.test(a.label || '')) {
+      agentWorkbenchRef.value?.openPool()
+      return
+    }
+    const next = a.path === 'intake' ? 'urgent' : a.path
+    if (next === 'urgent' || next === 'watch' || next === 'mine') tab.value = next
+    return
+  }
+  if (a.type === 'TODAY_BOARD' && !needsPrimaryTeam.value) leaveAgentWorkbench()
+  if (
+    !needsPrimaryTeam.value &&
+    a.peopleId &&
+    (a.type === 'OPEN_SHEET' || a.type === 'PREVIEW' || isCarePlanPath(a.path) || isFollowupPath(a.path))
+  ) {
+    void selectPatient(a.peopleId, { autoAsk: false }).then(() => runAction(a))
+    return
+  }
+  onBubbleActionClick(a)
+}
+
+async function onWorkbenchTeamCreated(team: WbTeam) {
+  await onCareTeamCreated(team)
+}
+
+async function onWorkbenchClaimed(payload: { peopleIds: string[]; careTeamId: string; careTeamName: string }) {
+  workbenchChatOpen.value = false
+  await onUnassignedBatchAssigned(payload)
+}
+
+function onWorkbenchManage(peopleId: string) {
+  leaveAgentWorkbench()
+  tab.value = 'mine'
+  const card = minePatientGroups.value.flatMap((g) => g.cards).find((c) => c.peopleId === peopleId)
+  void selectPatient(peopleId, { autoAsk: true, reason: card?.topReason })
+}
+
+function onWorkbenchArchive(team?: WbTeam) {
+  openCreateArchiveDrawer(null, team ? { id: team.id, name: team.name } : null)
+}
+
+async function onWorkbenchNewChat() {
+  input.value = ''
+  if (hasConversationTurns.value || isArchivedSession.value) await startNewChat()
+  workbenchChatOpen.value = false
+}
+
+async function onWorkbenchSession(id: string) {
+  const row = historyRows.value.find((r) => r.sessionId === id)
+  if (!row) return
+  await openHistorySession(row)
+  workbenchChatOpen.value = true
+  void scrollToBottom()
+}
+
+function onWorkbenchGuide() {
+  workbenchChatOpen.value = false
+}
 </script>
 
 <template>
-  <div class="cockpit" :class="{ 'cockpit--zero-team': showZeroTeamGuide }">
+  <div class="cockpit" :class="{ 'cockpit--zero-team': showZeroTeamGuide || showAgentWorkbench }">
     <!-- 首屏加载：避免未建组态先闪三栏骨架 -->
     <div
       v-if="!leftRailReady"
@@ -8958,8 +9642,21 @@ onUnmounted(() => {
     <div v-else-if="showZeroTeamGuide" class="zero-team-guide" aria-label="智能体与健管师协作引导">
       <div class="zt-page">
         <header class="zt-welcome">
-          <h1>欢迎使用 Healix 智能健管工作台</h1>
-          <p>让 AI 成为您的专业助手，与您一起守护每一位用户的健康</p>
+          <div class="zt-welcome-copy">
+            <h1>欢迎使用 Healix 智能健管工作台</h1>
+            <p>让 AI 成为您的专业助手，与您一起守护每一位用户的健康</p>
+          </div>
+          <div class="zt-welcome-actions">
+            <button type="button" class="zt-welcome-btn is-primary" @click="enterAgentWorkbenchFromGuide()">
+              进入健管工作台
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                <path d="M3 8h10M9 4l4 4-4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </button>
+            <button type="button" class="zt-welcome-btn" @click="createFirstClientFromGuide">
+              新建首位客户
+            </button>
+          </div>
         </header>
 
         <div class="zt-main-grid">
@@ -8975,18 +9672,24 @@ onUnmounted(() => {
                 <!-- 大屏：SVG 星轨 + 插画叠层；小屏：仅插画，胶囊改下方网格 -->
                 <div class="zt-orbit-hero">
                   <svg class="zt-orbit-track" viewBox="0 0 800 500" aria-hidden="true">
-                    <ellipse class="zt-orbit-glow" cx="400" cy="250" rx="348" ry="208" />
+                    <ellipse class="zt-orbit-glow" cx="400" cy="250" rx="372" ry="222" />
                     <ellipse
                       class="zt-orbit-dash"
                       cx="400"
                       cy="250"
-                      rx="328"
-                      ry="192"
+                      rx="352"
+                      ry="208"
                       fill="none"
                       stroke="#60A5FA"
                       stroke-width="1.75"
                       stroke-dasharray="7 7"
                     />
+                    <path class="zt-orbit-spoke" :class="{ 'is-active': activeZeroTeamCapKey === 'archive' }" d="M300 92 C340 140 360 180 400 250" />
+                    <path class="zt-orbit-spoke" :class="{ 'is-active': activeZeroTeamCapKey === 'assess-parse' }" d="M248 250 C300 250 340 250 400 250" />
+                    <path class="zt-orbit-spoke" :class="{ 'is-active': activeZeroTeamCapKey === 'plan-gen' }" d="M300 408 C340 360 360 320 400 250" />
+                    <path class="zt-orbit-spoke" :class="{ 'is-active': activeZeroTeamCapKey === 'followup' }" d="M500 92 C460 140 440 180 400 250" />
+                    <path class="zt-orbit-spoke" :class="{ 'is-active': activeZeroTeamCapKey === 'portrait' }" d="M552 250 C500 250 460 250 400 250" />
+                    <path class="zt-orbit-spoke" :class="{ 'is-active': activeZeroTeamCapKey === 'report-ocr' }" d="M500 408 C460 360 440 320 400 250" />
                   </svg>
                   <img
                     class="zt-visual-img"
@@ -8996,7 +9699,7 @@ onUnmounted(() => {
                 </div>
 
                 <div class="zt-caps-board">
-                  <ul class="zt-caps zt-caps--left" aria-label="建档与评估">
+                  <ul class="zt-caps zt-caps--left" aria-label="建档、评估与报告">
                     <li
                       v-for="(cap, idx) in zeroTeamCapsLeft"
                       :key="cap.key"
@@ -9007,19 +9710,33 @@ onUnmounted(() => {
                         { 'is-active': activeZeroTeamCapKey === cap.key },
                       ]"
                     >
-                      <button type="button" class="zt-cap-btn" @click="toggleZeroTeamCap(cap.key)">
+                      <button
+                        type="button"
+                        class="zt-cap-btn"
+                        :aria-pressed="activeZeroTeamCapKey === cap.key"
+                        @click="toggleZeroTeamCap(cap.key, $event)"
+                      >
                         <span class="zt-cap-ico" aria-hidden="true">
-                          <img :src="cap.icon" alt="" />
+                          <CapabilityGlyph :name="cap.key" :size="18" />
                         </span>
                         <span class="zt-cap-copy">
                           <strong>{{ cap.title }}</strong>
                           <em>{{ cap.desc }}</em>
                         </span>
+                        <span
+                          v-if="activeZeroTeamCapKey === cap.key"
+                          class="zt-cap-go"
+                          aria-hidden="true"
+                        >
+                          <svg viewBox="0 0 16 16" width="12" height="12" fill="none">
+                            <path d="M6 3.5 10.5 8 6 12.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                          </svg>
+                        </span>
                       </button>
                     </li>
                   </ul>
 
-                  <ul class="zt-caps zt-caps--right" aria-label="方案与长效管理">
+                  <ul class="zt-caps zt-caps--right" aria-label="随访、方案与画像">
                     <li
                       v-for="(cap, idx) in zeroTeamCapsRight"
                       :key="cap.key"
@@ -9030,13 +9747,27 @@ onUnmounted(() => {
                         { 'is-active': activeZeroTeamCapKey === cap.key },
                       ]"
                     >
-                      <button type="button" class="zt-cap-btn" @click="toggleZeroTeamCap(cap.key)">
+                      <button
+                        type="button"
+                        class="zt-cap-btn"
+                        :aria-pressed="activeZeroTeamCapKey === cap.key"
+                        @click="toggleZeroTeamCap(cap.key, $event)"
+                      >
                         <span class="zt-cap-ico" aria-hidden="true">
-                          <img :src="cap.icon" alt="" />
+                          <CapabilityGlyph :name="cap.key" :size="18" />
                         </span>
                         <span class="zt-cap-copy">
                           <strong>{{ cap.title }}</strong>
                           <em>{{ cap.desc }}</em>
+                        </span>
+                        <span
+                          v-if="activeZeroTeamCapKey === cap.key"
+                          class="zt-cap-go"
+                          aria-hidden="true"
+                        >
+                          <svg viewBox="0 0 16 16" width="12" height="12" fill="none">
+                            <path d="M6 3.5 10.5 8 6 12.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                          </svg>
                         </span>
                       </button>
                     </li>
@@ -9044,81 +9775,71 @@ onUnmounted(() => {
                 </div>
               </div>
             </div>
-
-            <div v-if="activeZeroTeamCap" class="zt-cap-tip" role="status">
-              <strong>{{ activeZeroTeamCap.title }}</strong>
-              <span>{{ activeZeroTeamCap.detail }}</span>
-            </div>
           </section>
 
-          <div class="zt-pair-col-wrap">
-            <aside class="zt-pair-card">
+          <div class="zt-pair-col-wrap" :class="{ 'is-demo': !!activeZeroTeamCap }">
+            <AgentCapabilityPanel
+              v-if="activeZeroTeamCap"
+              :capability="activeZeroTeamCap"
+              :play="ztCapPlay"
+              :play-key="ztCapPlayKey"
+              :flow-index="activeServiceFlowIndex"
+              v-model:profile-mode="ztProfileMode"
+              @replay="replayZeroTeamCapDemo"
+              @done="onZtDemoDone"
+              @interact="stopZtFlowAuto"
+            />
+            <aside v-else class="zt-pair-card">
               <div class="zt-pair-head">
                 <span class="zt-star" aria-hidden="true">✦</span>
                 <div>
                   <h2>健管师 + AI 智能体 携手共进</h2>
-                  <p>AI 处理繁琐工作，您专注专业服务</p>
+                  <p>AI 处理繁琐工作，您专注专业服务。</p>
                 </div>
               </div>
 
               <div class="zt-pair-body">
                 <div class="zt-pair-col zt-pair-col--ai">
-                  <h3>AI 智能体 · 做好「执行者」</h3>
+                  <div class="zt-pair-col-head">
+                    <span class="zt-pair-badge zt-pair-badge--ai" aria-hidden="true">AI</span>
+                    <div>
+                      <h3>AI 智能体 · 做好「执行者」</h3>
+                    </div>
+                  </div>
                   <ul>
                     <li v-for="item in zeroTeamAgentDuties" :key="item">{{ item }}</li>
                   </ul>
                 </div>
                 <div class="zt-pair-plus" aria-hidden="true">+</div>
                 <div class="zt-pair-col zt-pair-col--pro">
-                  <h3>健管师 · 做好「专业者」</h3>
+                  <div class="zt-pair-col-head">
+                    <span class="zt-pair-badge zt-pair-badge--pro" aria-hidden="true">人</span>
+                    <div>
+                      <h3>健管师 · 做好「专业者」</h3>
+                    </div>
+                  </div>
                   <ul>
                     <li v-for="item in zeroTeamProDuties" :key="item">{{ item }}</li>
                   </ul>
                 </div>
               </div>
 
-              <div class="zt-pair-banner">
-                🏆 共同为用户提供更专业、更有温度的健康管理服务
+              <div class="zt-pair-value">
+                <div class="zt-pair-value-title">
+                  <span aria-hidden="true">🏆</span>
+                  <strong>共同为用户提供更专业、更有温度的健康管理服务</strong>
+                </div>
               </div>
             </aside>
           </div>
         </div>
 
         <div class="zt-action-grid">
-          <section class="zt-quick-card">
-            <div class="zt-quick-title">
-              <span class="zt-rocket" aria-hidden="true">🚀</span>
-              <h3>快速开启您的健管工作 · 只需 3 步完成初始化</h3>
-            </div>
-            <div class="zt-quick-row">
-              <div class="zt-step is-current">
-                <span class="zt-step-n">1</span>
-                <div>
-                  <strong>创建专属健管组</strong>
-                  <em>建立您的服务团队</em>
-                </div>
-              </div>
-              <span class="zt-step-arrow" aria-hidden="true">→</span>
-              <div class="zt-step is-pending">
-                <span class="zt-step-n">2</span>
-                <div>
-                  <strong>录入或认领患者</strong>
-                  <em>完善患者健康资料</em>
-                </div>
-              </div>
-              <span class="zt-step-arrow" aria-hidden="true">→</span>
-              <div class="zt-step is-pending">
-                <span class="zt-step-n">3</span>
-                <div>
-                  <strong>完成首诊评估</strong>
-                  <em>采集健康信息，生成评估报告</em>
-                </div>
-              </div>
-              <button type="button" class="zt-quick-cta" @click="openCreateCareTeamFromGuide">
-                开始创建 →
-              </button>
-            </div>
-          </section>
+          <ServiceFlowCard
+            class="zt-quick-card"
+            :active-index="activeServiceFlowIndex"
+            @select="selectServiceFlowStage"
+          />
 
           <section class="zt-talk-card">
             <div class="zt-talk-head">
@@ -9126,19 +9847,37 @@ onUnmounted(() => {
                 <img :src="AGENT_LOGO" :alt="AGENT_NAME" />
                 <span>与 AI 健管智能体对话</span>
               </div>
-              <em class="zt-talk-live">● 随时在线</em>
+              <em class="zt-talk-live">可直接体验</em>
             </div>
-            <p class="zt-talk-hint">您可以直接向智能体提问，获取专业支持。</p>
-            <div class="zt-talk-input" title="请先创建健管组后再发送">
+            <div class="zt-talk-chips" aria-label="快捷问题">
+              <button
+                v-for="chip in zeroTeamTalkPreviews"
+                :key="chip.key"
+                type="button"
+                class="zt-talk-chip"
+                @click="previewZeroTeamTalkExample(chip.key)"
+              >
+                {{ chip.label }}
+              </button>
+            </div>
+            <div class="zt-talk-greet">
+              <p>
+                <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+                  <path d="M8 1.8c.5 3.3 2.4 5.2 5.7 5.7-3.3.5-5.2 2.4-5.7 5.7-.5-3.3-2.4-5.2-5.7-5.7 3.3-.5 5.2-2.4 5.7-5.7Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+                </svg>
+                <span>选一个常见场景，或直接输入你的患者情况试试看</span>
+              </p>
+            </div>
+            <div class="zt-talk-input">
               <input
                 ref="zeroTeamTalkInputRef"
                 v-model="zeroTeamDraft"
                 type="text"
-                placeholder="例如：帮我制定一份高血压管理方案..."
+                placeholder="例如：了解如何为患者制定健康管理方案……"
                 @keydown.enter.prevent="trySendZeroTeamDraft"
               />
-              <button type="button" aria-label="发送（需先建组）" @click="trySendZeroTeamDraft">
-                ✈
+              <button type="button" aria-label="发送并进入工作台" @click="trySendZeroTeamDraft">
+                →
               </button>
             </div>
           </section>
@@ -9153,6 +9892,7 @@ onUnmounted(() => {
         'focus-collapsed': focusPanelCollapsed || isCompactCockpit,
         'is-cold-start': isColdStart,
         'is-compact': isCompactCockpit,
+        'is-workbench': showAgentWorkbench,
       }"
     >
       <!-- 左：今日优先 / 冷启动步骤清单 -->
@@ -9160,17 +9900,15 @@ onUnmounted(() => {
         <div class="col-head">
           <div class="col-head-text">
             <h3>{{ leftRailReady && isColdStart ? '新手起步' : '今日优先' }}</h3>
-            <p class="sub">
+            <p v-if="!leftRailReady || isColdStart || tab !== 'mine'" class="sub">
               {{
                 !leftRailReady
                   ? '正在同步今日工作…'
                   : isColdStart
                     ? '按步骤完成即可开始服务'
-                    : tab === 'mine'
-                      ? '主责健管组 · 可搜索'
-                      : tab === 'watch'
-                        ? '个人重点关注患者'
-                        : leftUrgentSub
+                    : tab === 'watch'
+                      ? '个人重点关注患者'
+                      : leftUrgentSub
               }}
             </p>
           </div>
@@ -9312,23 +10050,18 @@ onUnmounted(() => {
             v-if="unassignedGuideCount > 0 && !(tab === 'mine' && searchKeyword.trim())"
             type="button"
             class="unassigned-banner"
-            :class="{ busy: unassignedWorkbenchOpen }"
-            :disabled="unassignedWorkbenchOpen"
-            :title="unassignedWorkbenchOpen ? '正在处理认领' : '打开公共池认领/分配面板'"
+            title="前往健管组公共池认领患者"
             @click="openUnassignedInbox"
           >
             <span class="unassigned-banner-text">
-              <template v-if="unassignedWorkbenchOpen">正在处理认领…</template>
-              <template v-else>
-                {{ unassignedGuideCount }} 位公共池患者待认领，点击去处理
-              </template>
+              {{ unassignedGuideCount }} 位公共池患者待认领，点击去处理
             </span>
-            <span v-if="!unassignedWorkbenchOpen" class="unassigned-banner-arrow" aria-hidden="true">
+            <span class="unassigned-banner-arrow" aria-hidden="true">
               →
             </span>
           </button>
 
-          <div class="card-list" v-loading="tab === 'mine' ? searchLoading : loading">
+          <div class="card-list" :class="{ 'is-flat': tab !== 'mine' }" v-loading="tab === 'mine' ? searchLoading : loading">
             <template v-if="tab === 'mine'">
               <section
                 v-for="g in displayMinePatientGroups"
@@ -9365,8 +10098,7 @@ onUnmounted(() => {
                       {{ g.careTeamName }}<span
                         class="team-group-count"
                         :class="{ warn: isUnassignedMineGroup(g) && g.cards.length }"
-                      >
-                        ({{ g.cards.length }}人)</span>
+                      >（{{ g.cards.length }}人）</span>
                     </span>
                   </button>
                   <button
@@ -9397,9 +10129,15 @@ onUnmounted(() => {
                     :aria-expanded="!isMineStageBucketCollapsed(block.careTeamId, block.bucketKey)"
                     @click="toggleMineStageBucket(block.careTeamId, block.bucketKey)"
                   >
-                    <span class="stage-bucket-caret" aria-hidden="true">{{
-                      isMineStageBucketCollapsed(block.careTeamId, block.bucketKey) ? '▶' : '▼'
-                    }}</span>
+                    <span
+                      class="stage-bucket-caret"
+                      :class="{ collapsed: isMineStageBucketCollapsed(block.careTeamId, block.bucketKey) }"
+                      aria-hidden="true"
+                    >
+                      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
+                    </span>
                     <span class="stage-bucket-dot" aria-hidden="true" />
                     <span>{{ block.label }}</span>
                     <span class="stage-bucket-count">({{ block.count }})</span>
@@ -9436,50 +10174,43 @@ onUnmounted(() => {
                     "
                   >
                     <div class="card-top">
-                      <span
-                        class="avatar"
-                        :style="{
-                          background: avatarTone(block.card.peopleId || block.card.displayName),
-                        }"
-                      >
-                        {{ nameInitial(block.card.displayName) }}
-                      </span>
+                      <span class="avatar" aria-hidden="true">{{ nameInitial(block.card.displayName) }}</span>
                       <div class="card-id">
-                        <strong class="name">{{
-                          block.card.displayName || block.card.peopleId
-                        }}</strong>
-                        <span v-if="cardMeta(block.card)" class="card-meta">{{
-                          cardMeta(block.card)
-                        }}</span>
+                        <div class="card-line">
+                          <strong class="name" :title="block.card.displayName || block.card.peopleId">{{
+                            block.card.displayName || block.card.peopleId
+                          }}</strong>
+                          <span
+                            v-if="cardListAction(block.card)"
+                            role="button"
+                            tabindex="0"
+                            class="risk risk-cta"
+                            :class="cardListAction(block.card)!.tone"
+                            :title="cardListAction(block.card)!.text"
+                            @click="onCardNodeAction($event, block.card)"
+                            @keydown.enter.stop.prevent="onCardNodeAction($event, block.card)"
+                          >
+                            {{ cardListAction(block.card)!.text }}
+                          </span>
+                          <span
+                            v-else-if="cardListStatus(block.card)"
+                            class="risk plain"
+                            :class="cardListStatus(block.card)!.tone"
+                          >
+                            {{ cardListStatus(block.card)!.text }}
+                          </span>
+                        </div>
+                        <span v-if="cardMeta(block.card)" class="card-meta">{{ cardMeta(block.card) }}</span>
+                        <span
+                          v-if="cardPrimaryReason(block.card)"
+                          class="card-reason"
+                          :class="`is-${cardPrimaryReason(block.card)!.tone}`"
+                        >
+                          <i class="dot" aria-hidden="true" />
+                          {{ cardPrimaryReason(block.card)!.text }}
+                        </span>
                       </div>
-                      <span
-                        v-if="cardListAction(block.card)"
-                        role="button"
-                        tabindex="0"
-                        class="risk risk-cta"
-                        :class="cardListAction(block.card)!.tone"
-                        :title="cardListAction(block.card)!.text"
-                        @click="onCardNodeAction($event, block.card)"
-                        @keydown.enter.prevent="onCardNodeAction($event, block.card)"
-                      >
-                        {{ cardListAction(block.card)!.text }}
-                      </span>
-                      <span
-                        v-else-if="cardListStatus(block.card)"
-                        class="risk plain"
-                        :class="cardListStatus(block.card)!.tone"
-                      >
-                        {{ cardListStatus(block.card)!.text }}
-                      </span>
                     </div>
-                    <p
-                      v-if="cardPrimaryReason(block.card)"
-                      class="card-reason"
-                      :class="{ alert: cardPrimaryReason(block.card)!.alert }"
-                    >
-                      <i v-if="cardPrimaryReason(block.card)!.alert" class="dot" />
-                      {{ cardPrimaryReason(block.card)!.text }}
-                    </p>
                     <div class="card-foot only-more">
                       <el-dropdown
                         trigger="click"
@@ -9492,6 +10223,7 @@ onUnmounted(() => {
                           title="更多操作"
                           aria-label="更多操作"
                           @click.stop
+                          @keydown.enter.stop
                         >
                           ···
                         </button>
@@ -9551,41 +10283,43 @@ onUnmounted(() => {
                 "
               >
                 <div class="card-top">
-                  <span class="avatar" :style="{ background: avatarTone(c.peopleId || c.displayName) }">
-                    {{ nameInitial(c.displayName) }}
-                  </span>
+                  <span class="avatar" aria-hidden="true">{{ nameInitial(c.displayName) }}</span>
                   <div class="card-id">
-                    <strong class="name">{{ c.displayName || c.peopleId }}</strong>
+                    <div class="card-line">
+                      <strong class="name" :title="c.displayName || c.peopleId">{{
+                        c.displayName || c.peopleId
+                      }}</strong>
+                      <span
+                        v-if="cardListAction(c)"
+                        role="button"
+                        tabindex="0"
+                        class="risk risk-cta"
+                        :class="cardListAction(c)!.tone"
+                        :title="cardListAction(c)!.text"
+                        @click="onCardNodeAction($event, c)"
+                        @keydown.enter.stop.prevent="onCardNodeAction($event, c)"
+                      >
+                        {{ cardListAction(c)!.text }}
+                      </span>
+                      <span
+                        v-else-if="cardListStatus(c)"
+                        class="risk plain"
+                        :class="cardListStatus(c)!.tone"
+                      >
+                        {{ cardListStatus(c)!.text }}
+                      </span>
+                    </div>
                     <span v-if="cardMeta(c)" class="card-meta">{{ cardMeta(c) }}</span>
+                    <span
+                      v-if="cardPrimaryReason(c)"
+                      class="card-reason"
+                      :class="`is-${cardPrimaryReason(c)!.tone}`"
+                    >
+                      <i class="dot" aria-hidden="true" />
+                      {{ cardPrimaryReason(c)!.text }}
+                    </span>
                   </div>
-                  <span
-                    v-if="cardListAction(c)"
-                    role="button"
-                    tabindex="0"
-                    class="risk risk-cta"
-                    :class="cardListAction(c)!.tone"
-                    :title="cardListAction(c)!.text"
-                    @click="onCardNodeAction($event, c)"
-                    @keydown.enter.prevent="onCardNodeAction($event, c)"
-                  >
-                    {{ cardListAction(c)!.text }}
-                  </span>
-                  <span
-                    v-else-if="cardListStatus(c)"
-                    class="risk plain"
-                    :class="cardListStatus(c)!.tone"
-                  >
-                    {{ cardListStatus(c)!.text }}
-                  </span>
                 </div>
-                <p
-                  v-if="cardPrimaryReason(c)"
-                  class="card-reason"
-                  :class="{ alert: cardPrimaryReason(c)!.alert }"
-                >
-                  <i v-if="cardPrimaryReason(c)!.alert" class="dot" />
-                  {{ cardPrimaryReason(c)!.text }}
-                </p>
               </button>
             </template>
             <el-empty
@@ -9637,6 +10371,189 @@ onUnmounted(() => {
         </template>
       </section>
 
+      <AgentWorkbench
+        v-if="showAgentWorkbench"
+        ref="agentWorkbenchRef"
+        v-model:draft="input"
+        :bridge="workbenchBridge"
+        @send="sendFromWorkbench"
+        @refresh="refreshWorkbenchRoster"
+        @voice="toggleVoiceInput"
+        @history="loadHistoryList"
+        @open-session="onWorkbenchSession"
+        @new-chat="onWorkbenchNewChat"
+        @resume="resumeArchivedSession"
+        @guide="onWorkbenchGuide"
+        @team-created="onWorkbenchTeamCreated"
+        @open-pool="(teamId?: string) => router.push(careTeamPoolPath(teamId))"
+        @claimed="onWorkbenchClaimed"
+        @manage="onWorkbenchManage"
+        @create-archive="onWorkbenchArchive"
+        @exit="leaveAgentWorkbench"
+      >
+        <template #chat>
+          <div class="wb-thread" role="log" aria-live="polite">
+            <div
+              v-for="{ msg, idx } in workbenchMessages"
+              :key="idx"
+              class="msg-row"
+              :class="[msg.role, { 'has-extract': msg.chatExtract }]"
+            >
+              <div v-if="msg.role === 'assistant'" class="msg-avatar ai" aria-hidden="true">
+                <img :src="AGENT_LOGO" :alt="AGENT_NAME" class="ai-logo" />
+              </div>
+              <div class="bubble" :class="msg.role">
+                <div v-if="msg.role === 'assistant'" class="bubble-head">
+                  <span>{{ AGENT_NAME }}</span>
+                  <em v-if="msg.at">{{ msg.at }}</em>
+                </div>
+                <div
+                  v-if="msg.streaming && !(msg.streamContent || msg.content) && !msg.activity?.length"
+                  class="typing"
+                  aria-label="生成中"
+                >
+                  <span /><span /><span />
+                </div>
+                <AgentActivityPanel
+                  v-if="
+                    !isLightChatIntent(msg.intent) &&
+                    (msg.activity?.length || msg.elapsedMs)
+                  "
+                  :items="msg.activity || []"
+                  :streaming="msg.streaming"
+                  :elapsed-ms="msg.elapsedMs"
+                  @toggle="(id) => toggleActivity(msg, id)"
+                />
+                <div
+                  v-if="
+                    !msg.reportReview &&
+                    !msg.carePlanPreview &&
+                    (msg.streamContent || msg.content)
+                  "
+                  class="bubble-text md-body"
+                  :class="{ 'stream-live': !!(msg.streamContent && msg.streaming) }"
+                  v-html="messageHtml(msg)"
+                />
+                <div
+                  v-else-if="msg.reportReview || msg.carePlanPreview"
+                  class="bubble-text md-body report-status"
+                >
+                  {{ msg.content }}
+                </div>
+                <p v-if="msg.tip" class="bubble-tip">{{ msg.tip }}</p>
+                <AgentReportReviewCard v-if="msg.reportReview" :preview="msg.reportReview" />
+                <AgentCarePlanCard
+                  v-if="msg.carePlanPreview"
+                  :preview="msg.carePlanPreview"
+                  @open="openCarePlanCard(msg.carePlanPreview)"
+                />
+                <button
+                  v-if="msg.imageUrl"
+                  type="button"
+                  class="msg-image"
+                  :title="msg.imageName || '查看原图'"
+                  @click="openImagePreview(msg.imageUrl)"
+                >
+                  <img :src="msg.imageUrl" :alt="msg.imageName || '上传原图'" />
+                </button>
+                <AgentOcrReviewCard
+                  v-if="msg.ocrReview && msg.ocrReview.status !== 'discarded'"
+                  :review="msg.ocrReview"
+                  @preview="openImagePreview"
+                  @confirm="confirmOcr(msg)"
+                  @discard="discardOcr(msg)"
+                />
+                <ChatExtractReviewCard
+                  v-if="msg.chatExtract && focusPeopleId && showChatExtractInThread(msg.chatExtract)"
+                  :review="msg.chatExtract"
+                  :people-id="focusPeopleId"
+                  :gender="focus?.gender"
+                  :intake-open="intakeDocked"
+                  :spread-line="intakeSpreadLine(msg.chatExtract)"
+                  @written="onChatExtractWritten"
+                  @open-review="msg.chatExtract && onOpenExtractReview(msg.chatExtract)"
+                  @discarded="onExtractDiscarded"
+                />
+                <div v-if="bubbleHasVisibleActions(msg, idx)" class="bubble-actions">
+                  <el-tooltip
+                    v-for="(a, ai) in shownActions(bubbleActions(msg, idx), 'thread', idx)"
+                    :key="ai"
+                    :disabled="!isWorkbenchActionLocked(a)"
+                    :content="bubbleActionLockHint(a)"
+                    placement="top"
+                  >
+                    <span class="action-chip-tip-wrap">
+                      <button
+                        type="button"
+                        class="action-chip"
+                        :class="[
+                          bubbleActionTone(a, ai, msg),
+                          {
+                            done: a.runState === 'done',
+                            locked: isWorkbenchActionLocked(a),
+                          },
+                        ]"
+                        :title="isWorkbenchActionLocked(a) ? bubbleActionLockHint(a) : a.label"
+                        :aria-disabled="isWorkbenchActionLocked(a) ? 'true' : undefined"
+                        :disabled="
+                          isWorkbenchActionLocked(a) || a.runState === 'busy' || a.runState === 'done'
+                        "
+                        @click="onWorkbenchAction(a)"
+                      >
+                        <span class="action-chip-text">
+                          <template v-if="a.runState === 'done'"> </template
+                          >{{ a.runState === 'busy' ? '处理中…' : bubbleActionDisplayLabel(a) }}
+                        </span>
+                      </button>
+                    </span>
+                  </el-tooltip>
+                  <button
+                    v-if="hiddenActionCount(bubbleActions(msg, idx), 'thread', idx)"
+                    type="button"
+                    class="action-chip more secondary"
+                    @click="toggleActionList('thread', idx)"
+                  >
+                    展开其余 {{ hiddenActionCount(bubbleActions(msg, idx), 'thread', idx) }} 项
+                  </button>
+                  <button
+                    v-else-if="
+                      isActionListExpanded('thread', idx) &&
+                      displayActions(bubbleActions(msg, idx)).length > ACTION_CHIP_PREVIEW
+                    "
+                    type="button"
+                    class="action-chip more secondary"
+                    @click="toggleActionList('thread', idx)"
+                  >
+                    收起
+                  </button>
+                </div>
+              </div>
+            </div>
+            <p v-if="!workbenchMessages.length" class="wb-thread-empty">这个会话还没有消息</p>
+            <div ref="chatEndRef" class="chat-end" aria-hidden="true" />
+          </div>
+        </template>
+        <template #hint>
+          <div v-if="composerNameHint" class="composer-name-hint wb-name-hint" role="status">
+            <span>
+              您已有患者「{{ composerNameHint.displayName }}」<template
+                v-if="composerNameHint.age != null"
+              >（{{ composerNameHint.age }}岁）</template
+              >，需要直接继续服务吗？
+            </span>
+            <button
+              type="button"
+              class="composer-name-hint-btn"
+              :disabled="sending || isArchivedSession"
+              @click="continueHintPatient"
+            >
+              继续服务
+            </button>
+          </div>
+        </template>
+      </AgentWorkbench>
+
+      <template v-else>
       <!-- 中：健管智能体（建档弹窗局部挂载于此，不遮挡左右栏） -->
       <section
         id="cockpit-workbench"
@@ -9880,21 +10797,9 @@ onUnmounted(() => {
               >
                 <span /><span /><span />
               </div>
-              <CarePlanThinkStream
-                v-if="
-                  msg.streaming &&
-                  msg.planGenerating &&
-                  !msg.carePlanPreview &&
-                  !(msg.streamContent || msg.content)
-                "
-                :items="msg.activity || []"
-                :streaming="true"
-                :patient-name="focus?.displayName"
-              />
               <AgentActivityPanel
-                v-else-if="
+                v-if="
                   !isLightChatIntent(msg.intent) &&
-                  !(msg.streaming && msg.planGenerating) &&
                   (msg.activity?.length || msg.elapsedMs)
                 "
                 :items="msg.activity || []"
@@ -10111,18 +11016,36 @@ onUnmounted(() => {
               type="textarea"
               :autosize="{ minRows: 1, maxRows: 4 }"
               resize="none"
-              :disabled="isArchivedSession"
+              :disabled="isArchivedSession || recording || recognizing"
               :placeholder="composerPlaceholder"
               @keydown.enter.exact.prevent="onComposerEnter"
             />
             <div class="composer-bar">
+              <button
+                type="button"
+                class="voice-btn"
+                :class="{ recording, recognizing }"
+                :disabled="sending || uploading || isArchivedSession || recognizing"
+                :aria-pressed="recording ? 'true' : 'false'"
+                :aria-label="recording ? '结束录音并识别' : recognizing ? '正在识别语音' : '语音输入'"
+                :title="recording ? '结束录音并识别' : '语音输入'"
+                @click="toggleVoiceInput"
+              >
+                <svg v-if="!recording" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                  <path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z" />
+                  <path d="M19 11a7 7 0 0 1-14 0" />
+                  <path d="M12 18v3" />
+                </svg>
+                <span v-else class="voice-dot" aria-hidden="true" />
+                {{ recording ? `${recordSeconds}s` : recognizing ? '识别中' : '语音' }}
+              </button>
               <div class="composer-send">
                 <span class="hint">{{ composerSendHint }}</span>
                 <button
                   type="button"
                   class="send-btn"
-                  :class="{ ready: !!input.trim() && !sending && !uploading && !isArchivedSession }"
-                  :disabled="sending || uploading || isArchivedSession || !input.trim()"
+                  :class="{ ready: !!input.trim() && !sending && !uploading && !recording && !recognizing && !isArchivedSession }"
+                  :disabled="sending || uploading || recording || recognizing || isArchivedSession || !input.trim()"
                   @click="sendMessage(input)"
                 >
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -10217,12 +11140,15 @@ onUnmounted(() => {
         :class="{ 'right-as-drawer': isCompactCockpit }"
         v-loading="focusLoading"
       >
-        <div class="col-head">
+        <div class="col-head" :class="{ 'is-focus': focus, 'is-inbox': showDraftInbox }">
           <div>
-            <h3>{{ isCompactCockpit ? 'AI 健管智能体' : '当前焦点' }}</h3>
-            <p class="sub">{{
-              focus ? '点击左侧卡片切换' : showTodayBoard ? '今日可推进的事' : focusEmptyHint
-            }}</p>
+            <h3 v-if="showDraftInbox">
+              待确认 <span class="inbox-total">{{ draftInbox.length }}</span>
+            </h3>
+            <template v-else>
+              <h3>{{ isCompactCockpit ? 'AI 健管智能体' : '当前焦点' }}</h3>
+              <p v-if="!focus" class="sub">{{ showTodayBoard ? '今日可推进的事' : focusEmptyHint }}</p>
+            </template>
           </div>
           <div class="col-actions">
             <button
@@ -10253,20 +11179,21 @@ onUnmounted(() => {
         </div>
 
         <template v-if="focus">
-          <div class="focus-body">
+          <div class="focus-body focus-panel">
             <div class="focus-card">
               <div class="focus-top">
-                <span
-                  class="focus-avatar"
-                  :style="{ background: avatarTone(focus.peopleId || focus.displayName) }"
-                >
+                <span class="focus-avatar" aria-hidden="true">
                   {{ nameInitial(focus.displayName) }}
                 </span>
                 <div class="focus-identity">
                   <div class="focus-name-row">
                     <div class="focus-name">
-                      {{ focus.displayName }}
-                      <i class="live" :class="{ on: focus.clientLinked }" />
+                      <span class="focus-name-text" :title="focus.displayName">{{ focus.displayName }}</span>
+                      <i
+                        class="live"
+                        :class="{ on: focus.clientLinked }"
+                        :title="focus.clientLinked ? '已关联患者端账号' : '未关联患者端账号'"
+                      />
                     </div>
                     <div class="focus-name-actions">
                       <button type="button" class="focus-contact-link" @click="openPatientDetail">
@@ -10277,50 +11204,27 @@ onUnmounted(() => {
                       </button>
                     </div>
                   </div>
-                  <div class="focus-meta">
-                    <span v-if="focusAge != null">{{ focusAge }} 岁</span>
-                    <span v-if="genderLabel(focus.gender)">{{ genderLabel(focus.gender) }}</span>
-                    <span>{{ diseaseText }}</span>
-                  </div>
+                  <div class="focus-meta">{{ focusMetaText }}</div>
                 </div>
               </div>
 
-              <div v-if="assessmentTags.length || assessmentAlert" class="focus-eval">
-                <div v-if="assessmentTags.length" class="eval-tags">
-                  <span
-                    v-for="t in assessmentTags"
-                    :key="t.engineCode"
-                    class="eval-tag"
-                    :class="t.tone"
-                    :title="t.title || t.text"
-                  >{{ t.text }}</span>
-                </div>
-                <p v-else-if="assessmentAlert" class="eval-empty alert">待确认评估</p>
+              <div v-if="assessmentTags.length" class="eval-tags">
+                <span
+                  v-for="t in assessmentTags"
+                  :key="t.engineCode"
+                  class="eval-tag"
+                  :class="{ danger: t.tone === 'danger' }"
+                  :title="t.title || t.text"
+                >{{ t.text }}</span>
               </div>
 
-              <div class="focus-metrics" :class="{ expanded: focusMetricsExpanded }">
-                <div
-                  class="metric metric--primary"
-                  :class="intakeCompleteness.tone"
-                  :title="intakeCompleteness.hint"
-                >
+              <div class="focus-metrics">
+                <div class="metric" :class="intakeCompleteness.tone" :title="intakeCompleteness.hint">
                   <div class="metric-label">首诊评估</div>
-                  <div class="metric-val">{{ intakeCompleteness.label }}</div>
+                  <div class="metric-val" :class="{ empty: intakeCompleteness.label === '—' }">{{ intakeCompleteness.label }}</div>
                   <div class="metric-bar" aria-hidden="true">
                     <i :style="{ width: `${intakeCompleteness.bar}%` }" />
                   </div>
-                  <template v-if="focusMetricsExpanded">
-                    <p v-if="intakeCompleteness.note" class="metric-note">{{ intakeCompleteness.note }}</p>
-                    <button
-                      v-if="focus.intakeSubmitted"
-                      type="button"
-                      class="metric-link"
-                      :disabled="intakeDetailLoading"
-                      @click="openIntakeDetail"
-                    >
-                      查看首诊问卷
-                    </button>
-                  </template>
                 </div>
                 <div
                   class="metric"
@@ -10336,7 +11240,7 @@ onUnmounted(() => {
                   :title="archiveHint"
                 >
                   <div class="metric-label">档案</div>
-                  <div class="metric-val">{{ archivePercentLabel }}</div>
+                  <div class="metric-val" :class="{ empty: archivePercent == null }">{{ archivePercentLabel }}</div>
                   <div class="metric-bar" aria-hidden="true">
                     <i :style="{ width: `${archivePercent ?? 0}%` }" />
                   </div>
@@ -10344,49 +11248,27 @@ onUnmounted(() => {
                 <div
                   class="metric"
                   :class="{
-                    pending: planRatePendingFirst,
+                    pending: focus.planRate7d == null,
                     poor: focus.planRate7d != null && focus.planRate7d < 0.7,
                     good: focus.planRate7d != null && focus.planRate7d >= 0.85,
                   }"
                   :title="planRatePendingFirst ? '方案已生效，尚无打卡记录' : undefined"
                 >
                   <div class="metric-label">依从性</div>
-                  <div
-                    class="metric-val"
-                    :class="{
-                      muted: planRatePendingFirst,
-                      bad: focus.planRate7d != null && focus.planRate7d < 0.7,
-                    }"
-                  >
-                    {{ planRateLabel }}
-                  </div>
+                  <div class="metric-val">{{ planRateLabel }}</div>
                   <div class="metric-bar" aria-hidden="true">
-                    <i :style="{ width: planRatePendingFirst ? '0%' : `${ratePct(focus.planRate7d)}%` }" />
+                    <i :style="{ width: focus.planRate7d == null ? '0%' : `${ratePct(focus.planRate7d)}%` }" />
                   </div>
                 </div>
               </div>
-              <button
-                v-if="intakeCompleteness.note || focus.intakeSubmitted"
-                type="button"
-                class="metrics-toggle"
-                :aria-expanded="focusMetricsExpanded"
-                @click="focusMetricsExpanded = !focusMetricsExpanded"
-              >
-                {{ focusMetricsExpanded ? '收起指标说明' : '指标说明' }}
-              </button>
+            </div>
 
-              <dl
-                v-if="
-                  focus.bloodPressure ||
-                  executionText ||
-                  (focus.allergyText &&
-                    focus.allergyText !== '无已知过敏' &&
-                    focus.allergyText !== '没有过敏' &&
-                    focus.allergyText !== '未询问' &&
-                    focus.allergyText !== '未采集')
-                "
-                class="focus-facts"
-              >
+            <div
+              v-if="focus.bloodPressure || executionText || focusAllergy || intakeCompleteness.note || showIntakeFactLink"
+              class="section"
+            >
+              <div class="section-title">指标说明</div>
+              <dl class="focus-facts">
                 <template v-if="focus.bloodPressure">
                   <dt>血压</dt>
                   <dd :class="{ bad: focus.bloodPressureHigh }">
@@ -10398,125 +11280,86 @@ onUnmounted(() => {
                   <dt>近 7 天</dt>
                   <dd>{{ executionText }}</dd>
                 </template>
-                <template
-                  v-if="
-                    focus.allergyText &&
-                    focus.allergyText !== '无已知过敏' &&
-                    focus.allergyText !== '没有过敏' &&
-                    focus.allergyText !== '未询问' &&
-                    focus.allergyText !== '未采集'
-                  "
-                >
+                <template v-if="focusAllergy">
                   <dt>过敏</dt>
-                  <dd class="bad">{{ focus.allergyText }}</dd>
+                  <dd class="fact-allergy" :class="{ expanded: allergyExpanded }">
+                    <span ref="allergyTextRef" class="fact-allergy-text" :title="focusAllergy">{{ focusAllergy }}</span>
+                    <button
+                      v-if="allergyOverflow || allergyExpanded"
+                      type="button"
+                      class="fact-toggle"
+                      :aria-expanded="allergyExpanded"
+                      @click="allergyExpanded = !allergyExpanded"
+                    >
+                      {{ allergyExpanded ? '收起' : '展开' }}
+                    </button>
+                  </dd>
+                </template>
+                <template v-if="intakeCompleteness.note || showIntakeFactLink">
+                  <dt>首诊</dt>
+                  <dd>
+                    {{ intakeCompleteness.note }}
+                    <button
+                      v-if="showIntakeFactLink"
+                      type="button"
+                      class="fact-toggle"
+                      :disabled="intakeDetailLoading"
+                      @click="openIntakeDetail"
+                    >
+                      查看首诊问卷
+                    </button>
+                  </dd>
                 </template>
               </dl>
             </div>
 
-            <div class="focus-mid">
-              <div v-if="visiblePendingDrafts.length" class="section compact">
-                <div class="section-title">
-                  待你确认
-                  <span class="count">{{ pendingDraftCount }} 项</span>
-                </div>
-                <div class="draft-list">
-                  <button
-                    v-for="d in visiblePendingDrafts"
-                    :key="`${d.kind}-${d.id || d.title}`"
-                    type="button"
-                    class="draft-item draft"
-                    :class="{ report: d.kind === 'REPORT', plan: d.kind === 'CARE_PLAN' }"
-                    :title="`${d.title}${d.summary ? ' · ' + d.summary : ''}`"
-                    @click="openPendingDraft(d)"
-                  >
-                    <span class="draft-body">
-                      <span class="draft-title">{{ draftTitleLine(d) }}</span>
-                      <span class="draft-meta">{{ draftMetaLine(d) }}</span>
-                    </span>
-                    <span class="draft-cta">
-                      {{
-                        shortDraftCta(
-                          d.kind === 'CARE_PLAN' && isPreliminaryPlanContext(focus)
-                            ? '审阅'
-                            : d.actionLabel,
-                        )
-                      }}
-                    </span>
-                  </button>
-                  <button
-                    v-if="pendingDraftMore > 0"
-                    type="button"
-                    class="list-expand"
-                    :aria-expanded="pendingDraftsExpanded"
-                    :title="pendingDraftsExpanded ? '收起' : `展开其余 ${pendingDraftMore} 项`"
-                    @click="pendingDraftsExpanded = !pendingDraftsExpanded"
-                  >
-                    <template v-if="pendingDraftsExpanded">收起</template>
-                    <template v-else>···</template>
-                  </button>
-                </div>
+            <div v-if="focusTodoItems.length" class="section">
+              <div class="section-title">
+                待办
+                <span class="count">{{ focusTodoItems.length }} 项</span>
               </div>
-
-              <div v-if="visibleTodoTasks.length" class="section compact">
-                <div class="section-title">
-                  工作台待办
-                  <span class="count">{{ draftTaskCount || todoTasks.length }} 项</span>
-                </div>
-                <div class="draft-list">
-                  <button
-                    v-for="t in visibleTodoTasks"
-                    :key="t.id"
-                    type="button"
-                    class="draft-item"
-                    :class="{ draft: isDraftTask(t), overdue: t.overdue }"
-                    :title="`${t.taskTypeLabel} · ${t.summary || '待处理'}${t.overdue ? ' · 超期' : ''}`"
-                    @click="openTodoTask(t)"
-                  >
-                    <span class="draft-body">
-                      <span class="draft-title">{{ todoTaskTitle(t) }}</span>
-                      <span class="draft-meta">
-                        {{ todoTaskMeta(t) }}
-                        <template v-if="t.overdue"> · 超期</template>
-                        <template v-else-if="isDraftTask(t)"> · 草稿</template>
-                      </span>
-                    </span>
-                    <span class="draft-cta">办理</span>
-                  </button>
-                  <button
-                    v-if="todoTaskMore > 0"
-                    type="button"
-                    class="list-expand"
-                    :aria-expanded="todoTasksExpanded"
-                    :title="todoTasksExpanded ? '收起' : `展开其余 ${todoTaskMore} 项`"
-                    @click="todoTasksExpanded = !todoTasksExpanded"
-                  >
-                    <template v-if="todoTasksExpanded">收起</template>
-                    <template v-else>···</template>
-                  </button>
-                </div>
+              <div class="draft-list">
+                <button
+                  v-for="item in visibleFocusTodos"
+                  :key="item.key"
+                  type="button"
+                  class="draft-item"
+                  :class="{ overdue: item.overdue, handoff: item.handoff }"
+                  :title="item.tip"
+                  @click="item.run()"
+                >
+                  <span class="draft-kind" :class="item.handoff ? 'handoff' : item.kind">{{ item.handoff ? '当前' : item.kind === 'draft' ? '待确认' : '工作台' }}</span>
+                  <span class="draft-body">
+                    <span class="draft-title">{{ item.title }}</span>
+                    <span class="draft-meta">{{ item.meta }}</span>
+                  </span>
+                  <span class="draft-cta">{{ item.cta }}</span>
+                </button>
               </div>
+              <button
+                v-if="focusTodoItems.length > FOCUS_TODO_LIMIT"
+                type="button"
+                class="list-expand"
+                :aria-expanded="focusTodosExpanded"
+                @click="focusTodosExpanded = !focusTodosExpanded"
+              >
+                {{ focusTodosExpanded ? '收起' : `查看全部 ${focusTodoItems.length} 项` }}
+              </button>
             </div>
 
             <div class="section quick-actions">
-              <div class="section-title">
-                快捷办理
-                <span v-if="focus.displayName" class="section-sub">
-                  针对 {{ focus.displayName }}
-                  <template v-if="serviceFlowLabel"> · {{ serviceFlowLabel }}</template>
-                </span>
-              </div>
+              <div class="section-title">快捷办理</div>
               <div class="quick-grid">
                 <button
                   v-for="qa in stageQuickActions"
                   :key="qa.key"
                   type="button"
                   class="quick-tile"
-                  :class="{ primary: qa.primary }"
                   :title="qa.label"
                   @click="qa.run()"
                 >
                   <span class="quick-ico" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                       <path :d="quickActionIconPath(qa.icon)" />
                     </svg>
                   </span>
@@ -10566,35 +11409,65 @@ onUnmounted(() => {
           <p class="inbox-hint">点左侧名单可进入单个患者</p>
         </div>
 
-        <div v-else-if="draftInbox.length" v-loading="draftInboxLoading" class="focus-body inbox-body">
-          <div class="section compact">
-            <div class="section-title">
-              待我确认
-              <span class="count">{{ draftInbox.length }} 项</span>
-            </div>
-            <div class="draft-list">
-              <button
-                v-for="item in draftInbox"
-                :key="item.taskId"
-                type="button"
-                class="draft-item draft"
-                :class="{ report: item.kind === 'REPORT', plan: item.kind === 'CARE_PLAN' }"
-                :title="`${item.displayName} · ${item.taskTypeLabel}${item.summary ? ' · ' + item.summary : ''}`"
-                @click="openInboxItem(item)"
-              >
-                <span class="draft-body">
-                  <span class="draft-title">{{ item.displayName }} · {{ item.taskTypeLabel }}</span>
-                  <span class="draft-meta">
-                    {{ item.summary || '待处理' }}
-                    <template v-if="inboxDueLabel(item)"> · {{ inboxDueLabel(item) }}</template>
+        <template v-else-if="showDraftInbox">
+          <div v-if="inboxGroups.length > 1" class="inbox-filters" role="tablist" aria-label="待确认类型">
+            <button
+              type="button"
+              role="tab"
+              class="inbox-filter"
+              :class="{ active: inboxFilter === 'ALL' }"
+              :aria-selected="inboxFilter === 'ALL'"
+              @click="setInboxFilter('ALL')"
+            >
+              全部
+            </button>
+            <button
+              v-for="g in inboxGroups"
+              :key="g.key"
+              type="button"
+              role="tab"
+              class="inbox-filter"
+              :class="{ active: inboxFilter === g.key }"
+              :aria-selected="inboxFilter === g.key"
+              @click="setInboxFilter(g.key)"
+            >
+              {{ g.label }}
+            </button>
+          </div>
+          <div ref="inboxBodyRef" v-loading="draftInboxLoading" class="focus-body focus-panel inbox-panel">
+            <div v-for="g in visibleInboxGroups" :key="g.key" class="section">
+              <div class="section-title">
+                {{ g.label }}
+                <span v-if="inboxFilter !== 'ALL'" class="count">{{ g.items.length }} 项</span>
+              </div>
+              <div class="draft-list">
+                <button
+                  v-for="item in g.shown"
+                  :key="item.taskId"
+                  type="button"
+                  class="draft-item"
+                  :title="`${item.displayName} · ${item.taskTypeLabel}${item.summary ? ' · ' + item.summary : ''}${inboxDueLabel(item) ? ' · ' + inboxDueLabel(item) : ''}`"
+                  @click="openInboxItem(item)"
+                >
+                  <span class="draft-body">
+                    <span class="draft-title">{{ item.displayName }}</span>
+                    <span class="draft-meta inbox-meta">
+                      <span class="inbox-summary">{{ inboxSummary(item) }}</span>
+                      <template v-if="inboxDue(item)">
+                        <span class="inbox-sep" aria-hidden="true">·</span>
+                        <span class="inbox-due" :class="{ overdue: item.overdue }">{{ inboxDue(item) }}</span>
+                      </template>
+                    </span>
                   </span>
-                </span>
-                <span class="draft-cta">{{ shortDraftCta(item.actionLabel) }}</span>
+                  <span class="draft-cta">{{ shortDraftCta(item.actionLabel) }}</span>
+                </button>
+              </div>
+              <button v-if="g.more" type="button" class="list-expand" @click="expandInboxGroup(g.key)">
+                {{ inboxExpanded ? '收起' : '查看全部' }}
               </button>
             </div>
           </div>
-          <p class="inbox-hint">点左侧名单可切换到单个患者</p>
-        </div>
+        </template>
 
         <div v-else class="right-empty">
           <div class="empty-ico">
@@ -10606,6 +11479,7 @@ onUnmounted(() => {
           <p>点左侧优先对象查看详情</p>
         </div>
       </aside>
+      </template>
     </div>
 
     <!-- 小屏唤醒右栏焦点 / 助手浮层 -->
@@ -10672,7 +11546,20 @@ onUnmounted(() => {
       @open-intake="onSheetOpenIntake"
       @intake-submitted="onIntakeSubmitted"
       @open-intake-detail="openIntakeDetail"
-    />
+    >
+      <template #header-actions>
+        <el-button
+          v-if="sheetMode === 'assessments' && sheetAssessmentTask"
+          type="primary"
+          size="small"
+          :loading="assessmentAckBusy"
+          :title="sheetAssessmentTask.summary || undefined"
+          @click="ackSheetAssessment"
+        >
+          已核对，完成评估升级
+        </el-button>
+      </template>
+    </CockpitPatientSheet>
 
     <el-drawer
       v-model="intakeDetailOpen"
@@ -10745,6 +11632,7 @@ onUnmounted(() => {
     <CreateCareTeamDrawer
       v-model="createCareTeamOpen"
       :preset-name="createCareTeamPresetName"
+      :submit-label="needsPrimaryTeam ? (unassignedGuideCount > 0 ? '创建并认领患者' : '创建并新建患者') : '创建健管组'"
       @created="onCareTeamCreated"
     />
 
@@ -10758,18 +11646,6 @@ onUnmounted(() => {
       @phase="(p) => (createArchivePhase = p)"
       @archived="onArchivePendingAssign"
       @created="onArchiveCreatedFromDrawer"
-    />
-
-    <UnassignedAssignDrawer
-      v-model="unassignedWorkbenchOpen"
-      :patients="unassignedWorkbenchPatients"
-      @assigned="onUnassignedBatchAssigned"
-      @create-team="
-        () => {
-          unassignedWorkbenchOpen = false
-          createCareTeamOpen = true
-        }
-      "
     />
 
     <IntakeBatchSendDialog
@@ -10829,10 +11705,70 @@ onUnmounted(() => {
 .cockpit--zero-team .right-assist-fab,
 body:has(.cockpit--zero-team) .agent-fab,
 body:has(.cockpit--zero-team) .agent-fab-glow,
-body:has(.cockpit--zero-team) .agent-fab-ring {
+body:has(.cockpit--zero-team) .agent-fab-ring,
+body:has(.cockpit--zero-team) .agent-fab-face {
   display: none !important;
   visibility: hidden !important;
+  opacity: 0 !important;
   pointer-events: none !important;
+  transform: none !important;
+}
+
+.wb-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 8px 0 16px;
+}
+
+.wb-thread .msg-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+}
+
+.wb-thread .msg-row.assistant {
+  max-width: min(820px, 94%);
+}
+
+.wb-thread .msg-row.user {
+  max-width: min(640px, 80%);
+}
+
+.wb-thread .bubble.assistant {
+  border: 1px solid #e6ecf4;
+  border-radius: 4px 12px 12px 12px;
+  background: #fff;
+}
+
+.wb-thread .bubble.user {
+  border-radius: 12px 4px 12px 12px;
+  background: #1677ff;
+}
+
+.wb-thread .bubble.assistant .md-body {
+  font-size: 14px;
+}
+
+.wb-thread .bubble.assistant .bubble-actions {
+  margin-top: 12px;
+}
+
+.wb-thread .action-chip.primary {
+  background: #1677ff;
+  border-color: #1677ff;
+}
+
+.wb-thread-empty {
+  margin: 48px 0;
+  text-align: center;
+  font-size: 13px;
+  color: #6b7280;
+}
+
+.wb-name-hint {
+  margin: 0 0 8px;
+  box-sizing: border-box;
 }
 
 .cockpit-boot {
@@ -10880,51 +11816,121 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   width: 100%;
   max-width: none;
   margin: 0;
-  flex: 1 1 auto;
-  min-height: calc(100vh - 52px);
-  height: 100%;
-  padding: 22px 32px 22px;
+  flex: 1 0 auto;
+  min-height: 100%;
+  height: auto;
+  padding: 14px 28px 16px;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 12px;
 }
 
 .zt-welcome {
   flex-shrink: 0;
-  margin-bottom: 2px;
+  margin-bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 20px;
+}
+
+.zt-welcome-copy {
+  min-width: 0;
+}
+
+.zt-welcome-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.zt-welcome-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 38px;
+  padding: 0 18px;
+  border: 1px solid #d6e2f3;
+  border-radius: 10px;
+  background: #fff;
+  color: #0f172a;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.zt-welcome-btn:hover {
+  border-color: #93c5fd;
+  background: #f5f9ff;
+}
+
+.zt-welcome-btn.is-primary {
+  border-color: #1466e0;
+  background: #1466e0;
+  color: #fff;
+  box-shadow: 0 6px 14px rgba(22, 119, 255, 0.22);
+}
+
+.zt-welcome-btn.is-primary:hover {
+  border-color: #1d4ed8;
+  background: #1d4ed8;
+}
+
+.zt-welcome-btn:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 2px;
 }
 
 .zt-welcome h1 {
   margin: 0;
-  font-size: 30px;
-  font-weight: 700;
+  font-size: 28px;
+  font-weight: 800;
   letter-spacing: -0.03em;
-  color: #0b1220;
+  color: #0f172a;
   line-height: 1.2;
 }
 
 .zt-welcome p {
-  margin: 8px 0 0;
+  margin: 6px 0 0;
   font-size: 14px;
   color: #64748b;
-  line-height: 1.55;
+  line-height: 1.5;
 }
 
 .zt-main-grid {
+  --zt-tip-reserve: 52px;
   display: grid;
-  /* 笔记本（<1440）：单列，协作卡吃满宽避免蓝绿列内折行 */
+  /* 笔记本（<1440）：单列；大屏主视觉与协作卡同高，贴近原型比例 */
   grid-template-columns: 1fr;
-  gap: 18px;
-  align-items: center;
+  gap: 14px;
+  align-items: start;
   flex: 1 1 auto;
   min-height: 0;
 }
 
-/* ≥1440 / 2xl 口径：左 7 · 右 5 星轨双栏 */
-@media (min-width: 1440px) {
+/* ≥1440：左主视觉更宽，右协作卡收窄，贴近设计稿比例 */
+@media (min-width: 1441px) {
+  .zt-page {
+    justify-content: center;
+    /* 欢迎语略上移，大屏垂直居中时顶部留白收一点 */
+    padding-bottom: 24px;
+  }
+
   .zt-main-grid {
-    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+    grid-template-columns: minmax(0, 1.42fr) minmax(520px, 0.92fr);
+    align-items: stretch;
+    flex: 0 0 auto;
+    /* 固定主区高度，避免能力演示切换时整页被重新垂直居中 */
+    height: 582px;
+    min-height: 582px;
   }
 }
 
@@ -10992,11 +11998,44 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
 .zt-orbit-glow {
   fill: rgba(191, 219, 254, 0.18);
   filter: blur(1.2px);
+  animation: zt-orbit-breathe 4.6s ease-in-out infinite;
+}
+
+@keyframes zt-orbit-breathe {
+  0%,
+  100% { opacity: 0.7; }
+  50% { opacity: 1; }
 }
 
 .zt-orbit-dash {
   opacity: 1;
   stroke: #7dd3fc;
+}
+
+.zt-orbit-spoke {
+  fill: none;
+  stroke: #93c5fd;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  opacity: 0.28;
+}
+
+.zt-orbit.has-cap-active .zt-orbit-dash {
+  opacity: 0.45;
+}
+
+.zt-orbit.has-cap-active .zt-orbit-glow {
+  fill: rgba(147, 197, 253, 0.32);
+}
+
+.zt-orbit.has-cap-active .zt-orbit-spoke {
+  opacity: 0.16;
+}
+
+.zt-orbit-spoke.is-active {
+  stroke: #1677ff;
+  stroke-width: 2.6;
+  opacity: 1;
 }
 
 .zt-visual-img {
@@ -11005,8 +12044,8 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   display: block;
   width: auto;
   height: auto;
-  max-width: min(420px, 78%);
-  max-height: 260px;
+  max-width: min(512px, 90%);
+  max-height: 322px;
   object-fit: contain;
   object-position: center;
   pointer-events: none;
@@ -11056,8 +12095,6 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   width: 100%;
   min-width: 0;
   pointer-events: auto;
-  will-change: transform;
-  animation: none;
 }
 
 .zt-cap--L1,
@@ -11073,13 +12110,32 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
 }
 
 /* —— ≥1440：星轨环绕高级态 —— */
-@media (min-width: 1440px) {
+@media (min-width: 1441px) {
+  .zt-visual {
+    position: relative;
+    height: auto;
+  }
+
+  .zt-orbit {
+    position: absolute;
+    inset: 0 8px;
+    width: auto;
+    height: auto;
+  }
+
+  .zt-orbit {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
   .zt-orbit-stage {
     display: block;
-    width: min(100%, 760px, calc((min(48vh, 480px)) * 16 / 10));
+    /* 大屏主视觉吃满左栏，高度与右侧协作卡对齐 */
+    height: 100%;
+    width: 100%;
     max-width: none;
-    margin: 0;
-    aspect-ratio: 16 / 10;
+    margin: 0 auto;
+    aspect-ratio: auto;
     gap: 0;
   }
 
@@ -11094,8 +12150,8 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
     position: absolute;
     left: 50%;
     top: 50%;
-    width: 58%;
-    height: 68%;
+    width: 68%;
+    height: 76%;
     transform: translate(-50%, -50%);
     border-radius: 50%;
     background: radial-gradient(
@@ -11119,20 +12175,24 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
     position: absolute;
     left: 50%;
     top: 50%;
-    max-width: 76%;
-    max-height: 90%;
-    transform: translate(-50%, -50%);
+    /* 效果图里人机主视觉更大，放大后仍保留轨道 */
+    width: auto;
+    height: auto;
+    max-width: 108%;
+    max-height: 108%;
+    transform: translate(-50%, -50%) scale(1.08);
+    /* 只柔化最外缘，避免把原图彩色飘带裁掉 */
     -webkit-mask-image: radial-gradient(
-      ellipse 80% 76% at 50% 48%,
-      #000 42%,
-      rgba(0, 0, 0, 0.9) 60%,
-      transparent 80%
+      ellipse 96% 94% at 50% 50%,
+      #000 82%,
+      rgba(0, 0, 0, 0.92) 92%,
+      transparent 100%
     );
     mask-image: radial-gradient(
-      ellipse 80% 76% at 50% 48%,
-      #000 42%,
-      rgba(0, 0, 0, 0.9) 60%,
-      transparent 80%
+      ellipse 96% 94% at 50% 50%,
+      #000 82%,
+      rgba(0, 0, 0, 0.92) 92%,
+      transparent 100%
     );
   }
 
@@ -11152,16 +12212,59 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
 
   .zt-cap {
     position: absolute;
-    width: 34%;
-    animation: zt-cap-float 3.8s ease-in-out infinite;
+    width: max-content;
+    max-width: 292px;
+    animation: zt-cap-float 3.2s ease-in-out infinite;
+    will-change: transform;
   }
 
-  .zt-cap--L1 { left: 0%; top: 5%; }
-  .zt-cap--L2 { left: -3.5%; top: 39%; }
-  .zt-cap--L3 { left: 0.5%; bottom: 5%; }
-  .zt-cap--R1 { right: 0%; top: 5%; }
-  .zt-cap--R2 { right: -3.5%; top: 39%; }
-  .zt-cap--R3 { right: 0.5%; bottom: 5%; }
+  /* 胶囊往主视觉中间收一点，文案保持原样 */
+  .zt-cap--L1 { left: 10%; top: 11%; }
+  .zt-cap--L2 { left: 4.5%; top: 41%; }
+  .zt-cap--L3 { left: 10%; bottom: 11%; }
+  .zt-cap--R1 { right: 10%; top: 11%; }
+  .zt-cap--R2 { right: 4.5%; top: 41%; }
+  .zt-cap--R3 { right: 10%; bottom: 11%; }
+
+  .zt-cap-btn {
+    gap: 8px;
+    padding: 7px 12px 7px 8px;
+    min-height: 50px;
+  }
+
+  .zt-cap-ico {
+    width: 30px;
+    height: 30px;
+  }
+
+  .zt-cap-copy strong {
+    font-size: 13px;
+  }
+
+  .zt-cap-copy em {
+    font-size: 11px;
+  }
+}
+
+/* 1440–1679 左栏较窄，胶囊略放宽，避免原本文案被挤成多行 */
+@media (min-width: 1441px) and (max-width: 1679px) {
+  .zt-cap {
+    width: max-content;
+    max-width: 248px;
+  }
+
+  .zt-cap--L1 { left: 1.5%; }
+  .zt-cap--L2 { left: 0.5%; }
+  .zt-cap--L3 { left: 1.5%; }
+  .zt-cap--R1 { right: 1.5%; }
+  .zt-cap--R2 { right: 0.5%; }
+  .zt-cap--R3 { right: 1.5%; }
+
+  .zt-visual-img {
+    max-width: 68%;
+    max-height: 78%;
+    transform: translate(-50%, -50%) scale(1);
+  }
 }
 
 .zt-cap--step-1 { animation-delay: 0s; }
@@ -11177,8 +12280,13 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
     transform: translate3d(0, 0, 0);
   }
   50% {
-    transform: translate3d(0, -2px, 0);
+    transform: translate3d(0, -8px, 0);
   }
+}
+
+.zt-cap:hover,
+.zt-cap.is-active {
+  animation-play-state: paused;
 }
 
 .zt-cap-btn {
@@ -11187,73 +12295,74 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   box-sizing: border-box;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 7px 14px 7px 6px;
+  gap: 8px;
+  padding: 8px 12px 8px 10px;
   border-radius: 999px;
-  border: 1px solid rgba(226, 232, 240, 0.95);
-  background: #fff;
-  box-shadow: var(--zt-cap-shadow);
+  border: 1px solid #d7e6f8;
+  background: rgba(255, 255, 255, 0.98);
+  box-shadow: 0 8px 20px rgba(37, 99, 235, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
   cursor: pointer;
   text-align: left;
-  transform: scale(1);
-  transform-origin: center center;
-  will-change: transform, box-shadow, border-color, opacity;
+  min-height: 54px;
+  transform: translateY(0);
+  will-change: transform, box-shadow, border-color, background, opacity;
   transition:
     border-color 0.22s ease,
     box-shadow 0.22s ease,
-    transform 0.22s ease,
-    background 0.22s ease,
     opacity 0.22s ease;
 }
 
-.zt-cap:hover,
-.zt-cap.is-active {
-  animation-play-state: paused;
-}
 
 .zt-cap:hover .zt-cap-btn {
-  transform: scale(1.035);
-  border-color: #93c5fd;
-  box-shadow: 0 14px 32px rgba(37, 99, 235, 0.14), 0 4px 10px rgba(15, 23, 42, 0.05);
+  transform: translateY(-1px);
+  border-color: #3b82f6;
+  background: #fff;
+  box-shadow: 0 12px 26px rgba(37, 99, 235, 0.16), 0 4px 10px rgba(15, 23, 42, 0.06);
 }
 
 .zt-cap.is-active .zt-cap-btn {
-  transform: scale(1.03);
-  border-color: #60a5fa;
+  transform: translateY(0);
+  border-color: #1677ff;
+  background: #fff;
   box-shadow:
-    0 0 0 3px rgba(22, 119, 255, 0.12),
-    0 14px 32px rgba(37, 99, 235, 0.12);
+    0 0 0 3px rgba(22, 119, 255, 0.16),
+    0 10px 22px rgba(37, 99, 235, 0.14);
 }
 
-.zt-orbit.has-cap-active .zt-cap:not(.is-active) .zt-cap-btn {
-  opacity: 0.7;
+.zt-cap-btn {
+  position: relative;
 }
 
-.zt-orbit.has-cap-active .zt-cap:not(.is-active):hover .zt-cap-btn {
-  opacity: 1;
+.zt-cap-go {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  background: #eef5ff;
+  color: #1677ff;
+  line-height: 0;
+}
+
+@media (min-width: 1441px) and (max-width: 1679px) {
+  .zt-cap.is-active .zt-cap-go {
+    display: none;
+  }
 }
 
 /* 3D 圆形底座图标：对齐 preview-capsules */
 .zt-cap-ico {
-  width: 40px;
-  height: 40px;
-  border-radius: 999px;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
   display: grid;
   place-items: center;
   flex-shrink: 0;
   overflow: visible;
-  background: transparent;
+  background: #eef5ff;
+  color: #1677ff;
   line-height: 0;
-}
-
-.zt-cap-ico img {
-  width: 40px;
-  height: 40px;
-  display: block;
-  object-fit: contain;
-  pointer-events: none;
-  user-select: none;
-  filter: drop-shadow(0 2px 4px rgba(37, 99, 235, 0.12));
 }
 
 .zt-cap-copy {
@@ -11261,39 +12370,67 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   flex: 1 1 auto;
   flex-direction: column;
   gap: 2px;
-  min-width: 0;
+  min-width: max-content;
   padding-right: 2px;
 }
 
 .zt-cap-copy strong {
   font-size: 14px;
   font-weight: 700;
-  color: #0f172a;
+  color: #1e293b;
   line-height: 1.28;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
 }
 
 .zt-cap-copy em {
   font-style: normal;
+  margin-top: 2px;
   font-size: 12px;
   color: #64748b;
   line-height: 1.35;
-  white-space: nowrap;
+  white-space: normal;
+}
+
+@media (min-width: 1441px) {
+  .zt-cap-copy strong,
+  .zt-cap-copy em {
+    white-space: nowrap;
+  }
+}
+
+@media (min-width: 1441px) and (max-width: 1679px) {
+  .zt-cap-copy strong,
+  .zt-cap-copy em {
+    font-size: 12px;
+  }
+
+  .zt-step strong,
+  .zt-step em {
+    white-space: nowrap;
+  }
+}
+
+.zt-cap-tip-slot {
+  flex-shrink: 0;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .zt-cap-tip {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: baseline;
   justify-content: center;
   gap: 6px 8px;
   width: fit-content;
-  max-width: 36rem;
-  margin: 0 auto;
+  max-width: min(36rem, 100%);
+  margin: 0;
   padding: 8px 16px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.94);
@@ -11304,12 +12441,16 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   line-height: 1.45;
   flex-shrink: 0;
   text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .zt-cap-tip strong {
   color: var(--zt-primary);
   font-size: 12px;
   font-weight: 700;
+  flex-shrink: 0;
 }
 
 .zt-cap-tip strong::after {
@@ -11319,107 +12460,226 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   font-weight: 500;
 }
 
+.zt-cap-tip span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .zt-pair-col-wrap {
   min-width: 0;
   width: 100%;
-  align-self: center;
+  align-self: stretch;
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  justify-content: stretch;
   align-items: stretch;
-  /* 协作卡高度与左舞台视觉协调，不随过高舞台被拉成扁长条 */
-  height: auto;
-  max-height: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+@media (min-width: 1441px) {
+  .zt-pair-col-wrap {
+    /* 卡片按内容收住；在主视觉高度内垂直居中，避免下方留一整块空洞 */
+    align-self: stretch;
+    justify-content: center;
+    height: 100%;
+  }
+
+  .zt-pair-col-wrap.is-demo {
+    justify-content: stretch;
+    align-self: stretch;
+    height: 100%;
+  }
+
+  .zt-pair-col-wrap.is-demo :deep(.zt-work-card) {
+    flex: 1 1 auto;
+    height: 100%;
+    max-height: 100%;
+  }
 }
 
 .zt-pair-card {
   height: auto;
-  min-height: min(100%, 420px);
-  flex: 0 1 auto;
-  background: #fff;
+  min-height: 0;
+  flex: 0 0 auto;
+  background: rgba(255, 255, 255, 0.96);
   border: 1px solid #e8eef8;
-  border-radius: var(--zt-card-radius);
-  padding: 18px 16px 14px;
+  border-radius: 16px;
+  padding: 16px 16px 14px;
   box-shadow: var(--zt-card-shadow);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  justify-content: flex-start;
+  gap: 0;
   min-width: 0;
   width: 100%;
   box-sizing: border-box;
 }
 
+@media (min-width: 1441px) {
+  .zt-pair-card {
+    padding: 20px 18px 16px;
+  }
+
+  .zt-pair-head h2 {
+    font-size: 20px;
+  }
+
+  .zt-pair-head p {
+    font-size: 14px;
+  }
+
+  .zt-pair-col {
+    padding: 18px 14px 16px;
+  }
+
+  .zt-pair-col h3 {
+    font-size: 14px;
+  }
+
+  .zt-pair-col-head {
+    margin-bottom: 16px;
+  }
+
+  .zt-pair-value {
+    padding: 12px 14px;
+  }
+
+  .zt-pair-value-title strong {
+    font-size: 14px;
+  }
+}
+
 .zt-pair-head {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
+  gap: 10px;
   flex-shrink: 0;
 }
 
 .zt-star {
-  width: 26px;
-  height: 26px;
+  width: 32px;
+  height: 32px;
   border-radius: 999px;
   display: grid;
   place-items: center;
   flex-shrink: 0;
   background: var(--zt-primary-soft);
   color: var(--zt-primary);
-  font-size: 12px;
-  margin-top: 1px;
+  font-size: 14px;
+  margin-top: 2px;
 }
 
 .zt-pair-head h2 {
   margin: 0;
-  font-size: 17px;
-  font-weight: 700;
-  color: var(--zt-ink);
+  font-size: 18px;
+  font-weight: 800;
+  color: #0f172a;
   line-height: 1.3;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
 }
 
 .zt-pair-head p {
   margin: 4px 0 0;
   font-size: 13px;
-  color: var(--zt-mute);
-  line-height: 1.4;
+  color: #64748b;
+  line-height: 1.45;
 }
 
 .zt-pair-body {
   display: grid;
-  grid-template-columns: 1fr 28px 1fr;
+  grid-template-columns: minmax(0, 1fr) 28px minmax(0, 1fr);
   gap: 8px;
   align-items: stretch;
-  flex: 1 1 auto;
+  flex: 0 0 auto;
+  margin: 14px 0 12px;
   min-height: 0;
 }
 
 .zt-pair-col {
   border-radius: 12px;
-  padding: 16px 14px 14px;
+  padding: 14px 12px;
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  justify-content: center;
-  height: 100%;
+  justify-content: flex-start;
+  height: auto;
   box-sizing: border-box;
+  border: 1px solid transparent;
 }
 
 .zt-pair-col--ai {
-  background: var(--zt-primary-soft);
+  background: #eef5ff;
+  border-color: #dbeafe;
 }
 
 .zt-pair-col--pro {
-  background: var(--zt-green-soft);
+  background: #eaf8f1;
+  border-color: #ccebd9;
+}
+
+.zt-pair-col-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.zt-pair-badge {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 800;
+  color: #fff;
+  margin-top: 1px;
+}
+
+.zt-pair-badge--ai {
+  background: #1677ff;
+}
+
+.zt-pair-badge--pro {
+  background: #0d9488;
 }
 
 .zt-pair-col h3 {
-  margin: 0 0 10px;
+  margin: 0;
   font-size: 13px;
-  font-weight: 700;
-  color: var(--zt-ink);
+  font-weight: 800;
   line-height: 1.35;
-  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.zt-pair-col--ai h3 {
+  color: #1e3a8a;
+}
+
+.zt-pair-col--pro h3 {
+  color: #115e59;
+}
+
+.zt-pair-col-head em {
+  display: block;
+  margin-top: 4px;
+  font-style: normal;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #64748b;
+}
+
+.zt-pair-col--ai .zt-pair-col-head em {
+  color: #3b82f6;
+}
+
+.zt-pair-col--pro .zt-pair-col-head em {
+  color: #14b8a6;
 }
 
 .zt-pair-col ul {
@@ -11429,8 +12689,8 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
-  gap: 11px;
-  flex: 0 1 auto;
+  gap: 10px;
+  flex: 0 0 auto;
   min-height: 0;
 }
 
@@ -11438,7 +12698,8 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   position: relative;
   padding-left: 20px;
   font-size: 13px;
-  line-height: 1.45;
+  font-weight: 500;
+  line-height: 1.55;
   color: #334155;
 }
 
@@ -11446,7 +12707,7 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   content: '✓';
   position: absolute;
   left: 0;
-  top: 0.08em;
+  top: 0.28em;
   width: 14px;
   height: 14px;
   border-radius: 999px;
@@ -11458,49 +12719,153 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   color: #fff;
 }
 
-.zt-pair-col--ai li::before {
-  background: #1677ff;
-}
-
+.zt-pair-col--ai li::before,
 .zt-pair-col--pro li::before {
-  background: #16a34a;
+  background: #10b981;
 }
 
 .zt-pair-plus {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #60a5fa;
-  font-size: 28px;
+  color: #1677ff;
+  font-size: 26px;
   font-weight: 700;
   line-height: 1;
   letter-spacing: -0.04em;
   align-self: center;
 }
 
-.zt-pair-banner {
+/* 底部最终价值压轴区 */
+.zt-pair-value {
   flex-shrink: 0;
-  border-radius: 10px;
+  margin-top: 0;
+  border-radius: 12px;
   padding: 10px 12px;
   text-align: center;
-  font-size: 12px;
+  border: 1px solid rgba(191, 219, 254, 0.85);
+  background: linear-gradient(
+    90deg,
+    rgba(37, 99, 235, 0.08) 0%,
+    rgba(99, 102, 241, 0.08) 50%,
+    rgba(20, 184, 166, 0.1) 100%
+  );
+}
+
+.zt-pair-value-title {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.zt-pair-value-title span {
+  font-size: 18px;
+  line-height: 1;
+}
+
+.zt-pair-value-title strong {
+  font-size: 13px;
   font-weight: 600;
-  color: #92400e;
-  background: linear-gradient(90deg, #fffbeb 0%, #fef3c7 55%, #fde68a 100%);
+  color: #0f172a;
+  letter-spacing: -0.01em;
+  line-height: 1.5;
+}
+
+.zt-pair-pillars {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.zt-pair-pillar {
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid #fff;
+  border-radius: 12px;
+  padding: 8px 10px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  min-width: 0;
+}
+
+.zt-pair-pillar strong {
+  display: block;
+  font-size: 12px;
+  font-weight: 700;
+  color: #0f172a;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.zt-pair-pillar em {
+  display: block;
+  margin-top: 2px;
+  font-style: normal;
+  font-size: 11px;
+  color: #64748b;
   line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (min-width: 1441px) {
+  .zt-pair-col ul {
+    justify-content: flex-start;
+    gap: 10px;
+  }
+
+  .zt-pair-col li {
+    display: block;
+    min-height: 0;
+    font-size: 13px;
+    line-height: 1.5;
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+
+  .zt-pair-col li::before {
+    top: 0.22em;
+    transform: none;
+  }
+
+  .zt-pair-plus {
+    align-self: center;
+  }
+
+  .zt-pair-value-title strong {
+    font-size: 14px;
+  }
 }
 
 .zt-action-grid {
   display: grid;
   grid-template-columns: 1fr;
-  gap: 18px;
+  gap: 14px;
   flex: 0 0 auto;
   align-items: stretch;
+  overflow: visible;
+  margin-top: 0;
 }
 
-@media (min-width: 1440px) {
+@media (min-width: 1441px) {
   .zt-action-grid {
-    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+    /* 设计稿：对话卡比上方演示卡窄，右边缘对齐；左侧步骤卡吃掉让出的宽度 */
+    grid-template-columns: minmax(0, 1fr) minmax(476px, calc((100% - 14px) * 0.92 / 2.34 * 372 / 406));
+    min-height: 202px;
+    flex-shrink: 0;
+  }
+
+  .zt-quick-card,
+  .zt-talk-card {
+    min-height: 202px;
+  }
+
+  .zt-talk-chips {
+    flex-wrap: wrap;
   }
 }
 
@@ -11509,20 +12874,29 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   background: #fff;
   border: 1px solid #e8eef7;
   border-radius: var(--zt-card-radius);
-  padding: 18px 18px 16px;
   box-shadow: var(--zt-card-shadow);
+  height: 100%;
+  box-sizing: border-box;
 }
 
 .zt-quick-card {
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 14px 16px 12px;
+  overflow: visible;
 }
 
 .zt-talk-card {
   display: flex;
   flex-direction: column;
+  justify-content: space-between;
   min-width: 0;
-  gap: 10px;
-  height: auto;
+  gap: 8px;
+  padding: 12px 14px 12px;
+  background: #f8fbff;
+  border-color: #e8eef8;
+  box-shadow: none;
 }
 
 .zt-quick-title {
@@ -11530,6 +12904,7 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   align-items: center;
   gap: 8px;
   min-width: 0;
+  flex-shrink: 0;
 }
 
 .zt-rocket {
@@ -11549,10 +12924,11 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
 
 .zt-quick-row {
   display: flex;
-  align-items: stretch;
+  align-items: center;
   gap: 10px;
-  margin-top: 14px;
-  /* 笔记本小屏可换行；≥1024（lg）单行 */
+  /* 标题与步骤：紧凑 mt-6，并给顶部圆标留出压边空间 */
+  margin-top: 12px;
+  padding-top: 0;
   flex-wrap: wrap;
   min-width: 0;
 }
@@ -11563,78 +12939,153 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   }
 }
 
+/* 立体步骤卡：顶部压边数字圆标 + 垂直居中文案 */
 .zt-step {
+  position: relative;
   display: flex;
-  align-items: center;
-  gap: 10px;
   flex: 1 1 0;
   min-width: 0;
-  padding: 14px 14px;
-  border-radius: 12px;
-  background: #f8fafc;
-  border: 1px solid #e8eef5;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 16px 10px 10px;
+  border-radius: 14px;
+  box-sizing: border-box;
 }
 
 .zt-step.is-current {
-  background: var(--zt-primary-soft);
-  border-color: #cfe0ff;
+  background: #eef5ff;
+  border: 2px solid #1677ff;
+  box-shadow: 0 8px 20px rgba(22, 119, 255, 0.12);
 }
 
 .zt-step.is-pending {
-  opacity: 1;
+  background: linear-gradient(180deg, #f8fafc 0%, rgba(241, 245, 249, 0.6) 100%);
+  border: 1px solid rgba(226, 232, 240, 0.8);
 }
 
 .zt-step-n {
-  width: 28px;
-  height: 28px;
+  position: absolute;
+  top: -11px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  width: 22px;
+  height: 22px;
+  margin-bottom: 0;
   border-radius: 999px;
   display: grid;
   place-items: center;
-  flex-shrink: 0;
-  background: var(--zt-primary);
-  color: #fff;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 700;
+  line-height: 1;
+}
+
+.zt-step.is-current .zt-step-n {
+  color: #fff;
+  background: #1d4ed8;
+  box-shadow: 0 4px 10px rgba(59, 130, 246, 0.3);
+  border: none;
 }
 
 .zt-step.is-pending .zt-step-n {
+  color: #475569;
   background: #e2e8f0;
-  color: #64748b;
+  border: 2px solid #fff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 
 .zt-step strong {
   display: block;
   font-size: 13px;
   font-weight: 700;
-  color: var(--zt-ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.35;
+  white-space: normal;
+  max-width: 100%;
+}
+
+.zt-step.is-current strong {
+  color: #0f172a;
+}
+
+.zt-step.is-pending strong {
+  color: #334155;
 }
 
 .zt-step em {
   display: block;
-  margin-top: 2px;
+  margin-top: 4px; /* mt-1 */
   font-style: normal;
+  font-size: 12px; /* text-xs */
+  line-height: 1.35;
+  white-space: normal;
+  overflow: visible;
+  max-width: 100%;
+}
+
+@media (min-width: 1441px) and (max-width: 1679px) {
+  .zt-step strong,
+  .zt-step em {
+    white-space: nowrap;
+    font-size: 12px;
+  }
+}
+
+.zt-quick-next {
+  margin: 8px 0 0;
   font-size: 12px;
-  color: var(--zt-mute);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.45;
+  color: #64748b;
+  text-align: center;
+}
+
+.zt-step.is-current em {
+  color: #64748b;
+}
+
+.zt-step.is-pending em {
+  color: #64748b;
 }
 
 .zt-step-arrow {
-  color: #cbd5e1;
+  color: #60a5fa;
   flex-shrink: 0;
   align-self: center;
-  font-size: 15px;
+  margin-top: -4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+  animation: zt-step-arrow-nudge 1.5s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.zt-quick-row .zt-step-arrow:nth-child(4) {
+  animation-delay: 0.35s;
+}
+
+.zt-step-arrow svg {
+  display: block;
+}
+
+@keyframes zt-step-arrow-nudge {
+  0%,
+  100% {
+    transform: translateX(0);
+    opacity: 0.42;
+  }
+  50% {
+    transform: translateX(6px);
+    opacity: 1;
+  }
 }
 
 .zt-quick-cta {
   flex-shrink: 0;
   align-self: center;
-  height: 46px;
-  padding: 0 24px;
+  height: 44px;
+  padding: 0 22px;
   border: none;
   border-radius: 999px;
   cursor: pointer;
@@ -11642,12 +13093,23 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   color: #fff;
   font-size: 14px;
   font-weight: 600;
-  background: var(--zt-primary);
-  box-shadow: 0 8px 20px rgba(22, 119, 255, 0.28);
+  background: #1677ff;
+  box-shadow: 0 10px 24px rgba(37, 99, 235, 0.25);
+  transition:
+    transform 0.15s ease,
+    box-shadow 0.15s ease,
+    background 0.15s ease;
 }
 
 .zt-quick-cta:hover {
-  background: #0958d9;
+  background: #1d4ed8;
+  transform: translateY(-1px);
+  box-shadow: 0 12px 28px rgba(37, 99, 235, 0.32);
+}
+
+.zt-quick-cta:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 3px;
 }
 
 .zt-talk-head {
@@ -11655,6 +13117,7 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  flex-wrap: wrap;
 }
 
 .zt-talk-who {
@@ -11662,9 +13125,13 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   align-items: center;
   gap: 8px;
   min-width: 0;
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--zt-ink);
+  font-size: 14px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.zt-talk-who span {
+  min-width: 0;
 }
 
 .zt-talk-who img {
@@ -11678,32 +13145,116 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
 
 .zt-talk-live {
   flex-shrink: 0;
-  font-style: normal;
-  font-size: 11px;
-  font-weight: 700;
-  color: #059669;
-  background: #ecfdf5;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border: 1px solid #bfe8d6;
   border-radius: 999px;
-  padding: 4px 10px;
+  background: #ecfdf5;
+  color: #047857;
+  font-style: normal;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
 }
 
-.zt-talk-hint {
+.zt-talk-live::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #10b981;
+}
+
+.zt-talk-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.zt-talk-chip {
+  border: 1px solid #dbeafe;
+  background: #f8fbff;
+  color: #1e40af;
+  border-radius: 999px;
+  padding: 4px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease,
+    transform 0.15s ease;
+}
+
+.zt-talk-chip:hover {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  transform: translateY(-1px);
+}
+
+.zt-talk-chip:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 2px;
+}
+
+.zt-talk-greet {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.zt-talk-greet p {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: 100%;
   margin: 0;
+  padding: 8px 12px;
+  box-sizing: border-box;
+  border: 1px solid #e3edfa;
+  border-radius: 4px 12px 12px 12px;
+  background: #fff;
+  color: #475569;
   font-size: 13px;
-  color: var(--zt-mute);
   line-height: 1.5;
+  text-wrap: balance;
+}
+
+.zt-talk-greet svg {
+  flex-shrink: 0;
+  margin-top: 3px;
+  color: var(--zt-primary);
 }
 
 .zt-talk-input {
+  flex-shrink: 0;
   height: 48px;
-  padding: 0 8px 0 16px;
-  border-radius: 14px;
-  border: 1px solid #d9e3f2;
-  background: #f8fafc;
+  padding: 0 6px 0 16px;
+  border-radius: 999px;
+  border: 1.5px solid #bfdbfe;
+  background: #fff;
   display: flex;
   align-items: center;
   gap: 8px;
   margin-top: auto;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition:
+    border-color 0.18s ease,
+    box-shadow 0.18s ease;
+}
+
+.zt-talk-input:hover {
+  border-color: #93c5fd;
+}
+
+.zt-talk-input:focus-within {
+  border-color: #1677ff;
+  box-shadow: 0 0 0 3px rgba(22, 119, 255, 0.12);
 }
 
 .zt-talk-input input {
@@ -11713,51 +13264,179 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   border: none;
   outline: none;
   background: transparent;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--zt-ink);
 }
 
 .zt-talk-input input::placeholder {
-  color: #94a3b8;
+  color: #64748b;
 }
 
 .zt-talk-input button {
   flex-shrink: 0;
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
   border: none;
   border-radius: 999px;
   background: var(--zt-primary);
   color: #fff;
-  opacity: 0.9;
   cursor: pointer;
-  font-size: 14px;
+  font-size: 15px;
   display: grid;
   place-items: center;
 }
 
 .zt-talk-input button:hover {
-  opacity: 1;
+  background: #1d4ed8;
+}
+
+.zt-talk-input button:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .zt-cap,
-  .zt-orbit-hero::before {
+  .zt-cap-btn,
+  .zt-cap:hover,
+  .zt-cap.is-active,
+  .zt-orbit-hero::before,
+  .zt-step-arrow,
+  .zt-work-fade,
+  .zt-orbit-spoke,
+  .zt-orbit-glow {
     animation: none !important;
+    transition: none !important;
     will-change: auto;
   }
 }
 
+/* 大屏但偏矮：收紧协作清单与底栏，避免清单压住页脚、输入框被裁切 */
+@media (min-width: 1441px) and (max-height: 980px) {
+  .zt-page {
+    padding: 10px 22px 12px;
+    gap: 8px;
+  }
+
+  .zt-welcome h1 {
+    font-size: 24px;
+  }
+
+  .zt-welcome p {
+    margin-top: 4px;
+    font-size: 13px;
+  }
+
+  .zt-main-grid {
+    height: 526px;
+    min-height: 526px;
+    max-height: none;
+  }
+
+  .zt-pair-card,
+  .zt-work-card {
+    padding: 14px 12px 12px;
+  }
+
+  .zt-work-card {
+    gap: 6px;
+    padding: 12px 12px 10px;
+  }
+
+  .zt-pair-head h2 {
+    font-size: 16px;
+  }
+
+  .zt-pair-head p {
+    font-size: 12px;
+  }
+
+  .zt-pair-body {
+    margin: 10px 0 8px;
+  }
+
+  .zt-pair-col {
+    padding: 12px 10px;
+  }
+
+  .zt-pair-col-head {
+    margin-bottom: 8px;
+  }
+
+  .zt-pair-col h3 {
+    font-size: 12px;
+    white-space: normal;
+  }
+
+  .zt-pair-col ul {
+    gap: 8px;
+  }
+
+  .zt-pair-col li {
+    display: block;
+    min-height: 0;
+    font-size: 12px;
+    line-height: 1.45;
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+
+  .zt-pair-col li::before {
+    top: 0.2em;
+    transform: none;
+  }
+
+  .zt-pair-value {
+    padding: 8px 10px;
+  }
+
+  .zt-action-grid,
+  .zt-quick-card,
+  .zt-talk-card {
+    min-height: 0;
+  }
+
+  .zt-talk-chips {
+    flex-wrap: wrap;
+  }
+
+  .zt-talk-card {
+    padding: 10px 12px;
+    gap: 6px;
+  }
+
+  .zt-talk-input {
+    height: 42px;
+  }
+
+  .zt-quick-card {
+    padding: 10px 12px 8px;
+  }
+
+  .zt-quick-row {
+    margin-top: 8px;
+  }
+
+  .zt-main-grid {
+    --zt-tip-reserve: 44px;
+  }
+
+  .zt-cap-tip-slot {
+    min-height: 36px;
+    height: 36px;
+  }
+}
+
 /* 笔记本 / 中屏：收紧页面留白与协作卡高度硬顶 */
-@media (max-width: 1439px) {
+@media (max-width: 1440px) {
   .zt-page {
     padding: 18px 20px 20px;
-    min-height: 0;
+    min-height: 100%;
     height: auto;
   }
 
   .zt-welcome h1 {
-    font-size: 26px;
+    font-size: 24px;
   }
 
   .zt-main-grid {
@@ -11774,23 +13453,27 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
     min-height: 0;
   }
 
+  .zt-work-card {
+    height: auto;
+    min-height: 460px;
+  }
+
   .zt-cap-tip {
     max-width: 100%;
     border-radius: 14px;
   }
 
-  .zt-cap-ico,
-  .zt-cap-ico img {
-    width: 36px;
-    height: 36px;
+  .zt-cap-ico {
+    width: 32px;
+    height: 32px;
   }
 
   .zt-cap-copy strong {
-    font-size: 13px;
+    font-size: 14px;
   }
 
   .zt-cap-copy em {
-    font-size: 11.5px;
+    font-size: 12px;
   }
 
   .zt-step {
@@ -11803,6 +13486,152 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
 
   .zt-quick-cta {
     margin-left: auto;
+  }
+}
+
+/* 13–14 寸笔记本：保持左右分栏，给右侧演示卡更多宽度 */
+@media (min-width: 1200px) and (max-width: 1440px) {
+  .zt-page {
+    padding: 12px 16px 16px;
+    gap: 12px;
+    justify-content: flex-start;
+  }
+
+  .zt-welcome h1 {
+    font-size: 22px;
+  }
+
+  .zt-welcome p {
+    margin-top: 4px;
+    font-size: 13px;
+  }
+
+  .zt-welcome-btn {
+    height: 34px;
+    padding: 0 14px;
+    font-size: 13px;
+  }
+
+  .zt-main-grid {
+    grid-template-columns: minmax(0, 52fr) minmax(480px, 48fr);
+    align-items: stretch;
+    gap: 14px;
+    height: 528px;
+    min-height: 528px;
+    max-height: 528px;
+  }
+
+  .zt-visual {
+    padding: 0;
+  }
+
+  .zt-cap-copy {
+    min-width: 0;
+  }
+
+  .zt-cap-copy strong,
+  .zt-cap-copy em {
+    white-space: normal;
+  }
+
+  .zt-cap-copy strong {
+    font-size: 13px;
+  }
+
+  .zt-cap-copy em {
+    font-size: 11px;
+  }
+
+  .zt-cap-btn {
+    gap: 8px;
+    padding: 7px 10px 7px 8px;
+    min-height: 48px;
+    height: 100%;
+  }
+
+  .zt-cap-ico {
+    width: 28px;
+    height: 28px;
+  }
+
+  .zt-cap.is-active .zt-cap-go {
+    display: none;
+  }
+
+  .zt-action-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(340px, 30%);
+    gap: 14px;
+    min-height: 0;
+  }
+
+  .zt-quick-card,
+  .zt-talk-card {
+    min-height: 0;
+    padding: 12px;
+  }
+
+  .zt-talk-input {
+    height: 42px;
+  }
+
+  .zt-talk-greet p {
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+
+  .zt-talk-greet svg {
+    margin-top: 2px;
+  }
+}
+
+@media (min-width: 1200px) and (max-width: 1440px) {
+  .zt-orbit-stage {
+    max-width: none;
+    gap: 12px;
+  }
+
+  .zt-visual-img {
+    max-width: 100%;
+    max-height: 260px;
+  }
+
+  .zt-caps-board {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(3, auto);
+    grid-auto-flow: column;
+    gap: 10px;
+  }
+
+  .zt-pair-col-wrap.is-demo :deep(.zt-work-card) {
+    min-height: 528px;
+    height: 100%;
+  }
+}
+
+@media (min-width: 1200px) and (max-width: 1366px) {
+  .zt-page {
+    padding: 10px 14px 14px;
+    gap: 10px;
+  }
+
+  .zt-main-grid,
+  .zt-action-grid {
+    gap: 12px;
+  }
+
+  .zt-visual-img {
+    max-height: 230px;
+  }
+
+  .zt-quick-card,
+  .zt-talk-card {
+    padding: 10px;
+  }
+}
+
+@media (min-width: 1200px) and (max-width: 1280px) {
+  .zt-action-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(310px, 30%);
   }
 }
 
@@ -11842,12 +13671,16 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   .zt-pair-plus {
     display: none;
   }
+
+  .zt-pair-pillars {
+    grid-template-columns: 1fr;
+  }
 }
 
 .board {
   --chat-inline: 22px;
   display: grid;
-  grid-template-columns: minmax(268px, 300px) minmax(0, 1.55fr) minmax(260px, 300px);
+  grid-template-columns: minmax(268px, 300px) minmax(0, 1.55fr) minmax(280px, 320px);
   gap: 12px;
   flex: 1;
   min-height: 0;
@@ -11869,6 +13702,18 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
 
 .board.is-compact {
   grid-template-columns: minmax(220px, 260px) minmax(0, 1fr);
+}
+
+/* 引导工作台：沿用正式左栏，右侧铺满引导内容 */
+.board.is-workbench {
+  grid-template-columns: minmax(260px, 300px) minmax(0, 1fr);
+  gap: 0;
+  background: #f3f6fb;
+}
+
+.board.is-workbench > .col.left {
+  height: auto;
+  margin: 12px 0 12px 12px;
 }
 
 .col.right {
@@ -12058,8 +13903,19 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   flex-shrink: 0;
 }
 
+.col.left .col-head {
+  padding: 16px 16px 4px;
+}
+
+.col.left .col-head h3 {
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 24px;
+  color: var(--ink-900, var(--ink-800));
+}
+
 .col.left .col-actions {
-  height: 22px;
+  height: 24px;
 }
 
 .list-refresh {
@@ -12137,31 +13993,36 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
 }
 
 .priority-tabs {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  display: flex;
   gap: 2px;
-  margin: 10px 10px 0;
-  padding: 4px;
-  background: var(--ink-100);
-  border-radius: var(--admin-radius-sm, 8px);
+  margin: 10px 12px 0;
+  padding: 3px;
+  background: #f1f4f8;
+  border-radius: 10px;
   flex-shrink: 0;
 }
 
 .priority-tabs button {
+  flex: 1 1 auto;
   min-width: 0;
+  height: 30px;
   border: 0;
   background: transparent;
-  padding: 6px 0px;
-  font-size: 11px;
+  padding: 0 4px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--ink-500);
-  border-radius: 6px;
+  border-radius: 8px;
   cursor: pointer;
   transition: var(--admin-transition);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 2px;
+  gap: 4px;
+}
+
+.priority-tabs button:not(.active):hover {
+  color: var(--ink-800);
 }
 
 .priority-tabs .tab-label {
@@ -12409,7 +14270,7 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   cursor: not-allowed;
 }
 .search-box {
-  padding: 8px 12px 0;
+  padding: 10px 12px 0;
   flex-shrink: 0;
 }
 
@@ -12423,18 +14284,20 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
 .search-input {
   flex: 1;
   min-width: 0;
+  height: 34px;
   box-sizing: border-box;
-  border: 1px solid var(--ink-200);
+  border: 1px solid #e6eaf0;
   border-radius: 8px;
-  padding: 8px 10px;
+  padding: 0 12px;
   font-size: 12px;
   color: var(--ink-800);
-  background: var(--white);
+  background: #f8fafc;
   outline: none;
   transition: var(--admin-transition);
 }
 
 .search-input:focus {
+  background: var(--white);
   border-color: var(--brand-400);
   box-shadow: 0 0 0 3px var(--blue-a12);
 }
@@ -12445,20 +14308,22 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
 
 .new-team-btn {
   flex-shrink: 0;
-  border: 0;
-  background: transparent;
+  height: 34px;
+  border: 1px solid #e6eaf0;
+  background: var(--white);
   color: var(--brand-600, var(--blue-600));
   font-size: 12px;
   font-weight: 600;
-  padding: 6px 4px;
+  padding: 0 10px;
   cursor: pointer;
   white-space: nowrap;
-  border-radius: 6px;
+  border-radius: 8px;
   transition: var(--admin-transition);
 }
 
 .new-team-btn:hover {
   color: var(--brand-700, var(--brand-800));
+  border-color: var(--brand-200, #c9dcff);
   background: var(--brand-50, var(--blue-50));
 }
 
@@ -12470,11 +14335,11 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   gap: 12px;
   flex-shrink: 0;
   /* 与下方 card-list 贴紧，避免「待分组横幅」和组头之间再空一截 */
-  margin: 8px 12px 6px;
-  padding: 12px 14px;
-  border: 1px solid var(--orange-100);
-  border-radius: 10px;
-  background: linear-gradient(180deg, var(--orange-50) 0%, var(--orange-100) 100%);
+  margin: 8px 12px 0;
+  padding: 9px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--orange-50);
   color: var(--amber-700);
   font-size: 12px;
   font-weight: 600;
@@ -12512,41 +14377,23 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
 
 .priority-tabs button.active {
   background: var(--white);
-  color: var(--ink-800);
-  box-shadow: 0 1px 2px var(--ink-a06);
+  color: var(--ink-900, var(--ink-800));
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
 }
 
 .priority-tabs .count {
   flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 16px;
-  height: 16px;
-  background: var(--rose-500);
-  color: var(--white);
+  color: var(--ink-400);
   font-size: 11px;
-  padding: 0 4px;
-  border-radius: 8px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
 
-.priority-tabs .count.muted,
-.priority-tabs button:not(.active) .count {
-  background: var(--ink-300);
-  color: var(--white);
-}
-
-.priority-tabs .count.warn,
-.priority-tabs button:not(.active) .count.warn,
-.priority-tabs button.active .count.warn {
-  background: var(--orange-600);
-  color: var(--white);
-}
-
-.priority-tabs button.active .count:not(.muted):not(.warn) {
-  background: var(--rose-500);
+.priority-tabs .count.warn {
+  color: #e5484d;
+  font-weight: 600;
 }
 
 .card-list {
@@ -12554,13 +14401,17 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   min-height: 0;
   overflow: auto;
   /* 顶距交给 sticky 组头自己的 padding，避免 top: 0 吸顶后上方留缝、卡片从缝里钻出来 */
-  padding: 0 12px 14px;
+  padding: 0 8px 12px;
   display: flex;
   flex-direction: column;
   gap: 0;
   /* 隐藏细长滚动条，避免贴在组头旁显得杂乱；触控板/滚轮仍可滚 */
   scrollbar-width: none;
   -ms-overflow-style: none;
+}
+
+.card-list.is-flat {
+  margin-top: 8px;
 }
 
 .team-group {
@@ -12584,11 +14435,10 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   top: 0;
   z-index: 3;
   /* 左右拉满滚动区，盖住卡片边框；背景必须实心 */
-  margin: 0 -12px;
-  padding: 10px 12px 8px;
+  margin: 0 -8px;
+  padding: 10px 12px 4px;
   background: var(--admin-card, var(--white));
   border-radius: 0;
-  box-shadow: 0 1px 0 var(--ink-a06);
 }
 
 .team-group + .team-group > .team-group-head-row {
@@ -12598,7 +14448,7 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
 .team-group-body {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 0;
   position: relative;
   z-index: 0;
 }
@@ -12620,7 +14470,7 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
 }
 
 .team-group-head:hover {
-  background: var(--ink-150);
+  background: #f5f7fa;
 }
 
 .team-group-add {
@@ -12672,17 +14522,18 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
 }
 
 .team-group-name {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--ink-600);
-  letter-spacing: 0.02em;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--ink-800);
 }
 
 .team-group-count {
-  margin-left: 2px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink-400);
+  margin-left: -4px;
+  font-weight: 500;
+  color: var(--ink-500);
+  white-space: nowrap;
 }
 
 .team-group-count.warn {
@@ -12725,28 +14576,39 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   align-items: center;
   gap: 6px;
   width: 100%;
-  margin: 4px 0 2px;
-  padding: 6px 4px;
+  flex-shrink: 0;
+  margin: 0;
+  padding: 8px 8px 8px 12px;
   border: 0;
   background: transparent;
   color: var(--ink-600);
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 600;
   cursor: pointer;
-  border-radius: 6px;
+  border-radius: 8px;
 }
 .stage-bucket-head:hover {
-  background: var(--ink-50);
-  color: var(--ink-800, var(--gray-800));
+  background: #f5f7fa;
 }
 .stage-bucket-caret {
+  display: inline-grid;
+  place-items: center;
   width: 12px;
-  font-size: 11px;
-  color: var(--ink-400);
+  height: 12px;
+  flex-shrink: 0;
+  color: var(--ink-500);
+  transition: transform 0.15s ease;
+}
+.stage-bucket-caret svg {
+  width: 11px;
+  height: 11px;
+}
+.stage-bucket-caret.collapsed {
+  transform: rotate(-90deg);
 }
 .stage-bucket-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   flex-shrink: 0;
   background: var(--ink-400);
@@ -12761,7 +14623,7 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   background: var(--blue-500);
 }
 .stage-bucket-head.tone-plan {
-  color: var(--brand-800);
+  color: var(--brand-600, var(--blue-600));
 }
 .stage-bucket-head.tone-follow .stage-bucket-dot {
   background: var(--auto-22c55e);
@@ -12773,25 +14635,25 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   background: var(--ink-400);
 }
 .stage-bucket-count {
-  font-weight: 600;
-  color: var(--ink-400);
+  margin-left: -2px;
+  font-weight: 500;
 }
 .team-expand-more {
   display: block;
   width: 100%;
-  margin: 4px 0 8px;
+  flex-shrink: 0;
+  margin: 2px 0 4px;
   padding: 8px 10px;
-  border: 1px dashed var(--ink-200);
+  border: 0;
   border-radius: 8px;
-  background: var(--ink-50);
+  background: transparent;
   color: var(--brand-600, var(--blue-600));
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
 }
 .team-expand-more:hover {
   background: var(--blue-50);
-  border-color: var(--blue-300);
 }
 .team-group-empty-hint {
   font-size: 12px;
@@ -12809,32 +14671,55 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   position: relative;
   z-index: 0;
   flex-shrink: 0;
+  width: 100%;
+  box-sizing: border-box;
   text-align: left;
-  border: 1px solid var(--ink-200);
-  background: var(--white);
-  border-radius: var(--admin-radius, 12px);
-  padding: 12px;
+  font: inherit;
+  border: 0;
+  background: transparent;
+  border-radius: 10px;
+  padding: 11px 8px;
   cursor: pointer;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition: background-color 0.15s ease;
+}
+
+/* 行间细分隔线，悬停或选中时隐藏 */
+.person-card + .person-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 8px;
+  right: 8px;
+  height: 1px;
+  background: #eef1f5;
 }
 
 .person-card:hover {
-  border-color: var(--brand-300);
-  box-shadow: var(--admin-shadow);
+  background: #f6f8fb;
   /* 不用 transform：会新建层叠上下文，滚动时盖住 sticky 组头 */
 }
 
 .person-card.active {
   z-index: 0;
-  border-color: var(--brand-500);
-  background: var(--brand-50);
-  box-shadow: inset 0 0 0 1px var(--brand-400, var(--brand-500));
+  background: #eef4ff;
+}
+
+.person-card:hover::before,
+.person-card:hover + .person-card::before,
+.person-card.active::before,
+.person-card.active + .person-card::before {
+  opacity: 0;
+}
+
+.person-card:focus-visible {
+  outline: 2px solid var(--brand-400);
+  outline-offset: -2px;
 }
 
 .card-top {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  align-items: flex-start;
+  gap: 10px;
   margin-bottom: 0;
 }
 
@@ -12844,10 +14729,15 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   border-radius: 50%;
   display: grid;
   place-items: center;
-  color: var(--white);
+  background: #eaf1fd;
+  color: #3b6fd4;
   font-size: 12px;
   font-weight: 600;
   flex-shrink: 0;
+}
+
+.person-card.active .avatar {
+  background: var(--white);
 }
 
 .card-id {
@@ -12855,47 +14745,72 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
+}
+
+.card-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
 }
 
 .card-id .name,
 .card-top .name {
+  flex: 1;
   min-width: 0;
   font-size: 13px;
   font-weight: 600;
-  color: var(--ink-800);
+  line-height: 20px;
+  color: var(--ink-900, var(--ink-800));
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .card-reason {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin: 6px 0 0;
+  gap: 5px;
+  margin: 3px 0 0;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 400;
   line-height: 1.4;
-  color: var(--ink-600);
-}
-
-.card-reason.alert {
-  font-weight: 600;
-  color: var(--rose-700);
+  color: var(--ink-500);
 }
 
 .card-reason .dot {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
-  background: var(--rose-600);
+  background: #c3cad5;
   flex-shrink: 0;
+}
+
+.card-reason.is-danger {
+  font-weight: 600;
+  color: #d93a3f;
+}
+
+.card-reason.is-danger .dot {
+  background: #e5484d;
+}
+
+.card-reason.is-warn {
+  font-weight: 500;
+  color: #c26a12;
+}
+
+.card-reason.is-warn .dot {
+  background: #f08c2e;
 }
 
 .card-meta {
   min-width: 0;
-  font-size: 11px;
+  font-size: 12px;
+  line-height: 1.4;
   color: var(--ink-500);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -12907,8 +14822,10 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   align-items: center;
   gap: 4px;
   font-size: 11px;
-  padding: 2px 6px;
-  border-radius: 4px;
+  line-height: 16px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  white-space: nowrap;
   font-weight: 600;
   flex-shrink: 0;
   margin-left: auto;
@@ -12969,73 +14886,64 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
 }
 
 .risk-cta {
-  border: 1px solid transparent;
+  border: 0;
   cursor: pointer;
-  font: inherit;
-  line-height: 1.2;
+  font-family: inherit;
   transition: var(--admin-transition);
   user-select: none;
 }
 
+.risk-cta:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+}
+
 .risk.cta {
-  background: var(--blue-50);
-  color: var(--blue-600);
-  border-color: var(--brand-200);
-  box-shadow: none;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-weight: 600;
+  background: #edf3ff;
+  color: #2f63d0;
 }
 
 .risk.cta:hover {
-  background: var(--blue-100);
-  border-color: var(--blue-300);
+  background: #dce8ff;
   color: var(--brand-800);
 }
 
-.risk.cta-danger {
-  background: var(--auto-fff1f2);
-  color: var(--rose-600);
-  border-color: var(--auto-fecdd3);
-  box-shadow: none;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-weight: 600;
+.risk.cta-danger,
+.risk-cta.high {
+  background: #fff0f0;
+  color: #d93a3f;
 }
 
-.risk.cta-danger:hover {
-  background: var(--auto-ffe4e6);
-  border-color: var(--auto-fda4af);
+.risk.cta-danger:hover,
+.risk-cta.high:hover {
+  background: #ffe1e1;
 }
 
 .risk.cta-mid {
-  background: var(--orange-50);
-  color: var(--amber-700);
-  border-color: var(--orange-100);
-  box-shadow: none;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-weight: 600;
+  background: #fff4e8;
+  color: #c26a12;
 }
 
 .risk.cta-mid:hover {
-  background: var(--orange-100);
+  background: #ffe8d0;
 }
 
 .risk.cta-muted {
-  background: var(--ink-50);
+  background: #f1f4f8;
   color: var(--ink-700);
-  border-color: var(--ink-200);
-  box-shadow: none;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-weight: 600;
 }
 
 .risk.cta-muted:hover {
   background: var(--ink-100);
-  border-color: var(--ink-300);
   color: var(--ink-900);
+}
+
+.person-card.active .risk.cta {
+  background: var(--white);
+}
+
+.person-card.active .risk.cta:hover {
+  background: #dce8ff;
 }
 
 .tag-row {
@@ -13133,8 +15041,33 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
 }
 
 .card-foot.only-more {
-  justify-content: flex-end;
-  margin-top: 4px;
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  margin-top: 0;
+}
+
+.team-group-body .card-reason,
+.team-group-body .card-meta:last-child {
+  padding-right: 22px;
+}
+
+.team-group-body .card-line:only-child {
+  min-height: 30px;
+  padding-right: 26px;
+}
+
+.team-group-body .card-line:only-child .name {
+  padding-top: 5px;
+}
+
+.team-group-body .card-line:only-child .risk {
+  margin-top: 5px;
+}
+
+.team-group-body .person-card:has(.card-line:only-child) .card-foot.only-more {
+  top: 14px;
+  bottom: auto;
 }
 
 .card-foot .progress {
@@ -13165,6 +15098,7 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
 
 .person-card:hover .card-more,
 .person-card.active .card-more,
+.card-more[aria-expanded='true'],
 .card-more:focus-visible {
   opacity: 1;
   pointer-events: auto;
@@ -13207,7 +15141,7 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
 
 .view-all {
   border: 0;
-  border-top: 0 solid var(--ink-100);
+  border-top: 1px solid #eef1f5;
   background: var(--white);
   padding: 12px 16px;
   text-align: left;
@@ -13219,7 +15153,7 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
 }
 
 .view-all:hover {
-  background: var(--brand-50);
+  background: #f6f8fb;
 }
 
 .chat-head {
@@ -14862,8 +16796,52 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
 .composer-bar {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
+  gap: 8px;
   margin-top: 8px;
+}
+
+.voice-btn {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--ink-200);
+  border-radius: 8px;
+  background: var(--white);
+  color: var(--ink-600, #475569);
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.voice-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+.voice-btn:hover:not(:disabled) {
+  border-color: var(--brand-500);
+  color: var(--brand-600, var(--brand-800));
+}
+
+.voice-btn.recording {
+  border-color: #dc2626;
+  color: #dc2626;
+  background: #fef2f2;
+}
+
+.voice-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.voice-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #dc2626;
 }
 
 .composer-send {
@@ -14947,23 +16925,38 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 
-.focus-card {
+.col.right .col-head.is-focus {
+  align-items: center;
+  padding: 12px 10px 6px 16px;
+}
+
+.col.right .col-head.is-focus h3 {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-500);
+}
+
+.col.right .col-head.is-focus .icon-btn svg {
+  width: 17px;
+  height: 17px;
+}
+
+.focus-panel {
+  padding: 0 16px 16px;
+}
+
+.focus-panel > * {
   flex-shrink: 0;
-  margin: 8px 10px 0;
-  padding: 10px 12px;
-  background: var(--ink-50);
-  border: 1px solid var(--ink-100);
-  border-radius: var(--admin-radius, 12px);
 }
 
 .focus-top {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin-bottom: 8px;
 }
 
 .focus-identity {
@@ -14972,15 +16965,15 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
 }
 
 .focus-avatar {
-  width: 36px;
-  height: 36px;
+  width: 38px;
+  height: 38px;
   border-radius: 50%;
   display: grid;
   place-items: center;
-  color: var(--white);
+  background: #eaf1fd;
+  color: #3b6fd4;
   font-weight: 600;
-  font-size: 14px;
-  box-shadow: var(--admin-shadow-md, 0 1px 3px var(--ink-a06), 0 8px 24px -8px var(--ink-a08));
+  font-size: 15px;
   flex-shrink: 0;
 }
 
@@ -14993,12 +16986,17 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
 }
 
 .focus-name {
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 700;
+  line-height: 22px;
   color: var(--ink-900);
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+}
+
+.focus-name-text {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -15006,8 +17004,8 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
 }
 
 .live {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--ink-300);
   flex-shrink: 0;
@@ -15015,244 +17013,117 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
 
 .live.on {
   background: var(--success-500);
-  box-shadow: 0 0 0 3px var(--auto-rgba-16185129018);
 }
 
 .focus-meta {
   margin-top: 2px;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  font-size: 11px;
+  font-size: 12px;
+  line-height: 1.45;
   color: var(--ink-500);
 }
 
 .focus-name-actions {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   flex-shrink: 0;
 }
 
-.focus-contact-link {
+.focus-contact-link,
+.fact-toggle,
+.list-expand {
   flex-shrink: 0;
   border: 0;
   background: transparent;
   padding: 0;
   margin: 0;
   font: inherit;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--brand-600, var(--blue-600));
   cursor: pointer;
 }
 
-.focus-contact-link:hover {
+.focus-contact-link:hover,
+.fact-toggle:hover:not(:disabled),
+.list-expand:hover {
+  color: var(--brand-800);
   text-decoration: underline;
-}
-
-.focus-eval {
-  margin: 0 0 8px;
-}
-
-.focus-eval .eval-empty.alert {
-  margin: 0;
-  color: var(--rose-600);
-  font-weight: 600;
-}
-
-.eval-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--ink-500);
-  margin-bottom: 4px;
-}
-
-.eval-label.alert {
-  color: var(--rose-600);
-}
-
-.eval-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--rose-500, var(--rose-600));
-  box-shadow: 0 0 0 3px var(--auto-rgba-2446394018);
 }
 
 .eval-tags {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 6px;
+  margin: 8px 0 0 48px;
 }
 
 .eval-tag {
   display: inline-flex;
   align-items: center;
-  padding: 2px 6px;
-  border-radius: 999px;
+  padding: 2px 7px;
+  border-radius: 6px;
   font-size: 11px;
-  font-weight: 600;
-  line-height: 1.35;
-  border: 1px solid transparent;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--ink-600);
+  background: #f1f4f8;
 }
 
 .eval-tag.danger {
-  color: var(--rose-800);
-  background: var(--auto-fff1f2);
-  border-color: var(--auto-fecdd3);
-}
-
-.eval-tag.warning {
-  color: var(--amber-600);
-  background: var(--amber-100);
-  border-color: var(--amber-200);
-}
-
-.eval-tag.success {
-  color: var(--success-600);
-  background: var(--success-50);
-  border-color: var(--green-200);
-}
-
-.eval-tag.info {
-  color: var(--brand-800);
-  background: var(--blue-50);
-  border-color: var(--brand-200);
-}
-
-.eval-tag.muted {
-  color: var(--ink-500);
-  background: var(--ink-50);
-  border-color: var(--ink-200);
-}
-
-.eval-empty {
-  margin: 0;
-  font-size: 12px;
-  color: var(--ink-400);
+  color: #c23a3f;
+  background: #fdeeee;
 }
 
 .focus-metrics {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
-}
-
-.focus-metrics .metric {
-  min-width: 0;
-}
-
-.metrics-toggle {
-  display: block;
-  width: 100%;
-  margin: 6px 0 0;
-  padding: 0;
-  border: 0;
-  background: none;
-  font: inherit;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--ink-500);
-  cursor: pointer;
-  text-align: left;
-}
-
-.metrics-toggle:hover {
-  color: var(--brand-700, var(--brand-800));
-}
-
-.focus-facts {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 4px 10px;
-  margin: 8px 0 0;
-  font-size: 12px;
-}
-
-.focus-facts dt {
-  color: var(--ink-500);
-}
-
-.focus-facts dd {
-  margin: 0;
-  color: var(--ink-800);
-  font-weight: 600;
-}
-
-.focus-facts dd.bad {
-  color: var(--rose-500, var(--rose-600));
-}
-
-.focus-facts dd small {
-  margin-left: 6px;
-  font-weight: 400;
-  color: var(--ink-400);
+  margin-top: 14px;
+  padding: 12px 0;
+  border-top: 1px solid #eef1f5;
+  border-bottom: 1px solid #eef1f5;
 }
 
 .metric {
-  background: var(--white);
-  border-radius: 8px;
-  padding: 8px 8px;
+  min-width: 0;
+  padding: 0 10px;
+  display: flex;
+  flex-direction: column;
+}
+
+.metric:first-child {
+  padding-left: 4px;
+}
+
+.metric:last-child {
+  padding-right: 4px;
+}
+
+.metric + .metric {
+  border-left: 1px solid #eef1f5;
 }
 
 .metric-label {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-500);
-  margin-bottom: 2px;
+  margin-bottom: 4px;
+  white-space: nowrap;
 }
 
 .metric-val {
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 700;
   color: var(--ink-900);
-  line-height: 1.25;
-  word-break: break-all;
-}
-
-.metric-note {
-  margin: 4px 0 0;
-  font-size: 11px;
-  line-height: 1.35;
-  font-weight: 500;
-  color: var(--ink-500);
-}
-
-.metric-link {
-  display: inline-block;
-  margin-top: 6px;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--blue-600);
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
-  line-height: 1.4;
-}
-
-.metric-link:hover {
-  color: var(--brand-800);
-  text-decoration: underline;
-}
-
-.metric-link:disabled {
-  opacity: 0.55;
-  cursor: wait;
-}
-
-.metric-val.bad {
-  color: var(--rose-500);
+  line-height: 22px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .metric-bar {
-  margin-top: 4px;
+  margin-top: 6px;
   height: 3px;
   border-radius: 999px;
-  background: var(--ink-150);
+  background: #eef1f5;
   overflow: hidden;
 }
 
@@ -15265,59 +17136,97 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
 }
 
 .metric.good .metric-val {
-  color: var(--success-600);
+  color: #15924a;
 }
 
 .metric.good .metric-bar i {
-  background: var(--success-500);
+  background: #22b35e;
 }
 
-.metric.fair .metric-val {
-  color: var(--amber-600);
+.metric.fair .metric-val,
+.metric.poor .metric-val {
+  color: #d9730d;
 }
 
-.metric.fair .metric-bar i {
-  background: var(--amber-500);
-}
-
-/* 完整度偏低：橙黄提醒，避免新患者 0% 大红压迫 */
-.metric.poor .metric-val,
-.metric.poor .metric-val.bad {
-  color: var(--amber-700);
-}
-
+.metric.fair .metric-bar i,
 .metric.poor .metric-bar i {
-  background: var(--amber-500);
+  background: #f08c2e;
 }
 
-.metric.poor .metric-bar {
-  background: var(--orange-100);
-}
-
-.metric.pending .metric-val.muted {
+.metric-val.empty {
   color: var(--ink-400);
-  font-size: 13px;
-  font-weight: 700;
 }
 
-.metric.pending .metric-bar {
-  background: var(--ink-100);
+.metric.pending .metric-val {
+  color: var(--ink-500);
+  font-size: 14px;
+  font-weight: 600;
 }
 
-.metric.pending .metric-bar i {
-  width: 0 !important;
-  background: transparent;
+.focus-facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 14px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
 }
 
-.focus-mid {
-  flex: 0 1 auto;
-  min-height: 0;
-  overflow-y: auto;
+.focus-facts dt {
+  color: var(--ink-500);
+  white-space: nowrap;
+}
+
+.focus-facts dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--ink-800);
+  font-weight: 400;
+}
+
+.focus-facts dd.bad {
+  color: #d93a3f;
+  font-weight: 600;
+}
+
+.focus-facts dd small {
+  margin-left: 6px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--ink-400);
+}
+
+.fact-allergy {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.fact-allergy-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fact-allergy.expanded .fact-allergy-text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.fact-toggle {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.fact-toggle:disabled {
+  opacity: 0.55;
+  cursor: wait;
 }
 
 .section {
   padding: 10px 12px;
-  border-bottom: 0 solid var(--ink-100);
 }
 
 .section.compact {
@@ -15325,105 +17234,99 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   padding-bottom: 8px;
 }
 
-.section.quick-actions {
-  flex: 1 1 auto;
-  flex-shrink: 0;
-  margin: 0;
-  padding: 10px 12px 12px;
-  border-bottom: 0;
-  border-top: 1px solid var(--ink-100);
-  background: #fff;
+.focus-panel .section {
+  padding: 16px 0 0;
 }
 
-.section.quick-actions .section-title {
-  margin-bottom: 8px;
+.inbox-body .section {
+  padding: 4px 16px 8px;
+}
+
+.col.right .col-head.is-inbox {
+  align-items: center;
+  padding: 16px 12px 12px 16px;
+}
+
+.col.right .col-head.is-inbox h3 {
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 24px;
+  color: var(--ink-900);
+}
+
+.inbox-total {
+  margin-left: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.inbox-filters {
   display: flex;
-  align-items: baseline;
   flex-wrap: wrap;
   gap: 6px;
+  flex-shrink: 0;
+  padding: 0 16px 4px;
 }
 
-.section.quick-actions .section-sub {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--ink-400, #94a3b8);
-}
-
-.quick-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.quick-tile {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: 72px;
-  padding: 10px 6px;
-  margin: 0;
-  background: var(--ink-50, #f8fafc);
-  border: 1px solid transparent;
-  border-radius: 12px;
+.inbox-filter {
+  height: 26px;
+  padding: 0 11px;
+  border: 1px solid #e6eaf0;
+  border-radius: 999px;
+  background: var(--white);
   font: inherit;
-  color: var(--ink-800);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-600);
   cursor: pointer;
   transition: var(--admin-transition);
 }
 
-.quick-tile.primary {
-  background: #eff6ff;
-  border-color: #bfdbfe;
-  color: #1d4ed8;
+.inbox-filter:hover {
+  border-color: #c9dcff;
+  color: var(--brand-700, var(--brand-800));
 }
 
-.quick-tile:hover {
-  background: var(--brand-50, #eff6ff);
-  border-color: var(--brand-200, #bfdbfe);
-  color: var(--brand-700, #1d4ed8);
+.inbox-filter.active {
+  border-color: #d3e2ff;
+  background: #eef4ff;
+  color: var(--brand-600, var(--blue-600));
+  font-weight: 600;
 }
 
-.quick-tile:hover .quick-ico {
-  background: #fff;
-  color: var(--brand-600, #2563eb);
+.inbox-panel > .section:first-child {
+  padding-top: 0;
 }
 
-.quick-ico {
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  display: grid;
-  place-items: center;
-  background: #fff;
-  border: 1px solid var(--ink-100, #eef2f7);
-  color: var(--brand-600, #2563eb);
+.inbox-filters + .inbox-panel > .section:first-child {
+  padding-top: 12px;
+}
+
+.draft-meta.inbox-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.inbox-summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.inbox-sep,
+.inbox-due {
   flex-shrink: 0;
-  transition: var(--admin-transition);
 }
 
-.quick-ico svg {
-  width: 14px;
-  height: 14px;
-}
-
-.quick-tile-label {
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 1.2;
-  text-align: center;
-}
-
-.section:last-child {
-  border-bottom: 0;
+.inbox-due.overdue {
+  color: #d9730d;
 }
 
 .section-title {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
-  color: var(--ink-700);
-  margin-bottom: 6px;
+  color: var(--ink-800);
+  margin-bottom: 8px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -15438,28 +17341,26 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
 }
 
 .section-title .count {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-500);
-  font-weight: 500;
+  font-weight: 400;
 }
 
 .today-board-close {
   flex-shrink: 0;
 }
 
-.inbox-body {
-  overflow-y: auto;
-}
 .inbox-hint {
   margin: 12px 0 0;
   font-size: 12px;
   color: var(--el-text-color-secondary);
   text-align: center;
 }
+
 .draft-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  border-top: 1px solid #eef1f5;
 }
 
 .draft-item {
@@ -15467,95 +17368,157 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   align-items: center;
   gap: 8px;
   width: 100%;
+  min-width: 0;
   text-align: left;
-  padding: 5px 8px;
-  background: var(--white);
-  border: 1px solid var(--ink-100);
-  border-radius: 6px;
+  padding: 9px 0;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid #eef1f5;
   cursor: pointer;
-  transition: var(--admin-transition);
+  transition: background-color 0.15s ease;
   font: inherit;
   color: inherit;
-  min-width: 0;
-}
-
-.draft-item.draft {
-  border-color: var(--ink-150, var(--ink-100));
-  background: var(--ink-50);
-}
-
-.draft-item.overdue .draft-meta {
-  color: var(--rose-600);
 }
 
 .draft-item:hover {
-  border-color: var(--brand-300);
-  background: var(--brand-50);
+  background: #f6f8fb;
+}
+
+.draft-item.handoff {
+  background: #f2f7ff;
+  box-shadow: inset 3px 0 0 #2c7ef8;
+  padding-left: 8px;
+  padding-right: 6px;
+  border-radius: 6px;
+}
+
+.draft-kind.handoff {
+  background: #1e63d9;
+  color: #fff;
+}
+
+.draft-item:focus-visible,
+.quick-tile:focus-visible {
+  outline: 2px solid var(--brand-400);
+  outline-offset: -2px;
+}
+
+.draft-kind {
+  flex: 0 0 46px;
+  padding: 2px 0;
+  border-radius: 5px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.draft-kind.draft {
+  background: #eef2f8;
+  color: #4a5a75;
+}
+
+.draft-kind.task {
+  background: #f5f1ea;
+  color: #7a6a52;
 }
 
 .draft-body {
   flex: 1;
   min-width: 0;
   display: flex;
-  align-items: baseline;
-  gap: 6px;
-  overflow: hidden;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .draft-title {
-  flex-shrink: 0;
-  max-width: 48%;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
-  color: var(--ink-800);
-  line-height: 1.3;
+  color: var(--ink-900);
+  line-height: 18px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .draft-meta {
-  flex: 1;
-  min-width: 0;
-  font-size: 11px;
+  font-size: 12px;
+  line-height: 16px;
   color: var(--ink-500);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.draft-item.overdue .draft-meta {
+  color: #d9730d;
+}
+
 .draft-cta {
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 600;
-  color: var(--brand-700, var(--brand-600));
+  color: var(--brand-600, var(--blue-600));
   white-space: nowrap;
 }
 
 .list-expand {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  border: 1px dashed var(--ink-200);
-  background: var(--white);
-  border-radius: 8px;
-  padding: 4px 8px;
-  margin: 0;
-  font: inherit;
-  font-size: 14px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  color: var(--ink-500);
-  cursor: pointer;
-  transition: var(--admin-transition);
-  line-height: 1.2;
+  display: block;
+  margin-top: 10px;
 }
 
-.list-expand:hover {
-  border-color: var(--brand-400);
-  color: var(--brand-600, var(--blue-600));
-  background: var(--ink-25);
+.quick-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.quick-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  height: 54px;
+  padding: 0 2px;
+  margin: 0;
+  background: #f8fafc;
+  border: 1px solid #e6eaf0;
+  border-radius: 8px;
+  font: inherit;
+  color: var(--ink-800);
+  cursor: pointer;
+  transition: var(--admin-transition);
+}
+
+.quick-tile:hover {
+  background: #eef4ff;
+  border-color: #c9dcff;
+  color: var(--brand-700, #1d4ed8);
+}
+
+.quick-ico {
+  display: grid;
+  place-items: center;
+  color: var(--ink-600);
+}
+
+.quick-tile:hover .quick-ico {
+  color: currentColor;
+}
+
+.quick-ico svg {
+  width: 15px;
+  height: 15px;
+}
+
+.quick-tile-label {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
 }
 
 .empty-hint {
@@ -15626,6 +17589,19 @@ body:has(.cockpit--zero-team) .agent-fab-ring {
   .col.right.right-as-drawer {
     width: 100%;
     border-radius: 0;
+  }
+}
+
+.board.is-workbench.focus-collapsed,
+.board.is-workbench.is-compact {
+  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
+}
+
+@media (max-width: 860px) {
+  .board.is-workbench.focus-collapsed,
+  .board.is-workbench.is-compact {
+    grid-template-columns: 1fr;
+    grid-template-rows: 280px minmax(0, 1fr);
   }
 }
 </style>

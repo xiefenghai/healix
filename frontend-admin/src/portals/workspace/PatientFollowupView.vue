@@ -28,6 +28,7 @@ interface FollowupItem {
   peopleName?: string
   recordType: string
   recordTypeLabel?: string
+  source?: string
   status: string
   title?: string
   summary?: string
@@ -353,6 +354,7 @@ function openDetail(row: FollowupItem) {
 }
 
 const hydratingComplete = ref(false)
+const completingCheckin = ref(false)
 
 async function openComplete(row: FollowupItem) {
   if (row.followupType === 'ONBOARDING') {
@@ -360,8 +362,10 @@ async function openComplete(row: FollowupItem) {
     return
   }
   hydratingComplete.value = true
+  completingCheckin.value =
+    row.source === 'CHECKIN_MISS' && (!row.followupType || row.followupType === 'PLAN_ADHERENCE')
   completingId.value = row.id
-  completeForm.followupType = row.followupType || 'ROUTINE'
+  completeForm.followupType = completingCheckin.value ? 'PLAN_ADHERENCE' : row.followupType || 'ROUTINE'
   completeForm.contactTarget = ''
   completeForm.followupMethod = ''
   completeForm.guidance = ''
@@ -372,7 +376,11 @@ async function openComplete(row: FollowupItem) {
       `/api/b/v1/followups/${row.id}`,
     )
     if (res.data?.content) {
-      const h = hydrateFollowupFormFromContent(res.data.content)
+      const h = hydrateFollowupFormFromContent(
+        completingCheckin.value
+          ? { ...res.data.content, followupType: 'PLAN_ADHERENCE' }
+          : res.data.content,
+      )
       completeForm.followupType = h.followupType
       completeForm.contactTarget = h.contactTarget
       completeForm.followupMethod = h.followupMethod
@@ -506,7 +514,7 @@ onMounted(async () => {
     <div class="head">
       <div>
         <h3>随访记录</h3>
-        <p class="hint">含定期随访、指标异常处理、打卡跟进；新建按随访类型填写不同表单</p>
+        <p class="hint">含定期随访、指标异常处理、运动不适处理；新建按随访类型填写不同表单</p>
       </div>
       <el-button type="primary" @click="openCreate">新建随访</el-button>
     </div>
@@ -687,7 +695,7 @@ onMounted(async () => {
 
     <el-dialog
       :model-value="!!completingId"
-      title="处理随访"
+      :title="completingCheckin ? '处理打卡跟进' : '处理随访'"
       width="720px"
       destroy-on-close
       align-center
@@ -697,7 +705,7 @@ onMounted(async () => {
       <el-form label-position="top" class="process-form">
         <div class="form-block">
           <div class="form-block-title">沟通信息</div>
-          <el-form-item label="随访类型" required>
+          <el-form-item v-if="!completingCheckin" label="随访类型" required>
             <el-select v-model="completeForm.followupType" style="width: 100%">
               <el-option
                 v-for="o in FOLLOWUP_TYPE_OPTIONS.filter((x) => x.value !== 'ONBOARDING')"

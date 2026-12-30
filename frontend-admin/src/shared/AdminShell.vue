@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, useSlots, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, useSlots, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   api,
@@ -13,6 +13,8 @@ import {
   setStaffDisplayName,
 } from '../shared/http'
 import brandShieldUrl from '../assets/brand-shield.png'
+import NavMenuIcon from './NavMenuIcon.vue'
+import { isNavMenuIcon } from './nav-menu-icon'
 
 export type ShellMenuItem = {
   path: string
@@ -58,7 +60,16 @@ const emit = defineEmits<{
 const slots = useSlots()
 const router = useRouter()
 const route = useRoute()
-const collapsed = ref(false)
+/** Tailwind xl = 1280px；以下默认图标折叠，为笔记本小屏腾出中间区 */
+const XL_MIN = 1280
+const collapsed = ref(
+  typeof window !== 'undefined' ? window.matchMedia(`(max-width: ${XL_MIN - 1}px)`).matches : false,
+)
+let siderMq: MediaQueryList | null = null
+function syncSiderCollapseToViewport(e?: MediaQueryList | MediaQueryListEvent) {
+  const compact = (e ?? siderMq)?.matches ?? window.matchMedia(`(max-width: ${XL_MIN - 1}px)`).matches
+  collapsed.value = compact
+}
 const entry = computed(() => getEntry())
 const orgName = computed(() => {
   void orgSessionTick.value
@@ -89,6 +100,13 @@ async function ensureStaffDisplayName() {
 
 onMounted(() => {
   void ensureStaffDisplayName()
+  siderMq = window.matchMedia(`(max-width: ${XL_MIN - 1}px)`)
+  syncSiderCollapseToViewport(siderMq)
+  siderMq.addEventListener('change', syncSiderCollapseToViewport)
+})
+onBeforeUnmount(() => {
+  siderMq?.removeEventListener('change', syncSiderCollapseToViewport)
+  siderMq = null
 })
 watch(
   () => [getToken(), getAud(), orgSessionTick.value] as const,
@@ -212,9 +230,16 @@ function onSwitchOrg() {
               {{ sec.title }}
             </div>
             <div v-else-if="collapsed && si > 0" class="nav-divider" aria-hidden="true" />
-            <el-menu :default-active="active" router :collapse="collapsed" class="side-menu">
+            <el-menu
+              :default-active="active"
+              router
+              :collapse="collapsed"
+              :collapse-transition="false"
+              class="side-menu"
+            >
               <el-menu-item v-for="m in sec.items" :key="m.path" :index="m.path">
-                <el-icon v-if="m.icon === 'dashboard'"><Odometer /></el-icon>
+                <NavMenuIcon v-if="isNavMenuIcon(m.icon)" :name="m.icon" />
+                <el-icon v-else-if="m.icon === 'dashboard'"><Odometer /></el-icon>
                 <el-icon v-else-if="m.icon === 'user'"><User /></el-icon>
                 <el-icon v-else-if="m.icon === 'staff'"><Avatar /></el-icon>
                 <el-icon v-else-if="m.icon === 'team'"><Coordinate /></el-icon>
@@ -224,26 +249,27 @@ function onSwitchOrg() {
                 <el-icon v-else-if="m.icon === 'setting'"><Setting /></el-icon>
                 <el-icon v-else-if="m.icon === 'office'"><OfficeBuilding /></el-icon>
                 <el-icon v-else-if="m.icon === 'ticket'"><Ticket /></el-icon>
+                <el-icon v-else-if="m.icon === 'calendar'"><Calendar /></el-icon>
                 <el-icon v-else-if="m.icon === 'timer'"><Timer /></el-icon>
                 <el-icon v-else-if="m.icon === 'merge'"><Connection /></el-icon>
                 <el-icon v-else-if="m.icon === 'dish'"><Dish /></el-icon>
                 <el-icon v-else-if="m.icon === 'reading'"><Reading /></el-icon>
                 <el-icon v-else><Menu /></el-icon>
-                <template v-if="!collapsed">
+                <template #title>
                   <span class="menu-label">{{ m.label }}</span>
-                  <!-- 有数字只显示角标；布尔 true 才用纯红点 -->
-                  <i v-if="m.badge === true" class="menu-dot" />
-                  <span
-                    v-if="typeof m.badge === 'number' && m.badge > 0"
-                    class="menu-badge"
-                  >{{ m.badge > 99 ? '99+' : m.badge }}</span>
+                  <template v-if="!collapsed">
+                    <!-- 有数字只显示角标；布尔 true 才用纯红点 -->
+                    <i v-if="m.badge === true" class="menu-dot" />
+                    <span
+                      v-if="typeof m.badge === 'number' && m.badge > 0"
+                      class="menu-badge"
+                    >{{ m.badge > 99 ? '99+' : m.badge }}</span>
+                  </template>
                 </template>
-                <template v-else>
-                  <i
-                    v-if="m.badge === true || (typeof m.badge === 'number' && m.badge > 0)"
-                    class="menu-dot collapsed-dot"
-                  />
-                </template>
+                <i
+                  v-if="collapsed && (m.badge === true || (typeof m.badge === 'number' && m.badge > 0))"
+                  class="menu-dot collapsed-dot"
+                />
               </el-menu-item>
             </el-menu>
           </template>
@@ -398,17 +424,20 @@ function onSwitchOrg() {
   flex-direction: column;
   line-height: 1.2;
   text-align: left;
+  min-width: 0;
 }
 
 .org-name {
   font-size: 13px;
   font-weight: 600;
   color: var(--ink-800);
+  white-space: nowrap;
 }
 
 .org-role {
   font-size: 11px;
   color: var(--ink-500);
+  white-space: nowrap;
 }
 
 .admin {
@@ -491,7 +520,7 @@ function onSwitchOrg() {
 }
 
 .sider.collapsed {
-  width: 68px;
+  width: 64px;
 }
 
 .sider.collapsed .sider-inner {
@@ -693,12 +722,14 @@ function onSwitchOrg() {
   gap: 0;
 }
 
-:deep(.side-menu .el-menu-item .el-icon) {
+:deep(.side-menu .el-menu-item .el-icon),
+:deep(.side-menu .el-menu-item .nav-menu-icon) {
   color: inherit;
-  opacity: 0.92;
-  font-size: 17px;
+  opacity: 1;
+  font-size: 18px;
   margin: 0 !important;
   width: 18px;
+  height: 18px;
   transition: color 0.15s ease;
 }
 
@@ -714,16 +745,17 @@ function onSwitchOrg() {
 }
 
 :deep(.side-menu .el-menu-item.is-active) {
-  background: linear-gradient(90deg, rgba(44, 126, 248, 0.28), rgba(44, 126, 248, 0.08)) !important;
+  background: linear-gradient(90deg, rgba(37, 99, 235, 0.28), rgba(59, 130, 246, 0.08)) !important;
   color: #fff !important;
   font-weight: 600;
   border-radius: 10px;
   box-shadow: none;
 }
 
-:deep(.side-menu .el-menu-item.is-active .el-icon) {
+:deep(.side-menu .el-menu-item.is-active .el-icon),
+:deep(.side-menu .el-menu-item.is-active .nav-menu-icon) {
   opacity: 1;
-  color: #93c5fd;
+  color: #60a5fa;
 }
 
 :deep(.side-menu .el-menu-item.is-active::before) {

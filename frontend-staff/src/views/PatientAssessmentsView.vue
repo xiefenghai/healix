@@ -122,7 +122,7 @@ async function createArchive(g: AssessmentGroup) {
   try {
     await showConfirmDialog({
       title: `建立${disease}档案`,
-      message: `确认患者已患${disease}？建档后将切换为「${disease}严重等级分层」评估，并关闭疑似患病任务。`,
+      message: `确认患者已患${disease}？建档后将切换为「${disease}严重等级分层」评估。`,
       confirmButtonText: '确认建档',
     })
   } catch {

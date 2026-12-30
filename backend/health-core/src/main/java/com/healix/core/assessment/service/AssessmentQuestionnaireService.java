@@ -60,7 +60,6 @@ import com.healix.core.questionnaire.domain.QuestionnaireResponse;
 import com.healix.core.questionnaire.mapper.QuestionnaireResponseMapper;
 import com.healix.core.questionnaire.service.QuestionnaireResponseService;
 import com.healix.core.vitals.service.VitalService;
-import com.healix.core.worktask.service.WorkspaceTaskGenerator;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -111,7 +110,6 @@ public class AssessmentQuestionnaireService {
     private final VitalService vitalService;
     private final LabReportService labReportService;
     private final NotifyFacade notifyFacade;
-    private final WorkspaceTaskGenerator taskGenerator;
     private final AuditService auditService;
     private final StaffProfileMapper staffProfileMapper;
 
@@ -376,9 +374,6 @@ public class AssessmentQuestionnaireService {
                         "overrides", conflicts.stream().map(Conflict::field).toList(),
                         "requestId", requestId));
 
-        if (PORTAL_C.equals(portal) && !conflicts.isEmpty()) {
-            notifySelfReport(tenantId, peopleId, row.getId(), conflicts);
-        }
         AssessmentOverviewDto overview = PORTAL_B.equals(portal)
                 ? orchestrator.buildOverview(tenantId, peopleId, outcome.context())
                 : null;
@@ -554,28 +549,6 @@ public class AssessmentQuestionnaireService {
         } else {
             vitalService.record(peopleId, metricType, value, unit, now, "SELF");
         }
-    }
-
-    private void notifySelfReport(String tenantId, String peopleId, String submissionId, List<Conflict> conflicts) {
-        try {
-            String changes = conflicts.stream().map(AssessmentQuestionnaireService::changeLine).collect(Collectors.joining("；"));
-            String summary = "请核对是否调整方案：" + changes;
-            if (summary.length() > 240) {
-                summary = summary.substring(0, 240) + "…";
-            }
-            Map<String, Object> payload = new LinkedHashMap<>();
-            payload.put("submissionId", submissionId);
-            payload.put("changes", conflicts);
-            taskGenerator.onArchiveSelfReport(tenantId, peopleId, submissionId, summary, payload);
-        } catch (RuntimeException e) {
-            log.warn("archive self report task failed people={}: {}", peopleId, e.getMessage());
-        }
-    }
-
-    private static String changeLine(Conflict c) {
-        String from = StringUtils.hasText(c.currentText()) ? c.currentText() : "未填写";
-        String to = StringUtils.hasText(c.newText()) ? c.newText() : "未填写";
-        return c.label() + " " + from + " → " + to;
     }
 
     // ------------------------------------------------------------------ 校验

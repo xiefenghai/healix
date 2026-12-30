@@ -56,6 +56,7 @@ import {
   type QuestionnaireResponseView,
 } from '../../shared/intake'
 import { api } from '../../shared/http'
+import { asChatExtract } from '../../shared/chat-extract'
 import { publishPatientCrossTab } from '../../shared/patient-cross-tab'
 import FieldInput from './FieldInput.vue'
 import IntakeAiSummaryBlocks from './IntakeAiSummaryBlocks.vue'
@@ -73,6 +74,8 @@ const props = withDefaults(
     startModule?: string | null
     /** 嵌入抽屉：提交/关闭走 emit，不关窗、不跳路由 */
     embedded?: boolean
+    /** 嵌入时返回按钮文案，默认回到驾驶舱焦点 */
+    embeddedBackLabel?: string
     /** 驾驶舱评估工作台：三栏进度和指标卡片 */
     workbench?: boolean
     /** 外层 IntakeAssessmentShell 已提供患者信息与阶段导航时，隐藏本页重复顶栏身份区 */
@@ -131,8 +134,8 @@ const awaitingStaffConfirm = computed(
 )
 const submitActionLabel = computed(() => {
   if (isSupplement.value) return '提交'
-  if (awaitingStaffConfirm.value) return '确认并提交评估'
-  return '提交'
+  if (awaitingStaffConfirm.value) return props.workbench ? '确认提交' : '确认并提交评估'
+  return props.workbench ? '提交评估' : '提交'
 })
 const submitSuccessMessage = computed(() => {
   if (isSupplement.value) return '待补问卷已提交'
@@ -216,6 +219,11 @@ function levelAllowed(level: string) {
   return level === 'REQUIRED' || level === 'FIRST_VISIT' || level === 'STAFF'
 }
 
+/** 通过方法改 ref，避免模板 `@click="quickMode = false"` 被编译成给 `$setup.quickMode` 赋裸值、点了没反应 */
+function setQuickMode(on: boolean) {
+  quickMode.value = on
+}
+
 function itemVisible(item: IntakeItemView) {
   if (!levelAllowed(item.level)) return false
   if (item.field === 'profile.maritalStatus') {
@@ -227,8 +235,23 @@ function itemVisible(item: IntakeItemView) {
   return matchShowIf(item.showIf, answers)
 }
 
+/** 快速问卷会藏起可后补题，但粘贴识别仍应收这些题，例如微信号。 */
+function itemExtractable(item: IntakeItemView) {
+  if (!levelAllowed(item.level) && item.level !== 'LATER') return false
+  if (item.field === 'profile.maritalStatus') {
+    const age = ageYearsFromBirthday(answers['profile.birthday'])
+    if (age != null && age < 18) return false
+  }
+  if (isSupplement.value) return true
+  return matchShowIf(item.showIf, answers)
+}
+
 function itemRequired(it: { field: string; level: string }) {
   return it.level === 'REQUIRED' || it.field === 'measure.method'
+}
+
+function isRequiredGap(it: { field: string; level: string }) {
+  return itemRequired(it) && !isFilled(it.field)
 }
 
 function asMetric(v: unknown): number | null {
@@ -379,11 +402,12 @@ function fieldConfirmStatus(field: string): 'empty' | 'pending' | 'confirmed' {
   if (!isFilled(field)) return 'empty'
   if (confirmedPrefillFields.value[field]) return 'confirmed'
   const prov = fieldProvenance(field)
-  // 档案预填且未改动 → 已确认（对齐设计稿）
+  // 档案预填且未改动 → 已带出（无需再点确认）
   if (prov?.kind === 'ARCHIVE' && !isDirty(field) && !prov.staffEdited) return 'confirmed'
-  // 预填未核 / 健管师录入 / AI 提取 → 待确认
+  // 预填未核（患者自填 / 旧值带入）或 AI 提取 → 待确认
   if (isPrefillTone(field)) return 'pending'
-  if (prov?.kind === 'STAFF' || prov?.kind === 'AI') return 'pending'
+  if (prov?.kind === 'AI') return 'pending'
+  // 健管师本次手填 / 改过预填 → 直接视为已确认（不再卡「待确认」）
   return 'confirmed'
 }
 
@@ -400,8 +424,16 @@ function fieldSourceLine(field: string): string {
   if (prov.kind === 'ARCHIVE') return '来源：患者档案'
   if (prov.kind === 'PATIENT') return '来源：患者自填'
   if (prov.kind === 'STAFF') return '来源：健管师录入'
-  if (prov.kind === 'AI') return '来源：AI 提取'
+  if (prov.kind === 'AI') {
+    return prov.staffEdited ? '来源：AI 解析（已改）' : '来源：AI 解析'
+  }
   return `来源：${prov.label}`
+}
+
+/** 本模块内由沟通文字解析写入、且尚未被手改的题 */
+function isAiParsedField(field: string): boolean {
+  const prov = fieldProvenance(field)
+  return !!prov && prov.kind === 'AI' && !prov.staffEdited
 }
 
 function basicRailState(field: string): 'done' | 'current' | 'todo' {
@@ -752,6 +784,60 @@ function displayScript(script?: string | null) {
   return s
 }
 
+/** 健管师代填时的沟通话术：电话里可直接念，微信里也可原句发出。 */
+const MODULE_COACH: Record<string, string> = {
+  BASIC_PROFILE:
+    '我先跟您核对一下基本信息。姓名、性别、出生日期和手机号，您看一下对不对，有出入我帮您改。方便的话也告诉我平时做什么工作，后面安排饮食和活动会参考。',
+  BODY_MEASURE:
+    '我想记一下您现在的身高和体重，后面看变化要用。尽量说最近一次、早上空腹、衣服穿得比较少时量的数。方便的话，再告诉我腰围，以及最近测到的血压，高压和低压都说一下。',
+  GOALS_PREFERENCE:
+    '这次您最想先解决什么？比如减重、血糖、血压，或者别的困扰，按您自己的想法说就行。也可以告诉我希望体重到多少、大概多久看到变化，以及平时真正做起来，最大的困难是什么。',
+  MEDICAL_HISTORY:
+    '接下来问一下身体情况。医生有没有说过您有哪些疾病？现在在吃哪些药，方便的话看一下药盒上的药名和剂量。这些药一般是饭前、饭后，还是随餐吃？另外，现在哪里最不舒服？医生有没有说过要限制运动？关节有没有旧伤？',
+  WOMEN_HEALTH:
+    '有两个和安全有关的问题，方便的话请告诉我。您现在有没有在备孕、怀孕或者哺乳？以前怀孕的时候，医生有没有说过血糖偏高？不方便说的，可以先不答。',
+  ALLERGY_DIET_RESTRICTION:
+    '有没有吃了会过敏，或者吃了会不舒服的食物？有没有对什么药过敏？另外，因为习惯、信仰或者身体原因，有没有需要忌口的？我记下来，后面安排饮食时会避开。',
+  FAMILY_HISTORY:
+    '方便的话想问一下，父母、兄弟姐妹或者子女，有没有高血压、糖尿病这类慢性病？知道是哪位亲属、什么病就可以。这是为了早点留意风险，不是给您下结论。',
+  DM_CLINICAL:
+    '血糖这边我想再确认几件事。医生说的是哪一种糖尿病，大概哪一年发现的？眼睛、肾脏或者手脚，有没有已经受到影响？有没有出现过低血糖？平时多久测一次血糖？最近一次糖化、空腹血糖和餐后两小时血糖，大概是多少？降糖药或者胰岛素，现在吃得规律吗？',
+  HTN_CLINICAL:
+    '血压这边我想再确认几件事。大概哪一年发现血压偏高的？在家测不测血压？最近一次高压、低压大概多少？早上起来，血压会不会明显偏高？站起来的时候，有没有头晕或者眼前发黑？降压药现在吃得规律吗？',
+  WL_WEIGHT_HISTORY:
+    '以前有没有试过减重？如果有，后来没坚持下来，或者又反弹了，主要是因为什么？最近这三四个月到半年，体重是在涨、在降，还是差不多没变？',
+  WL_RISK_SCREEN:
+    '还有两件和减重安全有关的事，方便的话请按实际情况说，不想细说也可以先停一下。以前有没有出现过吃得停不下来、吐出来，或者长时间刻意不吃饭？这次您希望多快看到体重变化？',
+  DIET_BEHAVIOR:
+    '想了解一下您平时怎么吃，按真实情况说就好，没有对错。一日三餐规律吗？晚饭通常几点吃？零食或者夜宵多不多？奶茶、可乐、果汁这类含糖饮料，喝得多吗？平时口味偏咸、偏甜，还是偏油？饭主要是谁来做，还是经常在外面吃？',
+  EXERCISE_BEHAVIOR:
+    '平时有运动吗？如果有，一般做什么，大概多久运动一次，每次能不能到半小时左右？一天大概走多少步？通常什么时间段方便活动？我们按您现在的情况来安排，不要求一下子做很多。',
+  SLEEP_SUBSTANCE:
+    '作息和睡眠会影响体重、血压和血糖，我想简单问几句。您平时是正常上班、倒班，还是时间不太固定？大概几点下班？工作和日常活动量大不大？每天大概睡几个小时，早上起来觉得休息过来了吗？平时抽烟吗？喝酒吗？',
+  PSYCH_BASE:
+    '还想了解一下您现在的状态，方便的话简单说就行。您现在有多想改变饮食和活动习惯？最近压力大吗？压力大、心情不好，或者觉得无聊的时候，会不会明显吃得更多？后面如果请您记录饮食、体重、血压或血糖，您愿意做吗？',
+  STAFF_NOTE:
+    '【内部】这一页只给健管师自己记。电话或微信里需要继续跟进的事项、是否建议转介，以及不适合写进患者回答的备注，填在这里。不要读给患者听。',
+  CONSENT:
+    '刚才这些健康信息，只会用来给您制定和调整管理方案，我们会按规定保管。您是否同意我们这样使用？电话里口头同意，或者微信里回复同意，都可以。',
+  INTAKE_AI_SUMMARY:
+    '【内部】这里是根据本次问答整理的总结，方便办结和交接。请先核对，需要时改完再提交。不要把这段读给患者听。',
+  ASSESSMENT_DYNAMIC:
+    '根据前面聊到的情况，还有几项想跟您再确认一下。您按现在的实际情况说就可以，补全之后，后面的安排会更稳妥。',
+}
+
+async function focusRailField(field: string) {
+  if (!field) return
+  if (isCardModule.value) {
+    basicGuideField.value = field
+    await nextTick()
+    const el = document.querySelector(`[data-intake-field="${CSS.escape(field)}"]`) as HTMLElement | null
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    return
+  }
+  await focusQuestion(field)
+}
+
 const localCompleteness = computed(() => {
   let requiredDone = 0
   let requiredTotal = 0
@@ -830,7 +916,8 @@ const metricItems = computed(() =>
   (currentModule.value?.items || []).filter((it) => itemVisible(it) && it.field.startsWith('metric.')),
 )
 const useMetricBoard = computed(() => {
-  if (!props.workbench || !currentModule.value) return false
+  // 工作台统一轻医疗卡片风，体测也走标准题卡双列，不再用旧 metric-board
+  if (props.workbench || !currentModule.value) return false
   const visible = currentModule.value.items.filter(itemVisible)
   const metrics = visible.filter((it) => it.field.startsWith('metric.'))
   return metrics.length >= 2 && metrics.length >= visible.length - 2
@@ -846,17 +933,285 @@ const showBmiCard = computed(
     metricItems.value.some((it) => it.field === 'metric.HEIGHT') &&
     metricItems.value.some((it) => it.field === 'metric.WEIGHT'),
 )
-const currentVisibleItems = computed(() => (currentModule.value?.items || []).filter(itemVisible))
+/**
+ * 诉求目标：前端强制题序（不依赖后端是否已热更新模块 JSON）
+ * 数值目标先排完，再问达标周期，避免「周期」插在糖化/血压中间。
+ */
+const GOALS_FIELD_ORDER = [
+  'goal.primaryAppeal',
+  'goal.careTracks',
+  'goal.appealText',
+  'goal.mode',
+  'goal.targetWeightKg',
+  'goal.targetWaistCm',
+  'goal.targetBodyFat',
+  'goal.targetHba1c',
+  'goal.targetFpg',
+  'goal.targetBpSys',
+  'goal.targetBpDia',
+  'goal.targetDate',
+  'goal.exerciseMinutesPerDay',
+  'goal.dietEffort',
+  'goal.followupChannel',
+  'goal.followupFrequency',
+  'goal.constraints',
+]
+
+function sortGoalsVisibleItems(items: IntakeItemView[]) {
+  const rank = new Map(GOALS_FIELD_ORDER.map((f, i) => [f, i]))
+  return [...items].sort((a, b) => (rank.get(a.field) ?? 1000) - (rank.get(b.field) ?? 1000))
+}
+
+const currentVisibleItems = computed(() => {
+  const items = (currentModule.value?.items || []).filter(itemVisible)
+  if (currentModule.value?.code === 'GOALS_PREFERENCE') return sortGoalsVisibleItems(items)
+  return items
+})
 const currentFilledCount = computed(() => currentVisibleItems.value.filter((it) => isFilled(it.field)).length)
-/** 基础信息：待确认不计入进度（对齐设计 4/5） */
+/** 卡片模块进度：基础/诉求看确认态，其余模块看是否已填 */
 const basicProgressCount = computed(() =>
-  currentVisibleItems.value.filter((it) => fieldConfirmStatus(it.field) === 'confirmed').length,
+  currentVisibleItems.value.filter((it) => {
+    if (isBasicProfileCard.value || isGoalsCard.value) {
+      return fieldConfirmStatus(it.field) === 'confirmed'
+    }
+    return isFilled(it.field)
+  }).length,
 )
 const prevModuleTitle = computed(() => visibleModules.value[currentModuleIndex.value - 1]?.title || '')
 const nextModuleTitle = computed(() => visibleModules.value[currentModuleIndex.value + 1]?.title || '')
-/** 工作台「基础信息」专用卡片态；其它模块保持原样式 */
+/** 工作台「基础信息」专用卡片态 */
 const isBasicProfileCard = computed(
   () => !!props.workbench && currentModule.value?.code === 'BASIC_PROFILE',
+)
+/** 工作台「诉求与目标」：沿用基础信息卡片态 */
+const isGoalsCard = computed(
+  () => !!props.workbench && currentModule.value?.code === 'GOALS_PREFERENCE',
+)
+/** 工作台其余模块：统一轻医疗题卡（病史/体测/饮食/运动等） */
+const isStdCardModule = computed(
+  () =>
+    !!props.workbench &&
+    !!currentModule.value &&
+    currentModule.value.code !== 'BASIC_PROFILE' &&
+    currentModule.value.code !== 'GOALS_PREFERENCE',
+)
+const isCardModule = computed(
+  () => isBasicProfileCard.value || isGoalsCard.value || isStdCardModule.value,
+)
+
+/** 吸顶沟通话术：优先用代填场景下可直接对患者说的稿，其余回落到模块 script */
+const moduleCoachText = computed(() => {
+  const code = currentModule.value?.code
+  const local = code ? MODULE_COACH[code] : ''
+  if (local) return displayScript(local)
+  const raw = currentModule.value?.script
+  if (!raw) return ''
+  return displayScript(raw)
+})
+
+/** 内部提示不给复制，避免健管师把案头说明发到微信 */
+const moduleCoachInternal = computed(() => {
+  const code = currentModule.value?.code
+  const local = code ? MODULE_COACH[code] : ''
+  if (local) return isInternalScript(local)
+  return isInternalScript(currentModule.value?.script)
+})
+
+const scriptCopied = ref(false)
+let scriptCopiedTimer: ReturnType<typeof setTimeout> | null = null
+
+/** 右侧：本模块沟通文字 → AI 解析 */
+const MODULE_PARSE_LIMIT = 4000
+const moduleParseText = ref('')
+const moduleParsing = ref(false)
+const moduleParseHint = ref('')
+
+const moduleParsePlaceholder = computed(() => {
+  const code = currentModule.value?.code || ''
+  if (code === 'BASIC_PROFILE') {
+    return '例如：张三，女，1990-05-01，手机 13800138000，微信号同手机，职业会计，已婚'
+  }
+  if (code === 'GOALS_PREFERENCE') {
+    return '例如：主要想减重，目标体重 60kg，希望三个月内看到变化，饮食能配合，微信随访'
+  }
+  if (code === 'BODY_MEASURE') {
+    return '例如：身高 165，体重 72.5，腰围 88，血压 128/82，现场量的'
+  }
+  if (code === 'MEDICAL_HISTORY' || code.includes('CLINICAL')) {
+    return '例如：有高血压两三年，在吃氨氯地平，血糖偏高，对青霉素过敏'
+  }
+  return '粘贴或输入与客户沟通的原文，AI 会匹配本模块题目'
+})
+
+function currentModuleExtractSchema() {
+  const mod = currentModule.value
+  if (!mod) return [] as ReturnType<typeof intakeExtractSchema>
+  const allowed = new Set(mod.items.filter(itemExtractable).map((it) => it.field))
+  return intakeExtractSchema().filter((row) => allowed.has(row.code))
+}
+
+function parseBpPairFromCoachText(text: string): { sys: string; dia: string } | null {
+  const src = String(text || '')
+  const patterns = [
+    /血压\s*[：:.]?\s*(\d{2,3})\s*[\/／，,、]\s*(\d{2,3})/,
+    /(\d{2,3})\s*[\/／]\s*(\d{2,3})(?:\s*mm\s*hg)?/i,
+  ]
+  for (const re of patterns) {
+    const m = src.match(re)
+    if (!m) continue
+    const sysN = Number(m[1])
+    const diaN = Number(m[2])
+    if (sysN >= 70 && sysN <= 250 && diaN >= 40 && diaN <= 150 && sysN > diaN) {
+      return { sys: String(sysN), dia: String(diaN) }
+    }
+  }
+  return null
+}
+
+async function pasteModuleParseText() {
+  try {
+    const text = await navigator.clipboard.readText()
+    if (!text.trim()) {
+      ElMessage.info('剪贴板是空的')
+      return
+    }
+    moduleParseText.value = text.slice(0, MODULE_PARSE_LIMIT)
+  } catch {
+    ElMessage.info('无法读取剪贴板，请直接粘贴到输入框')
+  }
+}
+
+async function runModuleParse() {
+  if (status.value !== 'DRAFT') {
+    ElMessage.info('当前问卷不可编辑')
+    return
+  }
+  const text = moduleParseText.value.trim()
+  if (!text) {
+    ElMessage.info('请先粘贴或输入与客户的沟通内容')
+    return
+  }
+  if (moduleParsing.value) return
+  const fields = currentModuleExtractSchema()
+  if (!fields.length) {
+    ElMessage.info('当前模块没有可解析的题目')
+    return
+  }
+  if (!peopleId.value) {
+    ElMessage.info('缺少患者信息，无法解析')
+    return
+  }
+  moduleParsing.value = true
+  moduleParseHint.value = ''
+  try {
+    const res = await api<{
+      data: { capability?: string; reply?: string; extracted?: unknown }
+    }>('/api/b/v1/agent/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        peopleId: peopleId.value,
+        message: text.slice(0, MODULE_PARSE_LIMIT),
+        capabilityHint: 'CHAT_EXTRACT',
+        intakeFields: fields,
+      }),
+    })
+    const card = asChatExtract(res.data?.extracted)
+    if (!card || card.restoreInput) {
+      moduleParseHint.value = res.data?.reply || '这段话里没有对上当前模块的题目'
+      ElMessage.info(moduleParseHint.value)
+      return
+    }
+    const rows = (card.items || [])
+      .filter((row) => row.target === 'INTAKE' && !row.removed && !row.outcome && row.archiveValue != null)
+      .map((row) => ({
+        code: row.code,
+        archiveValue: row.archiveValue,
+        multi: !!row.multi,
+      }))
+    const pair = parseBpPairFromCoachText(text)
+    if (pair) {
+      const sysCode = 'metric.BLOOD_PRESSURE_SYS'
+      const diaCode = 'metric.BLOOD_PRESSURE_DIA'
+      const hasSys = rows.some((r) => r.code === sysCode)
+      const hasDia = rows.some((r) => r.code === diaCode)
+      if (!hasSys && fieldItemMap.value.has(sysCode)) {
+        rows.push({ code: sysCode, archiveValue: pair.sys, multi: false })
+      }
+      if (!hasDia && fieldItemMap.value.has(diaCode)) {
+        rows.push({ code: diaCode, archiveValue: pair.dia, multi: false })
+      }
+    }
+    const before = new Set(
+      Object.keys(answers).filter((k) => currentModule.value?.items.some((it) => it.field === k) && isFilled(k)),
+    )
+    applyChatExtract(rows, { markAi: true })
+    const filled = rows
+      .map((r) => r.code)
+      .filter((code) => currentModule.value?.items.some((it) => it.field === code) && isFilled(code))
+    const fresh = filled.filter((code) => !before.has(code) || isAiParsedField(code))
+    if (!filled.length) {
+      moduleParseHint.value = '没有写入当前模块的题目，可补充更具体的数字后再试'
+      ElMessage.info(moduleParseHint.value)
+      return
+    }
+    moduleParseHint.value = `已解析并填入 ${filled.length} 题，左侧已标「AI 解析」`
+    ElMessage.success(moduleParseHint.value)
+    void fresh
+  } catch (e) {
+    moduleParseHint.value = e instanceof Error ? e.message : '解析失败，请稍后重试'
+    ElMessage.error(moduleParseHint.value)
+  } finally {
+    moduleParsing.value = false
+  }
+}
+
+watch(
+  () => currentModule.value?.code,
+  () => {
+    moduleParseText.value = ''
+    moduleParseHint.value = ''
+  },
+)
+
+async function writeCoachClipboard(text: string) {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text)
+    return
+  }
+  const ta = document.createElement('textarea')
+  ta.value = text
+  ta.setAttribute('readonly', 'true')
+  ta.style.position = 'fixed'
+  ta.style.left = '-9999px'
+  document.body.appendChild(ta)
+  ta.select()
+  const ok = document.execCommand('copy')
+  document.body.removeChild(ta)
+  if (!ok) throw new Error('复制失败')
+}
+
+async function copyModuleCoach() {
+  const text = moduleCoachText.value.trim()
+  if (!text || moduleCoachInternal.value) return
+  try {
+    await writeCoachClipboard(text)
+    scriptCopied.value = true
+    if (scriptCopiedTimer) clearTimeout(scriptCopiedTimer)
+    scriptCopiedTimer = setTimeout(() => {
+      scriptCopied.value = false
+      scriptCopiedTimer = null
+    }, 2000)
+    ElMessage.success('话术已复制，可粘贴到微信发给患者')
+  } catch {
+    ElMessage.error('复制失败，请手动选中话术复制')
+  }
+}
+
+watch(
+  () => currentModule.value?.code,
+  () => {
+    scriptCopied.value = false
+  },
 )
 
 /** 身份核验 2×2：按模块实际字段取前 4 个人口学题 */
@@ -888,12 +1243,250 @@ function basicFieldLabel(it: IntakeItemView) {
   return questionLabelFor(it)
 }
 
-function basicStatusKind(field: string): 'brought' | 'need' | 'pick' | 'pending' {
+function basicStatusKind(field: string): 'brought' | 'done' | 'need' | 'pick' | 'pending' {
   const st = fieldConfirmStatus(field)
-  if (st === 'confirmed') return 'brought'
   if (st === 'pending') return 'pending'
-  if (field === 'profile.occupation') return 'pick'
+  if (st === 'confirmed') {
+    const prov = fieldProvenance(field)
+    if (prov?.kind === 'ARCHIVE' && !isDirty(field) && !prov.staffEdited) return 'brought'
+    return 'done'
+  }
+  if (isFilled(field)) return 'done'
+  const item = fieldItemMap.value.get(field)
+  const choiceType = item?.type === 'ENUM' || item?.type === 'MULTI'
+  if (
+    choiceType ||
+    field === 'profile.occupation' ||
+    field === 'profile.maritalStatus' ||
+    field === 'goal.primaryAppeal' ||
+    field === 'goal.careTracks' ||
+    field === 'goal.mode' ||
+    field === 'goal.targetDate' ||
+    field === 'goal.dietEffort' ||
+    field === 'goal.followupChannel' ||
+    field === 'goal.followupFrequency' ||
+    field === 'goal.constraints'
+  ) {
+    return 'pick'
+  }
   return 'need'
+}
+
+function goalsFieldLabel(it: IntakeItemView) {
+  const map: Record<string, string> = {
+    'goal.primaryAppeal': '核心诉求',
+    'goal.careTracks': '管理方向',
+    'goal.appealText': '期望补充',
+    'goal.mode': '主目标类型',
+    'goal.targetWeightKg': '目标体重',
+    'goal.targetDate': '达标周期',
+    'goal.targetWaistCm': '腰围目标',
+    'goal.targetBodyFat': '体脂目标',
+    'goal.targetHba1c': '糖化目标',
+    'goal.targetFpg': '空腹血糖目标',
+    'goal.targetBpSys': '收缩压目标',
+    'goal.targetBpDia': '舒张压目标',
+    'goal.dietEffort': '饮食上能做多大调整',
+    'goal.followupChannel': '希望怎么跟进',
+    'goal.followupFrequency': '希望多久沟通一次',
+    'goal.constraints': '执行阻力',
+  }
+  return map[it.field] || metricShortLabel(questionLabelFor(it), it.field)
+}
+
+/** 诉求目标：成对并排的数值题（次字段并入主字段卡片） */
+const GOALS_PAIR_SECOND: Record<string, string> = {
+  'goal.targetWaistCm': 'goal.targetWeightKg',
+  'goal.targetFpg': 'goal.targetHba1c',
+  'goal.targetBpDia': 'goal.targetBpSys',
+}
+
+type GoalsPairKind = 'body' | 'glucose' | 'bp'
+
+function goalsPairKind(field: string): GoalsPairKind | null {
+  if (field === 'goal.targetWeightKg' || field === 'goal.targetWaistCm') return 'body'
+  if (field === 'goal.targetHba1c' || field === 'goal.targetFpg') return 'glucose'
+  if (field === 'goal.targetBpSys' || field === 'goal.targetBpDia') return 'bp'
+  return null
+}
+
+function goalsPairMate(field: string): IntakeItemView | null {
+  const mate =
+    field === 'goal.targetWeightKg'
+      ? 'goal.targetWaistCm'
+      : field === 'goal.targetHba1c'
+        ? 'goal.targetFpg'
+        : field === 'goal.targetBpSys'
+          ? 'goal.targetBpDia'
+          : ''
+  if (!mate) return null
+  return currentVisibleItems.value.find((it) => it.field === mate) || null
+}
+
+function goalsPairTitle(kind: GoalsPairKind) {
+  if (kind === 'body') return '身体形态目标'
+  if (kind === 'glucose') return '血糖控制目标'
+  return '血压控制目标'
+}
+
+function goalsPairTitleForField(field: string) {
+  const kind = goalsPairKind(field)
+  return kind ? goalsPairTitle(kind) : ''
+}
+
+function isGoalsPairLead(field: string) {
+  return (
+    field === 'goal.targetWeightKg' ||
+    field === 'goal.targetHba1c' ||
+    field === 'goal.targetBpSys'
+  )
+}
+
+/** 次字段仅在主字段也可见时跳过；否则单独出卡，避免腰围/低压丢失 */
+function shouldSkipGoalsPairSecond(field: string) {
+  const lead = GOALS_PAIR_SECOND[field]
+  if (!lead) return false
+  return currentVisibleItems.value.some((it) => it.field === lead)
+}
+
+function goalsChoiceClass(field: string) {
+  if (field === 'goal.primaryAppeal') return 'is-appeal'
+  if (field === 'goal.careTracks') return 'is-tracks'
+  if (field === 'goal.constraints') return 'is-constraints'
+  if (
+    field === 'goal.mode' ||
+    field === 'goal.targetDate' ||
+    field === 'goal.dietEffort' ||
+    field === 'goal.followupChannel' ||
+    field === 'goal.followupFrequency'
+  ) {
+    return 'is-choice-std'
+  }
+  return ''
+}
+
+/** 通用模块选项网格：按选项数量切换列数 */
+function stdChoiceClass(it: IntakeItemView) {
+  if (it.type !== 'ENUM' && it.type !== 'MULTI') return ''
+  const opts = optionMaps.value[it.options || ''] || []
+  const n = Array.isArray(opts) ? opts.length : 0
+  if (it.field === 'basic.presentIllness' || n >= 10) return 'is-choice-dense'
+  if (n >= 5) return 'is-choice-std is-choice-5'
+  if (n === 4) return 'is-choice-std is-choice-4'
+  if (n === 3) return 'is-choice-std is-choice-3'
+  return 'is-choice-std'
+}
+
+/** 其余模块：数值双列配对 */
+const STD_PAIR_SECOND: Record<string, string> = {
+  'metric.WEIGHT': 'metric.HEIGHT',
+  'metric.BLOOD_PRESSURE_DIA': 'metric.BLOOD_PRESSURE_SYS',
+}
+
+function stdPairMate(field: string): IntakeItemView | null {
+  const mate =
+    field === 'metric.HEIGHT'
+      ? 'metric.WEIGHT'
+      : field === 'metric.BLOOD_PRESSURE_SYS'
+        ? 'metric.BLOOD_PRESSURE_DIA'
+        : ''
+  if (!mate) return null
+  return currentVisibleItems.value.find((it) => it.field === mate) || null
+}
+
+function stdPairTitleForField(field: string) {
+  if (field === 'metric.HEIGHT' || field === 'metric.WEIGHT') return '身高体重'
+  if (field === 'metric.BLOOD_PRESSURE_SYS' || field === 'metric.BLOOD_PRESSURE_DIA') return '血压'
+  return ''
+}
+
+function isStdPairLead(field: string) {
+  return field === 'metric.HEIGHT' || field === 'metric.BLOOD_PRESSURE_SYS'
+}
+
+function shouldSkipStdPairSecond(field: string) {
+  const lead = STD_PAIR_SECOND[field]
+  if (!lead) return false
+  return currentVisibleItems.value.some((it) => it.field === lead)
+}
+
+function stdFieldLabel(it: IntakeItemView) {
+  if (it.field.startsWith('metric.')) return metricShortLabel(it.label, it.field)
+  return questionLead(it.label)
+}
+
+type StdCardBlock =
+  | { kind: 'single'; item: IntakeItemView; no: number }
+  | {
+      kind: 'pair'
+      lead: IntakeItemView
+      mate: IntakeItemView | null
+      title: string
+      no: number
+    }
+
+const stdCardBlocks = computed(() => {
+  if (!isStdCardModule.value) return [] as StdCardBlock[]
+  const blocks: StdCardBlock[] = []
+  let no = 0
+  for (const it of currentVisibleItems.value) {
+    if (shouldSkipStdPairSecond(it.field)) continue
+    // AI 总结原文题在专用区块里，不重复出卡
+    if (it.field === FIELD_STAFF_AI_SUMMARY && !aiSummaryEditRaw.value && showAiSummaryBlocks.value) {
+      continue
+    }
+    no += 1
+    if (isStdPairLead(it.field)) {
+      blocks.push({
+        kind: 'pair',
+        lead: it,
+        mate: stdPairMate(it.field),
+        title: stdPairTitleForField(it.field),
+        no,
+      })
+    } else {
+      blocks.push({ kind: 'single', item: it, no })
+    }
+  }
+  return blocks
+})
+
+type GoalsCardBlock =
+  | { kind: 'single'; item: IntakeItemView; no: number }
+  | {
+      kind: 'pair'
+      lead: IntakeItemView
+      mate: IntakeItemView | null
+      title: string
+      no: number
+    }
+
+/** 诉求目标题卡渲染块：数值题成对并排，其余单卡 */
+const goalsCardBlocks = computed(() => {
+  const blocks: GoalsCardBlock[] = []
+  let no = 0
+  for (const it of currentVisibleItems.value) {
+    if (shouldSkipGoalsPairSecond(it.field)) continue
+    no += 1
+    if (isGoalsPairLead(it.field)) {
+      blocks.push({
+        kind: 'pair',
+        lead: it,
+        mate: goalsPairMate(it.field),
+        title: goalsPairTitleForField(it.field),
+        no,
+      })
+    } else {
+      blocks.push({ kind: 'single', item: it, no })
+    }
+  }
+  return blocks
+})
+
+function cardFieldLabel(it: IntakeItemView) {
+  if (isGoalsCard.value) return goalsFieldLabel(it)
+  if (isBasicProfileCard.value) return basicFieldLabel(it)
+  return stdFieldLabel(it)
 }
 
 function copyMobileToWechat() {
@@ -901,16 +1494,6 @@ function copyMobileToWechat() {
   if (!mobile || status.value !== 'DRAFT') return
   setAnswer('profile.wechatId', mobile)
 }
-
-const basicIdentitySourceText = computed(() => {
-  for (const it of basicIdentityItems.value) {
-    if (fieldConfirmStatus(it.field) === 'confirmed') return fieldSourceLine(it.field)
-  }
-  for (const it of basicIdentityItems.value) {
-    if (isFilled(it.field)) return fieldSourceLine(it.field)
-  }
-  return ''
-})
 
 /** 基础信息：当前引导填写的题（未填优先，其次待确认） */
 const basicGuideField = ref('')
@@ -940,7 +1523,7 @@ async function scrollBasicGuide(field: string, mode: 'soft' | 'force' = 'soft') 
 }
 
 function syncBasicGuide(opts?: { scroll?: boolean | 'soft' | 'force'; fromField?: string }) {
-  if (!isBasicProfileCard.value || status.value !== 'DRAFT') {
+  if (!isCardModule.value || status.value !== 'DRAFT') {
     basicGuideField.value = ''
     return
   }
@@ -954,7 +1537,7 @@ function syncBasicGuide(opts?: { scroll?: boolean | 'soft' | 'force'; fromField?
 }
 
 function advanceBasicGuide(fromField: string) {
-  if (!isBasicProfileCard.value) return
+  if (!isCardModule.value) return
   // 同步改高亮，避免 nextTick + smooth 滚动造成「卡一下」
   const done = isFilled(fromField) && fieldConfirmStatus(fromField) !== 'pending'
   if (basicGuideField.value === fromField && done) {
@@ -1253,6 +1836,32 @@ function pickOpen(open: string[], advance: boolean, cursor: { value: string }) {
   return next
 }
 
+/** 最近一次跳转定位的题目，用来判断当前是否还停在该类缺项上 */
+const lastJumpField = ref('')
+
+/**
+ * 点击「必填未齐 / 影响方案」：
+ * - 当前不在这类缺项上（例如刚从另一类跳转过来）时，重新定位到仍未填的那道题
+ * - 已经停在这类缺项上时，再点才跳到下一道；到末尾则回到第一道并提示
+ */
+function pickOpenForAlert(open: string[], cursor: { value: string }): { field: string; ended: boolean } {
+  if (!open.length) return { field: '', ended: false }
+  const sitting = open.includes(lastJumpField.value)
+  if (!sitting) {
+    const field = cursor.value && open.includes(cursor.value) ? cursor.value : open[0]
+    cursor.value = field
+    return { field, ended: false }
+  }
+  const idx = Math.max(0, open.indexOf(lastJumpField.value))
+  if (idx + 1 < open.length) {
+    const field = open[idx + 1]
+    cursor.value = field
+    return { field, ended: false }
+  }
+  cursor.value = open[0]
+  return { field: open[0], ended: open.length > 1 || true }
+}
+
 function questionLead(label?: string) {
   const text = label || ''
   return text.replace(/\s*[（(][^）)]*[）)]\s*$/, '').trim() || text
@@ -1308,19 +1917,19 @@ function dismissPasteHint() {
 
 function goFirstRisk(advance = true) {
   const open = riskUnasked.value.map((it) => it.field)
-  if (advance && riskCursorEnded.value) {
+  if (!open.length) return
+  if (!advance) {
+    const field = open[0]
+    riskCursor.value = field
     riskCursorEnded.value = false
-    riskCursor.value = ''
-  }
-  const field = pickOpen(open, advance, riskCursor)
-  if (!field) {
-    if (advance && open.length) {
-      riskCursorEnded.value = true
-      ElMessage.info('已到底，暂无更多待补录项')
-    }
+    jumpToField(field)
     return
   }
-  jumpToField(field)
+  const hit = pickOpenForAlert(open, riskCursor)
+  if (!hit.field) return
+  if (hit.ended) ElMessage.info('已到底，已回到第一道待补录题')
+  else riskCursorEnded.value = false
+  jumpToField(hit.field)
 }
 
 function skipRiskQuestion(field: string) {
@@ -1869,7 +2478,7 @@ function setAnswer(field: string, value: unknown) {
   ) {
     publishProfileDraft()
   }
-  if (isBasicProfileCard.value) advanceBasicGuide(field)
+  if (isCardModule.value) advanceBasicGuide(field)
 }
 
 function publishProfileDraft() {
@@ -1912,6 +2521,7 @@ async function setCareTracksAnswer(value: unknown) {
   }
   answers['goal.careTracks'] = careTracksAnswerValue(next)
   coachFromAnswer('goal.careTracks', answers['goal.careTracks'])
+  if (isCardModule.value) advanceBasicGuide('goal.careTracks')
 }
 
 function restorePrefill(field: string) {
@@ -2047,19 +2657,18 @@ function goFirstRequiredMissing(advance = true) {
     requiredCursorEnded.value = false
     return
   }
-  if (advance && requiredCursorEnded.value) {
+  if (!advance) {
+    const field = open[0]
+    requiredCursor.value = field
     requiredCursorEnded.value = false
-    requiredCursor.value = ''
-  }
-  const field = pickOpen(open, advance, requiredCursor)
-  if (!field) {
-    if (advance && open.length) {
-      requiredCursorEnded.value = true
-      ElMessage.info('已到底，暂无更多必填项')
-    }
+    void jumpToField(field)
     return
   }
-  void jumpToField(field)
+  const hit = pickOpenForAlert(open, requiredCursor)
+  if (!hit.field) return
+  if (hit.ended) ElMessage.info('已到底，已回到第一道必填题')
+  else requiredCursorEnded.value = false
+  void jumpToField(hit.field)
 }
 
 const requiredMissingCount = computed(() => localCompleteness.value.requiredMissing?.length || 0)
@@ -2139,9 +2748,10 @@ function intakeExtractSchema() {
     options: { code: string; label: string }[]
   }[] = []
   if (!hydrated.value) return out
-  for (const mod of visibleModules.value) {
+  for (const mod of modules.value) {
+    if (!(isSupplement.value || matchShowIf(mod.showIf, answers))) continue
     for (const it of mod.items) {
-      if (!itemVisible(it)) continue
+      if (!itemExtractable(it)) continue
       const type = it.type || ''
       if (!INTAKE_EXTRACT_TYPES.has(type)) continue
       const options = (it.options ? optionMaps.value[it.options] || [] : []).slice(0, 40).map((opt) => ({
@@ -2393,7 +3003,32 @@ function confirmExtractReview() {
   )
 }
 
-function applyChatExtract(rows: { code: string; archiveValue?: string | null; multi?: boolean }[]) {
+function markAnswersAsAiParsed(fields: string[]) {
+  if (!fields.length) return
+  const now = new Date().toISOString()
+  const next = { ...prefill.value }
+  const confirmed = { ...confirmedPrefillFields.value }
+  for (const field of fields) {
+    const value = answers[field]
+    if (isAnswerEmpty(value)) continue
+    next[field] = {
+      value,
+      sourceBizCode: 'CHAT_EXTRACT',
+      sourceClientCode: 'B_AGENT',
+      updatedByType: 'AI',
+      gmtModified: now,
+      recordedAt: now,
+    }
+    delete confirmed[field]
+  }
+  prefill.value = next
+  confirmedPrefillFields.value = confirmed
+}
+
+function applyChatExtract(
+  rows: { code: string; archiveValue?: string | null; multi?: boolean }[],
+  opts?: { markAi?: boolean },
+) {
   const fields: string[] = []
   for (const row of rows) {
     const item = fieldItemMap.value.get(row.code)
@@ -2419,6 +3054,7 @@ function applyChatExtract(rows: { code: string; archiveValue?: string | null; mu
     ElMessage.info('这些题当前问卷里不可见，没有写入')
     return
   }
+  if (opts?.markAi !== false) markAnswersAsAiParsed(fields)
   const first = fields[0]!
   for (const mod of modules.value) {
     if (!mod.items.some((it) => it.field === first)) continue
@@ -2433,6 +3069,7 @@ function applyChatExtract(rows: { code: string; archiveValue?: string | null; mu
 /** 关确认弹窗 → 切模块 → 滚到题目并高亮（等遮罩收起再定位，避免「去修改」点了没反应） */
 async function jumpToField(field: string, opts?: { waitDialog?: boolean; flashAll?: string[] }) {
   if (!field) return
+  lastJumpField.value = field
   const needWait = opts?.waitDialog !== false && (summaryOpen.value || riskGuardOpen.value || submitGuardOpen.value)
   summaryOpen.value = false
   riskGuardOpen.value = false
@@ -2691,14 +3328,14 @@ watch(activeModule, () => {
 })
 
 watch(
-  () => [isBasicProfileCard.value, activeModule.value, hydrated.value, loading.value] as const,
-  async ([basic, , ready, busy]) => {
-    if (!basic || !ready || busy) {
-      if (!basic) basicGuideField.value = ''
+  () => [isCardModule.value, activeModule.value, hydrated.value, loading.value] as const,
+  async ([card, , ready, busy]) => {
+    if (!card || !ready || busy) {
+      if (!card) basicGuideField.value = ''
       return
     }
     await nextTick()
-    // 进入基础信息时定位一次即可；之后答题只改高亮
+    // 进入卡片模块时定位一次即可；之后答题只改高亮
     syncBasicGuide({ scroll: 'force' })
   },
 )
@@ -2844,6 +3481,43 @@ async function toggleMetricHistory(field: string) {
   }
 }
 
+/** 第 1 步「加载患者资料」预览：已有档案预填的基础字段名 */
+function listArchivePrefillLabels(): string[] {
+  const catalog: { field: string; label: string }[] = [
+    { field: 'profile.displayName', label: '姓名' },
+    { field: 'profile.gender', label: '性别' },
+    { field: 'profile.birthday', label: '出生年月' },
+    { field: 'profile.mobile', label: '手机号' },
+    { field: 'profile.wechatId', label: '微信号' },
+    { field: 'profile.occupation', label: '职业' },
+    { field: 'profile.maritalStatus', label: '婚姻状况' },
+  ]
+  return catalog
+    .filter(({ field }) => {
+      const cell = prefill.value[field]
+      return !!cell && !isAnswerEmpty(cell.value)
+    })
+    .map((it) => it.label)
+}
+
+/** 把未匹配原句追加到健管师补充（staff.aiSummary） */
+function appendStaffNote(text: string) {
+  const bit = String(text || '').trim()
+  if (!bit || status.value !== 'DRAFT') {
+    if (status.value !== 'DRAFT') ElMessage.info('当前问卷不可编辑')
+    return false
+  }
+  if (!fieldItemMap.value.get(FIELD_STAFF_AI_SUMMARY)) {
+    ElMessage.info('当前问卷没有健管师补充栏')
+    return false
+  }
+  const prev = String(answers[FIELD_STAFF_AI_SUMMARY] ?? '').trim()
+  const next = prev ? `${prev}\n${bit}` : bit
+  setAnswer(FIELD_STAFF_AI_SUMMARY, next)
+  ElMessage.success('已写入健管师补充')
+  return true
+}
+
 defineExpose({
   intakeExtractSchema,
   applyChatExtract,
@@ -2855,9 +3529,12 @@ defineExpose({
   setWorkbenchUi,
   applyInitSource,
   locateExtractField,
+  appendStaffNote,
+  listArchivePrefillLabels,
 })
 
 onBeforeUnmount(() => {
+  if (scriptCopiedTimer) clearTimeout(scriptCopiedTimer)
   scheduleSave.cancel()
   clearFocusTimer()
   if (hydrated.value && status.value === 'DRAFT') {
@@ -2880,9 +3557,9 @@ onBeforeUnmount(() => {
           type="button"
           class="back"
           @click="backToPatient"
-          :title="isEmbedded ? '返回当前焦点' : '关闭本页'"
+          :title="isEmbedded ? (embeddedBackLabel || '返回当前焦点') : '关闭本页'"
         >
-          {{ isEmbedded ? '返回焦点' : '关闭' }}
+          {{ isEmbedded ? (embeddedBackLabel || '返回焦点') : '关闭' }}
         </button>
         <div class="who">
           <strong v-if="workbench" class="workbench-brand">健康评估</strong>
@@ -2893,41 +3570,91 @@ onBeforeUnmount(() => {
           }}</span>
         </div>
       </div>
-      <div v-else class="top-left top-left--shell" />
-
-      <div class="top-mid" aria-hidden="true" />
-
-      <div class="top-right">
-        <div v-if="!isSupplement" class="mode-mini" role="group" aria-label="填写范围">
-          <button type="button" :class="{ on: quickMode }" @click="quickMode = true">{{ workbench ? '快速问卷（推荐）' : '快速' }}</button>
-          <button type="button" :class="{ on: !quickMode }" @click="quickMode = false">{{ workbench ? '完整问卷' : '完整' }}</button>
+      <div v-else class="top-zone top-zone--left">
+        <div class="archive-meter archive-meter--compact" :class="{ done: overallPct >= 100 }" aria-label="评估完整度">
+          <div
+            class="archive-meter-ring"
+            :style="{ background: `conic-gradient(${overallPct >= 100 ? '#16a34a' : '#2563eb'} ${overallPct * 3.6}deg, #e2e8f0 0deg)` }"
+          >
+            <span>{{ overallPct }}%</span>
+          </div>
+          <div class="archive-meter-copy">
+            <strong>评估完整度</strong>
+            <span class="archive-meter-bar" aria-hidden="true">
+              <i :style="{ width: `${Math.min(100, Math.max(0, overallPct))}%` }" />
+            </span>
+          </div>
         </div>
-        <span class="save" :class="{ err: !!saveError, ok: !saving && !saveError && !!lastSavedAt }">
-          <i v-if="!saving && !saveError && lastSavedAt" class="save-check" aria-hidden="true"></i>
-          {{ saveStatusText }}
-        </span>
-        <el-button
-          v-if="!isSupplement"
-          :loading="copyingLink"
-          @click="copyPatientFillLink"
-        >
-          {{ isEmbedded ? '复制链接' : '复制患者填写链接' }}
-        </el-button>
-        <el-button
-          type="primary"
-          :disabled="status !== 'DRAFT' || openingSummary"
-          :loading="submitting || openingSummary"
-          @click="openSummary"
-        >
-          {{
-            openingSummary
-              ? '正在生成最终总结…'
-              : submitting
-                ? '提交中…'
-                : submitActionLabel
-          }}
-        </el-button>
       </div>
+
+      <template v-if="shellChrome">
+        <div class="top-zone top-zone--mid">
+          <div v-if="!isSupplement" class="mode-mini" role="group" aria-label="填写范围">
+            <button type="button" :class="{ on: quickMode }" @click="setQuickMode(true)">快速问卷（推荐）</button>
+            <button type="button" :class="{ on: !quickMode }" @click="setQuickMode(false)">完整问卷</button>
+          </div>
+          <span class="save" :class="{ err: !!saveError, ok: !saving && !saveError && !!lastSavedAt }">
+            <i class="save-dot" :class="{ on: !saving && !saveError && !!lastSavedAt, err: !!saveError }" aria-hidden="true" />
+            {{ saveStatusText }}
+          </span>
+        </div>
+
+        <div class="top-zone top-zone--right">
+          <button
+            v-if="!isSupplement"
+            type="button"
+            class="top-btn top-btn--ghost"
+            :disabled="copyingLink"
+            @click="copyPatientFillLink"
+          >
+            {{ copyingLink ? '复制中…' : '复制链接' }}
+          </button>
+          <button
+            type="button"
+            class="top-btn top-btn--primary"
+            :disabled="status !== 'DRAFT' || openingSummary || submitting"
+            @click="openSummary"
+          >
+            {{
+              openingSummary
+                ? '生成中…'
+                : submitting
+                  ? '提交中…'
+                  : submitActionLabel
+            }}
+          </button>
+        </div>
+      </template>
+      <template v-else>
+        <div class="top-mid" aria-hidden="true" />
+        <div class="top-right">
+          <div v-if="!isSupplement" class="mode-mini" role="group" aria-label="填写范围">
+            <button type="button" :class="{ on: quickMode }" @click="setQuickMode(true)">快速</button>
+            <button type="button" :class="{ on: !quickMode }" @click="setQuickMode(false)">完整</button>
+          </div>
+          <span class="save" :class="{ err: !!saveError, ok: !saving && !saveError && !!lastSavedAt }">
+            <i v-if="!saving && !saveError && lastSavedAt" class="save-check" aria-hidden="true"></i>
+            {{ saveStatusText }}
+          </span>
+          <el-button v-if="!isSupplement" :loading="copyingLink" @click="copyPatientFillLink">
+            复制患者填写链接
+          </el-button>
+          <el-button
+            type="primary"
+            :disabled="status !== 'DRAFT' || openingSummary"
+            :loading="submitting || openingSummary"
+            @click="openSummary"
+          >
+            {{
+              openingSummary
+                ? '正在生成最终总结…'
+                : submitting
+                  ? '提交中…'
+                  : submitActionLabel
+            }}
+          </el-button>
+        </div>
+      </template>
     </header>
 
     <div
@@ -3015,8 +3742,13 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-if="!loading" class="body">
-      <aside class="nav">
-        <div class="archive-meter" :class="{ done: overallPct >= 100 }" aria-label="评估完整度">
+      <aside class="nav" :class="{ 'nav--shell': shellChrome }">
+        <div
+          v-if="!shellChrome"
+          class="archive-meter"
+          :class="{ done: overallPct >= 100 }"
+          aria-label="评估完整度"
+        >
           <div
             class="archive-meter-ring"
             :style="{ background: `conic-gradient(${overallPct >= 100 ? 'var(--success-500)' : 'var(--rose-500)'} ${overallPct * 3.6}deg, var(--ink-100) 0deg)` }"
@@ -3185,30 +3917,65 @@ onBeforeUnmount(() => {
           </div>
         </template>
         <template v-else-if="currentModule">
+          <div class="form-pin" :class="{ 'is-sticky': workbench }">
             <div class="form-head">
-            <div class="form-head-text">
-              <p v-if="!workbench" class="mod-kicker">
-                模块 {{ currentModuleIndex + 1 }} / {{ visibleModules.length }}
-              </p>
-              <h2 class="mod-title">{{ currentModule.title }}</h2>
-              <p v-if="isBasicProfileCard" class="mod-sub">
-                {{ quickMode ? '快速模式' : '完整模式' }} · 本模块进度
-                {{ basicProgressCount }}/{{ currentVisibleItems.length }}
-              </p>
-              <p v-else-if="workbench" class="mod-sub">
-                本模块进度 {{ currentFilledCount }}/{{ currentVisibleItems.length }}
-              </p>
+              <div class="form-head-text" :class="{ 'form-head-text--inline': workbench }">
+                <p v-if="!workbench" class="mod-kicker">
+                  模块 {{ currentModuleIndex + 1 }} / {{ visibleModules.length }}
+                </p>
+                <h2 class="mod-title">{{ currentModule.title }}</h2>
+                <span v-if="isCardModule" class="mod-badge">
+                  {{ quickMode ? '快速模式' : '完整模式' }} · 已完成
+                  {{ basicProgressCount }}/{{ currentVisibleItems.length }}
+                </span>
+                <span v-else-if="workbench" class="mod-badge">
+                  本模块进度 {{ currentFilledCount }}/{{ currentVisibleItems.length }}
+                </span>
+              </div>
             </div>
-          </div>
-          <div
-            v-if="currentModule.script && !isBasicProfileCard"
-            class="script"
-            :class="{ internal: isInternalScript(currentModule.script) }"
-          >
-            <span class="script-label">
-              {{ isInternalScript(currentModule.script) ? '内部提示' : '沟通话术' }}
-            </span>
-            <p>{{ displayScript(currentModule.script) }}</p>
+            <div v-if="workbench && moduleCoachText" class="basic-script">
+              <span class="basic-script-ico" aria-hidden="true">
+                <svg viewBox="0 0 20 20" fill="none">
+                  <path
+                    d="M6.5 4.5h7A1.5 1.5 0 0 1 15 6v6.5A1.5 1.5 0 0 1 13.5 14H10l-3.2 2.4V14H6.5A1.5 1.5 0 0 1 5 12.5V6A1.5 1.5 0 0 1 6.5 4.5Z"
+                    stroke="currentColor"
+                    stroke-width="1.4"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </span>
+              <p>{{ moduleCoachText }}</p>
+              <button
+                v-if="!moduleCoachInternal"
+                type="button"
+                class="basic-script-copy"
+                :class="{ done: scriptCopied }"
+                :aria-label="scriptCopied ? '话术已复制' : '复制话术'"
+                @click="copyModuleCoach"
+              >
+                {{ scriptCopied ? '已复制' : '复制' }}
+              </button>
+            </div>
+            <div
+              v-else-if="currentModule.script"
+              class="script"
+              :class="{ internal: isInternalScript(currentModule.script) }"
+            >
+              <span class="script-label">
+                {{ isInternalScript(currentModule.script) ? '内部提示' : '沟通话术' }}
+              </span>
+              <p>{{ displayScript(currentModule.script) }}</p>
+              <button
+                v-if="!isInternalScript(currentModule.script)"
+                type="button"
+                class="basic-script-copy"
+                :class="{ done: scriptCopied }"
+                :aria-label="scriptCopied ? '话术已复制' : '复制话术'"
+                @click="copyModuleCoach"
+              >
+                {{ scriptCopied ? '已复制' : '复制' }}
+              </button>
+            </div>
           </div>
           <p v-if="modulePrivacyNotice" class="mod-privacy"> 本模块涉及患者隐私</p>
 
@@ -3367,16 +4134,31 @@ onBeforeUnmount(() => {
                     'is-brought': basicStatusKind(it.field) === 'brought',
                     'is-pending': basicStatusKind(it.field) === 'pending',
                     'is-guide': basicGuideField === it.field,
+                    'is-required-gap': isRequiredGap(it),
+                    'is-risk-gap': isRiskGap(it.field),
+                    'is-ai-parsed': isAiParsedField(it.field),
                   }"
                 >
                   <div class="basic-cell-head">
                     <span class="basic-cell-label">
-                      <i v-if="itemRequired(it)" class="star" aria-hidden="true">*</i>
+                      <i
+                        v-if="itemRequired(it)"
+                        class="star"
+                        :class="{ 'is-miss': !isFilled(it.field) }"
+                        aria-hidden="true"
+                      >*</i>
                       {{ basicFieldLabel(it) }}
+                      <em v-if="isAiParsedField(it.field)" class="ai-parsed-tag">AI 解析</em>
+                      <em v-if="isRequiredGap(it)" class="req-miss-tag">必填未填</em>
+                      <em v-if="isRiskGap(it.field)" class="risk-miss-tag">影响方案</em>
                     </span>
                     <span v-if="basicStatusKind(it.field) === 'brought'" class="confirm-tag confirmed">
                       <i class="confirm-tag-ico" aria-hidden="true">✓</i>
                       已带出
+                    </span>
+                    <span v-else-if="basicStatusKind(it.field) === 'done'" class="confirm-tag confirmed">
+                      <i class="confirm-tag-ico" aria-hidden="true">✓</i>
+                      已确认
                     </span>
                     <button
                       v-else-if="basicStatusKind(it.field) === 'pending'"
@@ -3422,29 +4204,8 @@ onBeforeUnmount(() => {
                     @update:model-value="(v) => setAnswer(it.field, v)"
                   />
                   <p v-if="fieldHint(it.field)" class="metric-warn">{{ fieldHint(it.field) }}</p>
+                  <p v-if="isFilled(it.field)" class="card-source-line">{{ fieldSourceLine(it.field) }}</p>
                 </div>
-              </div>
-              <div v-if="basicIdentitySourceText" class="basic-panel-foot">
-                <span class="q-source">
-                  <svg class="q-source-ico" viewBox="0 0 16 16" aria-hidden="true">
-                    <path
-                      d="M4.5 2.5h5.2L12 4.8v8.7a.8.8 0 0 1-.8.8H4.5a.8.8 0 0 1-.8-.8V3.3a.8.8 0 0 1 .8-.8Z"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.2"
-                    />
-                    <path d="M9.5 2.6v2.4H12" fill="none" stroke="currentColor" stroke-width="1.2" />
-                    <path
-                      d="M5.5 8h5M5.5 10.2h5M5.5 12.4h3.2"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.2"
-                      stroke-linecap="round"
-                    />
-                  </svg>
-                  {{ basicIdentitySourceText }}
-                </span>
-                <span class="q-source-hint">档案预填</span>
               </div>
             </section>
 
@@ -3454,18 +4215,34 @@ onBeforeUnmount(() => {
               class="basic-panel basic-extra"
               :class="{
                 'is-job': it.field === 'profile.occupation',
+                'is-marital': it.field === 'profile.maritalStatus',
                 'is-guide': basicGuideField === it.field,
+                'is-required-gap': isRequiredGap(it),
+                'is-risk-gap': isRiskGap(it.field),
+                'is-ai-parsed': isAiParsedField(it.field),
               }"
               :data-intake-field="it.field"
             >
               <div class="basic-extra-head">
                 <span class="basic-cell-label">
-                  <i v-if="itemRequired(it)" class="star" aria-hidden="true">*</i>
+                  <i
+                    v-if="itemRequired(it)"
+                    class="star"
+                    :class="{ 'is-miss': !isFilled(it.field) }"
+                    aria-hidden="true"
+                  >*</i>
                   {{ ei + basicIdentityItems.length + 1 }}. {{ basicFieldLabel(it) }}
+                  <em v-if="isAiParsedField(it.field)" class="ai-parsed-tag">AI 解析</em>
+                  <em v-if="isRequiredGap(it)" class="req-miss-tag">必填未填</em>
+                  <em v-if="isRiskGap(it.field)" class="risk-miss-tag">影响方案</em>
                 </span>
                 <span v-if="basicStatusKind(it.field) === 'brought'" class="confirm-tag confirmed">
                   <i class="confirm-tag-ico" aria-hidden="true">✓</i>
                   已带出
+                </span>
+                <span v-else-if="basicStatusKind(it.field) === 'done'" class="confirm-tag confirmed">
+                  <i class="confirm-tag-ico" aria-hidden="true">✓</i>
+                  已确认
                 </span>
                 <button
                   v-else-if="basicStatusKind(it.field) === 'pending'"
@@ -3494,7 +4271,481 @@ onBeforeUnmount(() => {
                 @update:model-value="(v) => setAnswer(it.field, v)"
               />
               <p v-if="fieldHint(it.field)" class="metric-warn">{{ fieldHint(it.field) }}</p>
+              <div v-if="isFilled(it.field)" class="basic-panel-foot basic-panel-foot--source">
+                <span class="q-source">
+                  <svg class="q-source-ico" viewBox="0 0 16 16" aria-hidden="true">
+                    <path
+                      d="M4.5 2.5h5.2L12 4.8v8.7a.8.8 0 0 1-.8.8H4.5a.8.8 0 0 1-.8-.8V3.3a.8.8 0 0 1 .8-.8Z"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.2"
+                    />
+                    <path d="M9.5 2.6v2.4H12" fill="none" stroke="currentColor" stroke-width="1.2" />
+                    <path
+                      d="M5.5 8h5M5.5 10.2h5M5.5 12.4h3.2"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.2"
+                      stroke-linecap="round"
+                    />
+                  </svg>
+                  {{ fieldSourceLine(it.field) }}
+                </span>
+              </div>
             </section>
+          </template>
+
+          <!-- 诉求与目标：与基础信息同款轻医疗网格 -->
+          <template v-else-if="isGoalsCard">
+            <template v-for="block in goalsCardBlocks" :key="block.kind === 'pair' ? block.lead.field : block.item.field">
+              <section
+                v-if="block.kind === 'pair'"
+                class="basic-panel basic-extra goals-pair-panel"
+                :class="{
+                  'is-guide':
+                    basicGuideField === block.lead.field ||
+                    basicGuideField === block.mate?.field,
+                  'is-ai-parsed':
+                    isAiParsedField(block.lead.field) ||
+                    (!!block.mate && isAiParsedField(block.mate.field)),
+                }"
+                :data-intake-field="block.lead.field"
+              >
+                <div class="basic-extra-head">
+                  <span class="basic-cell-label">{{ block.no }}. {{ block.title }}</span>
+                </div>
+                <div class="goals-pair-grid">
+                  <div
+                    class="basic-cell goals-pair-cell"
+                    :data-intake-field="block.lead.field"
+                    :class="{
+                      'is-guide': basicGuideField === block.lead.field,
+                      'is-required-gap': isRequiredGap(block.lead),
+                      'is-risk-gap': isRiskGap(block.lead.field),
+                      'is-ai-parsed': isAiParsedField(block.lead.field),
+                    }"
+                  >
+                    <div class="basic-cell-head">
+                      <span class="basic-cell-label">
+                        <i
+                          v-if="itemRequired(block.lead)"
+                          class="star"
+                          :class="{ 'is-miss': !isFilled(block.lead.field) }"
+                          aria-hidden="true"
+                        >*</i>
+                        {{ goalsFieldLabel(block.lead) }}
+                        <em v-if="isAiParsedField(block.lead.field)" class="ai-parsed-tag">AI 解析</em>
+                        <em v-if="isRequiredGap(block.lead)" class="req-miss-tag">必填未填</em>
+                        <em v-if="isRiskGap(block.lead.field)" class="risk-miss-tag">影响方案</em>
+                      </span>
+                      <span v-if="basicStatusKind(block.lead.field) === 'done'" class="confirm-tag confirmed">
+                        <i class="confirm-tag-ico" aria-hidden="true">✓</i>
+                        已确认
+                      </span>
+                      <button
+                        v-else-if="basicStatusKind(block.lead.field) === 'pending'"
+                        type="button"
+                        class="confirm-tag pending"
+                        @click="confirmPrefillField(block.lead.field)"
+                      >
+                        待确认
+                      </button>
+                    </div>
+                    <FieldInput
+                      :field="block.lead.field"
+                      :type="block.lead.type"
+                      :unit="block.lead.unit"
+                      :options="block.lead.options"
+                      :min="block.lead.min"
+                      :max="block.lead.max"
+                      :exclusive="block.lead.exclusive"
+                      :model-value="answers[block.lead.field]"
+                      :disabled="status !== 'DRAFT'"
+                      :anomaly="!!fieldHint(block.lead.field)"
+                      @update:model-value="(v) => setAnswer(block.lead.field, v)"
+                    />
+                    <p v-if="fieldHint(block.lead.field)" class="metric-warn">{{ fieldHint(block.lead.field) }}</p>
+                    <p v-if="isFilled(block.lead.field)" class="card-source-line">{{ fieldSourceLine(block.lead.field) }}</p>
+                  </div>
+                  <div
+                    v-if="block.mate"
+                    class="basic-cell goals-pair-cell"
+                    :data-intake-field="block.mate.field"
+                    :class="{
+                      'is-guide': basicGuideField === block.mate.field,
+                      'is-required-gap': isRequiredGap(block.mate),
+                      'is-risk-gap': isRiskGap(block.mate.field),
+                      'is-ai-parsed': isAiParsedField(block.mate.field),
+                    }"
+                  >
+                    <div class="basic-cell-head">
+                      <span class="basic-cell-label">
+                        <i
+                          v-if="itemRequired(block.mate)"
+                          class="star"
+                          :class="{ 'is-miss': !isFilled(block.mate.field) }"
+                          aria-hidden="true"
+                        >*</i>
+                        {{ goalsFieldLabel(block.mate) }}
+                        <em v-if="isAiParsedField(block.mate.field)" class="ai-parsed-tag">AI 解析</em>
+                        <em v-if="isRequiredGap(block.mate)" class="req-miss-tag">必填未填</em>
+                        <em v-if="isRiskGap(block.mate.field)" class="risk-miss-tag">影响方案</em>
+                      </span>
+                      <span v-if="basicStatusKind(block.mate.field) === 'done'" class="confirm-tag confirmed">
+                        <i class="confirm-tag-ico" aria-hidden="true">✓</i>
+                        已确认
+                      </span>
+                      <button
+                        v-else-if="basicStatusKind(block.mate.field) === 'pending'"
+                        type="button"
+                        class="confirm-tag pending"
+                        @click="confirmPrefillField(block.mate.field)"
+                      >
+                        待确认
+                      </button>
+                    </div>
+                    <FieldInput
+                      :field="block.mate.field"
+                      :type="block.mate.type"
+                      :unit="block.mate.unit"
+                      :options="block.mate.options"
+                      :min="block.mate.min"
+                      :max="block.mate.max"
+                      :exclusive="block.mate.exclusive"
+                      :model-value="answers[block.mate.field]"
+                      :disabled="status !== 'DRAFT'"
+                      :anomaly="!!fieldHint(block.mate.field)"
+                      @update:model-value="(v) => setAnswer(block.mate!.field, v)"
+                    />
+                    <p v-if="fieldHint(block.mate.field)" class="metric-warn">{{ fieldHint(block.mate.field) }}</p>
+                    <p v-if="isFilled(block.mate.field)" class="card-source-line">{{ fieldSourceLine(block.mate.field) }}</p>
+                  </div>
+                </div>
+              </section>
+
+              <section
+                v-else
+                class="basic-panel basic-extra"
+                :class="[
+                  goalsChoiceClass(block.item.field),
+                  {
+                    'is-guide': basicGuideField === block.item.field,
+                    'is-required-gap': isRequiredGap(block.item),
+                    'is-risk-gap': isRiskGap(block.item.field),
+                    'is-ai-parsed': isAiParsedField(block.item.field),
+                  },
+                ]"
+                :data-intake-field="block.item.field"
+              >
+                <div class="basic-extra-head">
+                  <span class="basic-cell-label">
+                    <i
+                      v-if="itemRequired(block.item)"
+                      class="star"
+                      :class="{ 'is-miss': !isFilled(block.item.field) }"
+                      aria-hidden="true"
+                    >*</i>
+                    {{ block.no }}. {{ goalsFieldLabel(block.item) }}
+                    <em v-if="isAiParsedField(block.item.field)" class="ai-parsed-tag">AI 解析</em>
+                    <em v-if="isRequiredGap(block.item)" class="req-miss-tag">必填未填</em>
+                    <em v-if="isRiskGap(block.item.field)" class="risk-miss-tag">影响方案</em>
+                  </span>
+                  <span v-if="basicStatusKind(block.item.field) === 'brought'" class="confirm-tag confirmed">
+                    <i class="confirm-tag-ico" aria-hidden="true">✓</i>
+                    已带出
+                  </span>
+                  <span v-else-if="basicStatusKind(block.item.field) === 'done'" class="confirm-tag confirmed">
+                    <i class="confirm-tag-ico" aria-hidden="true">✓</i>
+                    已确认
+                  </span>
+                  <button
+                    v-else-if="basicStatusKind(block.item.field) === 'pending'"
+                    type="button"
+                    class="confirm-tag pending"
+                    @click="confirmPrefillField(block.item.field)"
+                  >
+                    待确认
+                  </button>
+                  <span v-else-if="basicStatusKind(block.item.field) === 'pick'" class="confirm-tag pick">
+                    待选择
+                  </span>
+                  <span v-else class="confirm-tag fill-guide">待补充</span>
+                </div>
+                <p v-if="block.item.field === 'goal.careTracks'" class="goals-field-hint">
+                  系统已按诉求匹配以下管理方向（可调整）
+                </p>
+                <button
+                  v-if="
+                    block.item.field === 'goal.careTracks' &&
+                    status === 'DRAFT' &&
+                    illnessTrackHints.some((t) => !careTracks.includes(t))
+                  "
+                  type="button"
+                  class="track-hint inline"
+                  @click="adoptIllnessTrackHints"
+                >
+                  病史里有糖尿病或高血压，点此一并纳入
+                </button>
+                <FieldInput
+                  :field="block.item.field"
+                  :type="block.item.type"
+                  :unit="block.item.unit"
+                  :options="block.item.options"
+                  :min="block.item.min"
+                  :max="block.item.max"
+                  :exclusive="block.item.exclusive"
+                  :option-badges="block.item.field === 'goal.careTracks' ? careTrackBadges : undefined"
+                  :model-value="answers[block.item.field]"
+                  :disabled="status !== 'DRAFT'"
+                  :anomaly="!!fieldHint(block.item.field)"
+                  @update:model-value="(v) => setAnswer(block.item.field, v)"
+                />
+                <p
+                  v-if="requiredHoldFields.includes(block.item.field) && !isFilled(block.item.field)"
+                  class="metric-warn"
+                >
+                  这题是必填，填完才能进入下一模块
+                </p>
+                <p v-if="fieldHint(block.item.field)" class="metric-warn">{{ fieldHint(block.item.field) }}</p>
+                <div v-if="isFilled(block.item.field)" class="basic-panel-foot basic-panel-foot--source">
+                  <span class="q-source">{{ fieldSourceLine(block.item.field) }}</span>
+                </div>
+              </section>
+            </template>
+          </template>
+
+          <!-- 其余工作台模块：与基础信息/诉求目标同款题卡 -->
+          <template v-else-if="isStdCardModule">
+            <template
+              v-for="block in stdCardBlocks"
+              :key="block.kind === 'pair' ? block.lead.field : block.item.field"
+            >
+              <section
+                v-if="block.kind === 'pair'"
+                class="basic-panel basic-extra goals-pair-panel"
+                :class="{
+                  'is-guide':
+                    basicGuideField === block.lead.field ||
+                    basicGuideField === block.mate?.field,
+                  'is-ai-parsed':
+                    isAiParsedField(block.lead.field) ||
+                    (!!block.mate && isAiParsedField(block.mate.field)),
+                }"
+                :data-intake-field="block.lead.field"
+              >
+                <div class="basic-extra-head">
+                  <span class="basic-cell-label">{{ block.no }}. {{ block.title }}</span>
+                </div>
+                <div class="goals-pair-grid">
+                  <div
+                    class="basic-cell goals-pair-cell"
+                    :data-intake-field="block.lead.field"
+                    :class="{
+                      'is-guide': basicGuideField === block.lead.field,
+                      'is-required-gap': isRequiredGap(block.lead),
+                      'is-risk-gap': isRiskGap(block.lead.field),
+                      'is-ai-parsed': isAiParsedField(block.lead.field),
+                    }"
+                  >
+                    <div class="basic-cell-head">
+                      <span class="basic-cell-label">
+                        <i
+                          v-if="itemRequired(block.lead)"
+                          class="star"
+                          :class="{ 'is-miss': !isFilled(block.lead.field) }"
+                          aria-hidden="true"
+                        >*</i>
+                        {{ stdFieldLabel(block.lead) }}
+                        <em v-if="isAiParsedField(block.lead.field)" class="ai-parsed-tag">AI 解析</em>
+                        <em v-if="isRequiredGap(block.lead)" class="req-miss-tag">必填未填</em>
+                        <em v-if="isRiskGap(block.lead.field)" class="risk-miss-tag">影响方案</em>
+                      </span>
+                      <span v-if="basicStatusKind(block.lead.field) === 'done'" class="confirm-tag confirmed">
+                        <i class="confirm-tag-ico" aria-hidden="true">✓</i>
+                        已确认
+                      </span>
+                      <button
+                        v-else-if="basicStatusKind(block.lead.field) === 'pending'"
+                        type="button"
+                        class="confirm-tag pending"
+                        @click="confirmPrefillField(block.lead.field)"
+                      >
+                        待确认
+                      </button>
+                      <span v-else class="confirm-tag fill-guide">待补充</span>
+                    </div>
+                    <FieldInput
+                      :field="block.lead.field"
+                      :type="block.lead.type"
+                      :unit="block.lead.unit"
+                      :options="block.lead.options"
+                      :min="block.lead.min"
+                      :max="block.lead.max"
+                      :exclusive="block.lead.exclusive"
+                      :model-value="answers[block.lead.field]"
+                      :disabled="status !== 'DRAFT'"
+                      :anomaly="!!fieldHint(block.lead.field)"
+                      @update:model-value="(v) => setAnswer(block.lead.field, v)"
+                    />
+                    <p v-if="fieldHint(block.lead.field)" class="metric-warn">{{ fieldHint(block.lead.field) }}</p>
+                    <p v-if="isFilled(block.lead.field)" class="card-source-line">{{ fieldSourceLine(block.lead.field) }}</p>
+                  </div>
+                  <div
+                    v-if="block.mate"
+                    class="basic-cell goals-pair-cell"
+                    :data-intake-field="block.mate.field"
+                    :class="{
+                      'is-guide': basicGuideField === block.mate.field,
+                      'is-required-gap': isRequiredGap(block.mate),
+                      'is-risk-gap': isRiskGap(block.mate.field),
+                      'is-ai-parsed': isAiParsedField(block.mate.field),
+                    }"
+                  >
+                    <div class="basic-cell-head">
+                      <span class="basic-cell-label">
+                        <i
+                          v-if="itemRequired(block.mate)"
+                          class="star"
+                          :class="{ 'is-miss': !isFilled(block.mate.field) }"
+                          aria-hidden="true"
+                        >*</i>
+                        {{ stdFieldLabel(block.mate) }}
+                        <em v-if="isAiParsedField(block.mate.field)" class="ai-parsed-tag">AI 解析</em>
+                        <em v-if="isRequiredGap(block.mate)" class="req-miss-tag">必填未填</em>
+                        <em v-if="isRiskGap(block.mate.field)" class="risk-miss-tag">影响方案</em>
+                      </span>
+                      <span v-if="basicStatusKind(block.mate.field) === 'done'" class="confirm-tag confirmed">
+                        <i class="confirm-tag-ico" aria-hidden="true">✓</i>
+                        已确认
+                      </span>
+                      <button
+                        v-else-if="basicStatusKind(block.mate.field) === 'pending'"
+                        type="button"
+                        class="confirm-tag pending"
+                        @click="confirmPrefillField(block.mate.field)"
+                      >
+                        待确认
+                      </button>
+                      <span v-else class="confirm-tag fill-guide">待补充</span>
+                    </div>
+                    <FieldInput
+                      :field="block.mate.field"
+                      :type="block.mate.type"
+                      :unit="block.mate.unit"
+                      :options="block.mate.options"
+                      :min="block.mate.min"
+                      :max="block.mate.max"
+                      :exclusive="block.mate.exclusive"
+                      :model-value="answers[block.mate.field]"
+                      :disabled="status !== 'DRAFT'"
+                      :anomaly="!!fieldHint(block.mate.field)"
+                      @update:model-value="(v) => setAnswer(block.mate!.field, v)"
+                    />
+                    <p v-if="fieldHint(block.mate.field)" class="metric-warn">{{ fieldHint(block.mate.field) }}</p>
+                    <p v-if="isFilled(block.mate.field)" class="card-source-line">{{ fieldSourceLine(block.mate.field) }}</p>
+                  </div>
+                </div>
+                <p
+                  v-if="block.lead.field === 'metric.HEIGHT' && bmi != null"
+                  class="std-pair-note"
+                >
+                  BMI {{ bmi }}<template v-if="bmiBand"> · {{ bmiBand.label }}</template>
+                </p>
+              </section>
+
+              <section
+                v-else
+                class="basic-panel basic-extra"
+                :class="[
+                  stdChoiceClass(block.item),
+                  {
+                    'is-guide': basicGuideField === block.item.field,
+                    'is-required-gap': isRequiredGap(block.item),
+                    'is-risk-gap': isRiskGap(block.item.field),
+                    'is-ai-parsed': isAiParsedField(block.item.field),
+                  },
+                ]"
+                :data-intake-field="block.item.field"
+              >
+                <div class="basic-extra-head">
+                  <span class="basic-cell-label">
+                    <i
+                      v-if="itemRequired(block.item)"
+                      class="star"
+                      :class="{ 'is-miss': !isFilled(block.item.field) }"
+                      aria-hidden="true"
+                    >*</i>
+                    {{ block.no }}. {{ stdFieldLabel(block.item) }}
+                    <em v-if="isAiParsedField(block.item.field)" class="ai-parsed-tag">AI 解析</em>
+                    <em v-if="isRequiredGap(block.item)" class="req-miss-tag">必填未填</em>
+                    <em v-if="isRiskGap(block.item.field)" class="risk-miss-tag">影响方案</em>
+                  </span>
+                  <span v-if="basicStatusKind(block.item.field) === 'brought'" class="confirm-tag confirmed">
+                    <i class="confirm-tag-ico" aria-hidden="true">✓</i>
+                    已带出
+                  </span>
+                  <span v-else-if="basicStatusKind(block.item.field) === 'done'" class="confirm-tag confirmed">
+                    <i class="confirm-tag-ico" aria-hidden="true">✓</i>
+                    已确认
+                  </span>
+                  <button
+                    v-else-if="basicStatusKind(block.item.field) === 'pending'"
+                    type="button"
+                    class="confirm-tag pending"
+                    @click="confirmPrefillField(block.item.field)"
+                  >
+                    待确认
+                  </button>
+                  <span v-else-if="basicStatusKind(block.item.field) === 'pick'" class="confirm-tag pick">
+                    待选择
+                  </span>
+                  <span v-else class="confirm-tag fill-guide">待补充</span>
+                </div>
+                <p
+                  v-if="block.item.field === 'medication.current' && medListNeedsNames(answers[block.item.field])"
+                  class="med-nudge"
+                >
+                  请补充具体的药名与剂量，以便生成更精准的用药提醒
+                </p>
+                <FieldInput
+                  :field="block.item.field"
+                  :type="block.item.type"
+                  :unit="block.item.unit"
+                  :options="block.item.options"
+                  :min="block.item.min"
+                  :max="block.item.max"
+                  :exclusive="block.item.exclusive"
+                  :placeholder="
+                    block.item.field === 'basic.medical.mainDiscomfort'
+                      ? '可以不填，例如最近头晕、没力气'
+                      : undefined
+                  "
+                  :model-value="answers[block.item.field]"
+                  :disabled="status !== 'DRAFT'"
+                  :anomaly="!!fieldHint(block.item.field)"
+                  @update:model-value="(v) => setAnswer(block.item.field, v)"
+                />
+                <p
+                  v-if="requiredHoldFields.includes(block.item.field) && !isFilled(block.item.field)"
+                  class="metric-warn"
+                >
+                  这题是必填，填完才能进入下一模块
+                </p>
+                <p v-if="adherenceNote(block.item.field)" class="adhere-hint">
+                  {{ adherenceNote(block.item.field) }}
+                </p>
+                <p v-if="fieldHint(block.item.field)" class="metric-warn">{{ fieldHint(block.item.field) }}</p>
+                <p
+                  v-if="block.item.field === 'measure.method' && answers['measure.method'] === 'SELF_REPORT'"
+                  class="self-report-hint"
+                >
+                  自述数据可能存在误差，建议后续使用设备复测校准。
+                </p>
+                <div v-if="isFilled(block.item.field)" class="basic-panel-foot basic-panel-foot--source">
+                  <span class="q-source">{{ fieldSourceLine(block.item.field) }}</span>
+                </div>
+              </section>
+            </template>
           </template>
 
           <template v-else>
@@ -3511,6 +4762,7 @@ onBeforeUnmount(() => {
               hit: highlightHits.some((h) => h.field === it.field),
               req: itemRequired(it),
               filled: isFilled(it.field),
+              'required-gap': isRequiredGap(it),
               prefill: isPrefillTone(it.field),
               dirty: isDirty(it.field),
               focus: focusedField === it.field,
@@ -3528,8 +4780,15 @@ onBeforeUnmount(() => {
               <div class="q-main">
                 <div class="q-label-row">
                   <span class="q-label">
-                    <i v-if="itemRequired(it)" class="star" aria-hidden="true">*</i>
+                    <i
+                      v-if="itemRequired(it)"
+                      class="star"
+                      :class="{ 'is-miss': !isFilled(it.field) }"
+                      aria-hidden="true"
+                    >*</i>
                     {{ questionLabelFor(it) }}
+                    <em v-if="isRequiredGap(it)" class="req-miss-tag">必填未填</em>
+                    <em v-if="isRiskGap(it.field)" class="risk-miss-tag">影响方案</em>
                     <span
                       v-if="it.field !== FIELD_STAFF_AI_SUMMARY && it.field !== 'goal.careTracks' && questionHint(it.label)"
                       class="q-hint"
@@ -3622,9 +4881,11 @@ onBeforeUnmount(() => {
           </div>
           </template>
 
-          <div class="form-foot" :class="{ 'form-foot--basic': isBasicProfileCard }">
-            <template v-if="isBasicProfileCard">
-              <el-button @click="onBasicProfilePrev">上一步</el-button>
+          <div class="form-foot" :class="{ 'form-foot--basic': isCardModule }">
+            <template v-if="isCardModule">
+              <el-button @click="isBasicProfileCard ? onBasicProfilePrev() : goPrevModule()">
+                {{ isBasicProfileCard ? '上一步' : prevModuleTitle ? `上一模块：${prevModuleTitle}` : '上一模块' }}
+              </el-button>
               <span class="form-foot-spacer" />
               <el-button
                 v-if="currentModuleIndex < visibleModules.length - 1"
@@ -3694,26 +4955,57 @@ onBeforeUnmount(() => {
         </template>
         <el-empty v-else description="请选择左侧模块" />
       </main>
-      <aside v-if="workbench && currentModule && !extractReview" class="wb-rail" :class="{ 'wb-rail--basic': isBasicProfileCard }">
+      <aside v-if="workbench && currentModule && !extractReview" class="wb-rail" :class="{ 'wb-rail--basic': isCardModule }">
         <h3>
           本模块进度
-          <span>{{ isBasicProfileCard ? basicProgressCount : currentFilledCount }}/{{ currentVisibleItems.length }}</span>
+          <span>{{ isCardModule ? basicProgressCount : currentFilledCount }}/{{ currentVisibleItems.length }}</span>
         </h3>
         <ul>
           <li
             v-for="it in currentVisibleItems"
             :key="it.field"
-            :class="isBasicProfileCard ? basicRailState(it.field) : { done: isFilled(it.field) }"
+            role="button"
+            tabindex="0"
+            :class="[
+              isCardModule ? basicRailState(it.field) : { done: isFilled(it.field) },
+              { 'is-ai': isAiParsedField(it.field) },
+            ]"
+            @click="focusRailField(it.field)"
+            @keydown.enter.prevent="focusRailField(it.field)"
           >
-            <span>{{ metricShortLabel(basicFieldLabel(it), it.field) }}</span>
-            <em v-if="isBasicProfileCard && basicGuideField === it.field" class="wb-rail-focus">当前焦点</em>
+            <span>{{ cardFieldLabel(it) }}</span>
+            <em v-if="isAiParsedField(it.field)" class="wb-rail-ai">AI</em>
+            <em v-else-if="isCardModule && basicGuideField === it.field" class="wb-rail-focus">当前焦点</em>
           </li>
         </ul>
-        <div v-if="isBasicProfileCard && currentModule.script" class="wb-script">
-          <span class="wb-script-label">
-            {{ isInternalScript(currentModule.script) ? '内部提示' : '沟通话术' }}
-          </span>
-          <p>{{ displayScript(currentModule.script) }}</p>
+        <div v-if="isCardModule" class="wb-tips wb-parse">
+          <span class="wb-tips-label">沟通记录解析</span>
+          <p class="wb-parse-lead">
+            把与客户沟通的原文贴进来，AI 会填入「{{ currentModule.title }}」题目；解析成功后左侧会标「AI 解析」。
+          </p>
+          <textarea
+            v-model="moduleParseText"
+            class="wb-parse-box"
+            :maxlength="MODULE_PARSE_LIMIT"
+            :disabled="status !== 'DRAFT' || moduleParsing"
+            rows="5"
+            :placeholder="moduleParsePlaceholder"
+          />
+          <div class="wb-parse-meta">
+            <span>{{ moduleParseText.length }} / {{ MODULE_PARSE_LIMIT }}</span>
+            <button type="button" class="wb-parse-link" :disabled="moduleParsing" @click="pasteModuleParseText">
+              粘贴
+            </button>
+          </div>
+          <button
+            type="button"
+            class="wb-parse-btn"
+            :disabled="status !== 'DRAFT' || moduleParsing || !moduleParseText.trim()"
+            @click="runModuleParse"
+          >
+            {{ moduleParsing ? '正在解析…' : '解析到本模块' }}
+          </button>
+          <p v-if="moduleParseHint" class="wb-parse-hint">{{ moduleParseHint }}</p>
         </div>
         <p v-else-if="currentModule.script" class="wb-hint">{{ displayScript(currentModule.script) }}</p>
       </aside>
@@ -4043,7 +5335,19 @@ onBeforeUnmount(() => {
 }
 
 .intake--workbench .body {
-  grid-template-columns: 220px minmax(0, 1fr) 232px;
+  grid-template-columns: 220px minmax(0, 1fr) 240px;
+}
+.intake--workbench.intake--embedded .body {
+  /* shellChrome 工作台：embedded 不得压成两列，需与顶栏三区同宽竖线对齐 */
+  grid-template-columns: 220px minmax(0, 1fr) 240px;
+}
+.intake--workbench .nav {
+  border-right: 1px solid rgba(226, 232, 240, 0.7);
+}
+.intake--workbench .wb-rail {
+  width: auto;
+  min-width: 0;
+  border-left: 1px solid rgba(226, 232, 240, 0.7);
 }
 .nav-more {
   border: 0;
@@ -4105,6 +5409,12 @@ onBeforeUnmount(() => {
   padding: 6px 0 6px 16px;
   color: var(--ink-500);
   font-size: 13px;
+  cursor: pointer;
+  border-radius: 8px;
+  transition: background 0.15s ease;
+}
+.wb-rail li:hover {
+  background: rgba(248, 250, 252, 0.9);
 }
 .wb-rail li.done {
   color: var(--success-600);
@@ -4163,25 +5473,134 @@ onBeforeUnmount(() => {
   font-size: 12px;
   line-height: 1.5;
 }
-.wb-script {
+.wb-tips {
   margin-top: 18px;
-  padding: 12px 12px 10px;
+  padding: 12px;
   border-radius: 10px;
-  background: #eff6ff;
-  border: 1px solid #dbeafe;
+  background: #f8fafc;
+  border: 1px solid #e8eef6;
 }
-.wb-script-label {
+.wb-tips-label {
   display: block;
-  margin-bottom: 6px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  font-weight: 650;
+  color: #64748b;
+}
+.wb-tips p {
+  margin: 0 0 6px;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.wb-tips p:last-child {
+  margin-bottom: 0;
+}
+.wb-parse-lead {
+  margin: 0 0 8px !important;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.wb-parse-box {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  min-height: 96px;
+  padding: 8px 10px;
+  border: 1px solid #dbe4f0;
+  border-radius: 8px;
+  background: #fff;
+  color: #0f172a;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.wb-parse-box:focus {
+  outline: none;
+  border-color: #93c5fd;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+.wb-parse-box:disabled {
+  opacity: 0.7;
+  background: #f8fafc;
+}
+.wb-parse-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 6px;
+  color: #94a3b8;
+  font-size: 11px;
+}
+.wb-parse-link {
+  border: none;
+  background: transparent;
+  color: #2563eb;
   font-size: 12px;
   font-weight: 600;
-  color: #2563eb;
+  cursor: pointer;
+  padding: 0;
 }
-.wb-script p {
-  margin: 0;
-  color: #475569;
+.wb-parse-link:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.wb-parse-btn {
+  width: 100%;
+  margin-top: 10px;
+  height: 34px;
+  border: none;
+  border-radius: 8px;
+  background: #2563eb;
+  color: #fff;
   font-size: 13px;
-  line-height: 1.6;
+  font-weight: 650;
+  cursor: pointer;
+}
+.wb-parse-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.wb-parse-hint {
+  margin: 8px 0 0 !important;
+  color: #475569;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.wb-rail li.is-ai span {
+  color: #1d4ed8;
+}
+.wb-rail-ai {
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: #dbeafe;
+  color: #1d4ed8;
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 700;
+  line-height: 1.3;
+}
+.ai-parsed-tag {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #dbeafe;
+  color: #1d4ed8;
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 700;
+  line-height: 1.35;
+  vertical-align: middle;
+}
+.basic-panel.is-ai-parsed,
+.basic-cell.is-ai-parsed {
+  border-color: #93c5fd;
+  box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.08);
+  background: linear-gradient(180deg, #f8fbff 0%, #ffffff 48%);
 }
 .metric-grid {
   display: grid;
@@ -4245,11 +5664,40 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 .top--shell {
-  padding-top: 8px;
-  border-top: 1px solid var(--ink-100);
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr) 240px;
+  align-items: stretch;
+  gap: 0;
+  height: 56px;
+  min-height: 56px;
+  padding: 0;
+  border-top: 1px solid rgba(226, 232, 240, 0.8);
+  border-bottom: 1px solid rgba(226, 232, 240, 0.8);
+  background: #fff;
 }
-.top-left--shell {
-  display: none;
+.top-zone {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 0;
+}
+.top-zone--left {
+  flex-shrink: 0;
+  padding: 0 16px;
+  border-right: 1px solid rgba(226, 232, 240, 0.7);
+}
+.top-zone--mid {
+  flex: 1;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 24px;
+}
+.top-zone--right {
+  flex-shrink: 0;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 0 16px;
+  border-left: 1px solid rgba(226, 232, 240, 0.7);
 }
 
 .top-left {
@@ -4309,6 +5757,15 @@ onBeforeUnmount(() => {
   background: #f8fafc;
   border: 1px solid #e8eef6;
 }
+.archive-meter--compact {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  gap: 10px;
+}
 
 .archive-meter-ring {
   width: 48px;
@@ -4317,6 +5774,10 @@ onBeforeUnmount(() => {
   display: grid;
   place-items: center;
   flex-shrink: 0;
+}
+.archive-meter--compact .archive-meter-ring {
+  width: 36px;
+  height: 36px;
 }
 
 .archive-meter-ring span {
@@ -4330,6 +5791,11 @@ onBeforeUnmount(() => {
   font-size: 11px;
   font-weight: 700;
 }
+.archive-meter--compact .archive-meter-ring span {
+  width: 28px;
+  height: 28px;
+  font-size: 10px;
+}
 
 .archive-meter.done .archive-meter-ring span {
   color: var(--success-600);
@@ -4339,6 +5805,10 @@ onBeforeUnmount(() => {
   min-width: 0;
   display: grid;
   gap: 2px;
+}
+.archive-meter--compact .archive-meter-copy {
+  gap: 3px;
+  flex: 1;
 }
 
 .archive-meter-copy strong {
@@ -4352,32 +5822,106 @@ onBeforeUnmount(() => {
   line-height: 1.35;
   color: var(--ink-400);
 }
+.archive-meter--compact .archive-meter-copy small {
+  font-size: 10px;
+  color: #94a3b8;
+}
+.archive-meter-bar {
+  display: block;
+  width: 100%;
+  max-width: 108px;
+  height: 3px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+.archive-meter-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #2563eb;
+}
+.archive-meter.done .archive-meter-bar i {
+  background: #16a34a;
+}
 
 .mode-mini {
+  position: relative;
+  z-index: 2;
   display: inline-flex;
-  padding: 2px;
+  padding: 3px;
   border-radius: 999px;
-  background: var(--ink-100);
-  border: 1px solid var(--ink-200);
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
 }
 
 .mode-mini button {
   appearance: none;
   border: none;
   background: transparent;
-  color: var(--ink-500);
+  color: #64748b;
   font-size: 12px;
   font-weight: 600;
   line-height: 1;
-  padding: 6px 8px;
+  padding: 7px 12px;
   border-radius: 999px;
   cursor: pointer;
 }
 
 .mode-mini button.on {
-  background: var(--white);
-  color: var(--ink-800);
-  box-shadow: 0 1px 2px var(--ink-a08);
+  background: #2563eb;
+  color: #fff;
+  box-shadow: 0 1px 2px rgba(37, 99, 235, 0.25);
+}
+
+.top-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.top-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.top-btn--ghost {
+  border: 1px solid #e2e8f0;
+  background: #fff;
+  color: #334155;
+}
+.top-btn--ghost:hover:not(:disabled) {
+  background: #f8fafc;
+}
+.top-btn--primary {
+  border: 0;
+  padding: 0 16px;
+  background: #2563eb;
+  color: #fff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+.top-btn--primary:hover:not(:disabled) {
+  background: #1d4ed8;
+}
+.save-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #cbd5e1;
+  flex-shrink: 0;
+}
+.save-dot.on {
+  background: #16a34a;
+}
+.save-dot.err {
+  background: #d97706;
 }
 
 .confirm-patient-banner {
@@ -4859,15 +6403,18 @@ onBeforeUnmount(() => {
 .save {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ink-400);
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #64748b;
   white-space: nowrap;
 }
 
 .save.ok {
-  color: var(--green-600);
+  color: #64748b;
+}
+.top-zone--mid .save {
+  margin-left: auto;
 }
 
 .save-check {
@@ -4901,6 +6448,9 @@ onBeforeUnmount(() => {
   padding: 12px 10px;
   border-right: 0 solid var(--ink-200);
   background: var(--white);
+}
+.nav--shell {
+  padding-top: 8px;
 }
 
 .nav-head {
@@ -5043,6 +6593,14 @@ onBeforeUnmount(() => {
   font-weight: 700;
   box-shadow: inset 3px 0 0 var(--brand-500);
 }
+.nav-item.on::after,
+.nav-item.on::before {
+  content: none !important;
+}
+.nav-item.on .nav-marks {
+  /* 选中态只保留左侧蓝条与浅蓝底，不叠英文/多余角标 */
+  opacity: 0.9;
+}
 .nav-item:focus-visible {
   outline: 2px solid var(--brand-500);
   outline-offset: 2px;
@@ -5057,8 +6615,8 @@ onBeforeUnmount(() => {
 .nav-mark {
   flex-shrink: 0;
   display: inline-block;
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
   border-radius: 50%;
   background: var(--ink-300);
 }
@@ -5208,6 +6766,39 @@ onBeforeUnmount(() => {
 
 .form--canvas {
   background: #f4f7fa;
+  /* 取消顶 padding，避免 sticky 标题与上方操作栏之间漏出滚动内容 */
+  padding-top: 0;
+}
+
+.form-pin.is-sticky {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  margin: 0 -24px 16px;
+  padding: 12px 24px 12px;
+  background: rgba(244, 247, 250, 0.95);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  border-bottom: 1px solid rgba(226, 232, 240, 0.95);
+  box-shadow: 0 8px 16px -12px rgba(15, 23, 42, 0.18);
+}
+/* 向上多盖 2px，挡住亚像素缝 / 操作栏底边 */
+.form-pin.is-sticky::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -2px;
+  height: 4px;
+  background: rgba(244, 247, 250, 0.95);
+  pointer-events: none;
+}
+.form-pin.is-sticky .form-head {
+  margin-bottom: 10px;
+}
+.form-pin.is-sticky .basic-script,
+.form-pin.is-sticky .script {
+  margin-bottom: 0;
 }
 
 .form-head {
@@ -5220,6 +6811,13 @@ onBeforeUnmount(() => {
 
 .form-head-text {
   min-width: 0;
+}
+.form-head-text--inline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
 }
 
 .mod-kicker {
@@ -5235,11 +6833,94 @@ onBeforeUnmount(() => {
   line-height: 1.3;
 }
 
+.mod-badge {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid #e2e8f0;
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
 .mod-sub {
   margin: 6px 0 0;
   font-size: 12px;
   color: var(--ink-400);
   line-height: 1.4;
+}
+
+.basic-script {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0 0 16px;
+  padding: 12px 16px;
+  border: 1px solid #dbeafe;
+  border-radius: 12px;
+  background: rgba(239, 246, 255, 0.7);
+}
+.basic-script-ico {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  flex-shrink: 0;
+  color: #3b82f6;
+}
+.basic-script-ico svg {
+  width: 18px;
+  height: 18px;
+}
+.basic-script p {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  color: #475569;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.basic-script-copy {
+  flex-shrink: 0;
+  height: 24px;
+  margin-top: 0;
+  padding: 0 8px;
+  border: 1px solid #bfdbfe;
+  border-radius: 6px;
+  background: #fff;
+  color: #1d4ed8;
+  font-size: 12px;
+  line-height: 22px;
+  cursor: pointer;
+}
+.basic-script-copy:hover {
+  background: #eff6ff;
+}
+.basic-script-copy:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+.basic-script-copy.done {
+  border-color: #bbf7d0;
+  color: #166534;
+  background: #f0fdf4;
+}
+.script {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 6px 10px;
+}
+.script .script-label {
+  grid-column: 1 / -1;
+}
+.script p {
+  margin: 0;
+  min-width: 0;
 }
 
 .form-nav {
@@ -5521,9 +7202,57 @@ onBeforeUnmount(() => {
 }
 
 .basic-cell-label .star {
-  color: #ef4444;
+  color: #e11d48;
   font-style: normal;
   margin-right: 2px;
+}
+
+.basic-cell-label {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.req-miss-tag,
+.risk-miss-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  margin-left: 6px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-style: normal;
+  font-weight: 700;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.req-miss-tag {
+  color: #9f1239;
+  background: #ffe4e6;
+  border: 1px solid #fb7185;
+}
+
+.risk-miss-tag {
+  color: #92400e;
+  background: #fef3c7;
+  border: 1px solid #f59e0b;
+}
+
+.basic-cell.is-required-gap,
+.basic-panel.is-required-gap,
+.q.required-gap {
+  border-width: 2px;
+  border-color: #e11d48;
+  background: #fff1f2;
+}
+
+.basic-cell.is-risk-gap:not(.is-required-gap),
+.basic-panel.is-risk-gap:not(.is-required-gap),
+.q.risk-gap:not(.required-gap) {
+  border-width: 2px;
+  border-color: #d97706;
+  background: #fffbeb;
 }
 
 .basic-cell-link {
@@ -5576,6 +7305,9 @@ onBeforeUnmount(() => {
   padding-top: 10px;
   border-top: 1px solid #eef2f7;
 }
+.basic-panel-foot--source {
+  justify-content: flex-start;
+}
 
 .basic-extra-head {
   display: flex;
@@ -5593,31 +7325,331 @@ onBeforeUnmount(() => {
 
 .basic-extra.is-job :deep(.btn-group) {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 10px;
+  margin-top: 12px;
 }
 
 .basic-extra.is-job :deep(.opt-btn) {
   justify-content: center;
+  height: 40px;
   border-radius: 8px;
-  padding: 8px 10px;
+  padding: 0 8px;
   border: 1px solid #e2e8f0;
-  background: #fff;
+  background: rgba(248, 250, 252, 0.5);
   color: #334155;
+  font-size: 13px;
   white-space: normal;
   text-align: center;
 }
 
 .basic-extra.is-job :deep(.opt-btn:hover:not(:disabled)) {
   border-color: #60a5fa;
-  background: rgba(239, 246, 255, 0.5);
 }
 
 .basic-extra.is-job :deep(.opt-btn.on) {
-  border-color: #2563eb;
+  border: 2px solid #3b82f6;
   background: #eff6ff;
-  color: #1d4ed8;
+  color: #2563eb;
   font-weight: 600;
+}
+
+.basic-extra.is-marital :deep(.btn-group) {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.basic-extra.is-marital :deep(.opt-btn) {
+  justify-content: center;
+  height: 40px;
+  border-radius: 8px;
+  padding: 0 10px;
+  border: 1px solid #e2e8f0;
+  background: rgba(248, 250, 252, 0.5);
+  color: #334155;
+  font-size: 14px;
+  text-align: center;
+}
+
+.basic-extra.is-marital :deep(.opt-btn:hover:not(:disabled)) {
+  border-color: #60a5fa;
+}
+
+.basic-extra.is-marital :deep(.opt-btn.on) {
+  border: 2px solid #3b82f6;
+  background: #eff6ff;
+  color: #2563eb;
+  font-weight: 600;
+}
+
+.goals-field-hint {
+  margin: -4px 0 10px;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.basic-extra.is-appeal :deep(.btn-group) {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.basic-extra.is-tracks :deep(.btn-group) {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 4px;
+  overflow: visible;
+}
+
+.basic-extra.is-constraints :deep(.btn-group) {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.basic-extra.is-choice-std :deep(.btn-group) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 12px;
+  margin-top: 4px;
+}
+.basic-extra.is-choice-3 :deep(.btn-group) {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.basic-extra.is-choice-4 :deep(.btn-group) {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.basic-extra.is-choice-5 :deep(.btn-group) {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.basic-extra.is-choice-dense :deep(.btn-group) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+.basic-extra.is-choice-dense :deep(.opt-btn) {
+  justify-content: center;
+  height: 36px;
+  min-height: 36px;
+  border-radius: 8px;
+  padding: 0 12px;
+  border: 1px solid #e2e8f0;
+  background: rgba(248, 250, 252, 0.5);
+  color: #334155;
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.basic-extra.is-choice-dense :deep(.opt-btn:hover:not(:disabled)) {
+  border-color: #60a5fa;
+}
+.basic-extra.is-choice-dense :deep(.opt-btn.on) {
+  border: 2px solid #3b82f6;
+  background: #eff6ff;
+  color: #2563eb;
+  font-weight: 600;
+}
+.std-pair-note {
+  margin: 12px 0 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.card-source-line {
+  margin: 8px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid #eef2f7;
+  color: #94a3b8;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+/* 其余模块单题数字输入：避免整行超长空框 */
+.intake--workbench .basic-extra:not(.goals-pair-panel) :deep(.num-row) {
+  max-width: 280px;
+  position: relative;
+}
+.intake--workbench .basic-extra:not(.goals-pair-panel) :deep(.el-input-number .el-input__wrapper) {
+  height: 40px;
+  min-height: 40px;
+  padding-right: 52px;
+  border-radius: 8px;
+  background: rgba(248, 250, 252, 0.7);
+  box-shadow: 0 0 0 1px #e2e8f0 inset;
+}
+.intake--workbench .basic-extra:not(.goals-pair-panel) :deep(.el-input-number .el-input__wrapper.is-focus) {
+  background: #fff;
+}
+.intake--workbench .basic-extra:not(.goals-pair-panel) :deep(.num-row .unit) {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 1;
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 500;
+  pointer-events: none;
+}
+.intake--workbench .basic-extra:not(.goals-pair-panel) :deep(.num-clear) {
+  position: absolute;
+  right: 36px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
+}
+.intake--workbench .basic-extra :deep(textarea),
+.intake--workbench .basic-extra :deep(.el-textarea__inner) {
+  min-height: 88px;
+  border-radius: 10px;
+  background: rgba(248, 250, 252, 0.7);
+}
+
+@media (max-width: 900px) {
+  .basic-extra.is-choice-5 :deep(.btn-group) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.basic-extra.is-appeal :deep(.opt-btn),
+.basic-extra.is-tracks :deep(.opt-btn),
+.basic-extra.is-constraints :deep(.opt-btn),
+.basic-extra.is-choice-std :deep(.opt-btn) {
+  justify-content: center;
+  align-items: center;
+  height: 40px;
+  min-height: 40px;
+  border-radius: 8px;
+  padding: 0 16px;
+  border: 1px solid #e2e8f0;
+  background: rgba(248, 250, 252, 0.5);
+  color: #334155;
+  font-size: 13px;
+  line-height: 1.2;
+  text-align: center;
+  white-space: nowrap;
+  overflow: visible;
+}
+
+.basic-extra.is-constraints :deep(.opt-btn) {
+  font-size: 12px;
+  padding: 0 10px;
+}
+
+.basic-extra.is-tracks :deep(.opt-btn.has-badge) {
+  padding-inline: 12px;
+}
+
+.basic-extra.is-tracks :deep(.opt-label) {
+  white-space: nowrap;
+}
+
+.basic-extra.is-appeal :deep(.opt-btn:hover:not(:disabled)),
+.basic-extra.is-tracks :deep(.opt-btn:hover:not(:disabled)),
+.basic-extra.is-constraints :deep(.opt-btn:hover:not(:disabled)),
+.basic-extra.is-choice-std :deep(.opt-btn:hover:not(:disabled)) {
+  border-color: #60a5fa;
+}
+
+.basic-extra.is-appeal :deep(.opt-btn.on),
+.basic-extra.is-tracks :deep(.opt-btn.on),
+.basic-extra.is-constraints :deep(.opt-btn.on),
+.basic-extra.is-choice-std :deep(.opt-btn.on) {
+  border: 2px solid #3b82f6;
+  background: #eff6ff;
+  color: #2563eb;
+  font-weight: 600;
+}
+
+.goals-pair-panel {
+  overflow: visible;
+}
+
+.goals-pair-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.goals-pair-cell {
+  padding: 10px 12px 12px;
+  border: 1px solid #eef2f7;
+  border-radius: 10px;
+  background: #f8fafc;
+}
+
+.goals-pair-cell.is-guide {
+  background: #fff;
+}
+
+.goals-pair-cell :deep(.num-row) {
+  gap: 0;
+}
+
+.goals-pair-cell :deep(.num-row .el-input-number) {
+  width: 100%;
+}
+
+.goals-pair-cell :deep(.el-input-number .el-input__wrapper) {
+  height: 40px;
+  min-height: 40px;
+  padding-right: 52px;
+  border-radius: 8px;
+  background: rgba(248, 250, 252, 0.7);
+  box-shadow: 0 0 0 1px #e2e8f0 inset;
+}
+
+.goals-pair-cell :deep(.el-input-number .el-input__wrapper:hover),
+.goals-pair-cell :deep(.el-input-number .el-input__wrapper.is-focus) {
+  background: #fff;
+}
+
+.goals-pair-cell :deep(.num-row) {
+  position: relative;
+}
+
+.goals-pair-cell :deep(.num-row .unit) {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 1;
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 500;
+  pointer-events: none;
+}
+
+.goals-pair-cell :deep(.num-clear) {
+  position: absolute;
+  right: 36px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
+}
+
+@media (max-width: 720px) {
+  .basic-extra.is-appeal :deep(.btn-group),
+  .basic-extra.is-tracks :deep(.btn-group) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .basic-extra.is-constraints :deep(.btn-group) {
+    grid-template-columns: 1fr;
+  }
+  .goals-pair-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .confirm-tag.pick {
@@ -5736,8 +7768,8 @@ onBeforeUnmount(() => {
 
 .q.risk-gap,
 .q.risk-gap.focus {
-  border-color: var(--amber-200);
-  background: var(--amber-50);
+  border-color: #f59e0b;
+  background: #fffbeb;
 }
 
 .q.focus {
@@ -5868,9 +7900,17 @@ onBeforeUnmount(() => {
 }
 
 .star {
-  color: var(--rose-500);
+  color: #e11d48;
   font-style: normal;
-  margin-right: 2px;
+  font-weight: 800;
+  font-size: 16px;
+  line-height: 1;
+  margin-right: 3px;
+}
+
+.star.is-miss {
+  color: #be123c;
+  font-size: 18px;
 }
 
 .q-tags {
@@ -6794,6 +8834,11 @@ onBeforeUnmount(() => {
 @media (max-width: 1100px) {
   .body {
     grid-template-columns: 180px minmax(0, 1fr) 300px;
+  }
+  .intake--workbench .body,
+  .intake--workbench.intake--embedded .body,
+  .top--shell {
+    grid-template-columns: 180px minmax(0, 1fr) 220px;
   }
 }
 

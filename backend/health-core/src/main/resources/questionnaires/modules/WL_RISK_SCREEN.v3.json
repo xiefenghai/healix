@@ -2,7 +2,7 @@
   "code": "WL_RISK_SCREEN",
   "version": 3,
   "title": "减重风险筛查",
-  "script": "减重安全筛查：进食障碍史与期望速度。是否求助过改面诊追问。",
+  "script": "还有两件和减重安全有关的事，方便的话请按实际情况说，不想细说也可以先停一下。以前有没有出现过吃得停不下来、吐出来，或者长时间刻意不吃饭？这次您希望多快看到体重变化？",
   "items": [
     {
       "field": "basic.psych.eatingDisorderHistory",

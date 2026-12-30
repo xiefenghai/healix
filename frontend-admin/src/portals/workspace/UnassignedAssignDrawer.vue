@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../../shared/http'
+import { getPatientAvatarSrc } from '../../shared/patient-avatar'
 
 export interface UnassignedPatientRow {
   peopleId: string
@@ -9,6 +10,7 @@ export interface UnassignedPatientRow {
   age?: number | null
   diseaseLabels?: string[]
   gender?: string | null
+  avatarUrl?: string | null
   /** 已有健管组时批量分配会覆盖 */
   careTeamId?: string | null
 }
@@ -26,12 +28,15 @@ const props = defineProps<{
   patients: UnassignedPatientRow[]
   /** 打开时默认勾选全部传入患者（患者管理批量入组） */
   selectAllOnOpen?: boolean
+  /** 从某个健管组的「去认领」入口打开时，预选该组 */
+  preferredTeamId?: string | null
 }>()
 
 const emit = defineEmits<{
   'update:modelValue': [boolean]
   assigned: [payload: { peopleIds: string[]; careTeamId: string; careTeamName: string }]
   createTeam: []
+  closed: []
 }>()
 
 const visible = computed({
@@ -45,16 +50,51 @@ const teamId = ref<string | null>(null)
 const loadingTeams = ref(false)
 const submitting = ref(false)
 const keyword = ref('')
+/** all | none | 具体病种标签 */
+const diseaseFilter = ref<string>('all')
+
+function patientTags(p: UnassignedPatientRow) {
+  return (p.diseaseLabels || []).map((t) => (t || '').trim()).filter(Boolean)
+}
+
+const diseaseFilterChips = computed(() => {
+  const counts = new Map<string, number>()
+  let untagged = 0
+  for (const p of props.patients) {
+    const tags = [...new Set(patientTags(p))]
+    if (!tags.length) {
+      untagged += 1
+      continue
+    }
+    for (const tag of tags) counts.set(tag, (counts.get(tag) || 0) + 1)
+  }
+  const tags = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh'))
+    .map(([label]) => label)
+  return { tags, untagged }
+})
 
 const filteredPatients = computed(() => {
+  let list = props.patients
+  if (diseaseFilter.value === 'none') {
+    list = list.filter((p) => patientTags(p).length === 0)
+  } else if (diseaseFilter.value !== 'all') {
+    const key = diseaseFilter.value
+    list = list.filter((p) => patientTags(p).includes(key))
+  }
   const q = keyword.value.trim().toLowerCase()
-  if (!q) return props.patients
-  return props.patients.filter((p) => {
+  if (!q) return list
+  return list.filter((p) => {
     const name = (p.displayName || '').toLowerCase()
     if (name.includes(q)) return true
-    return (p.diseaseLabels || []).some((t) => (t || '').toLowerCase().includes(q))
+    return patientTags(p).some((t) => t.toLowerCase().includes(q))
   })
 })
+
+/** 病种胶囊或搜索生效时，顶部人数改为「筛选出 / 共待分配」 */
+const listFilterActive = computed(
+  () => diseaseFilter.value !== 'all' || keyword.value.trim().length > 0,
+)
 
 /** 全选作用在当前可见列表（有搜索时只勾可见项） */
 const visibleIds = computed(() => filteredPatients.value.map((p) => p.peopleId).filter(Boolean))
@@ -86,8 +126,8 @@ const listRows = computed(() =>
     return {
       ...p,
       demographics: demoParts.join(' · '),
-      diseaseShown: tags.slice(0, 2),
-      diseaseExtra: Math.max(0, tags.length - 2),
+      diseaseShown: tags.slice(0, 4),
+      diseaseExtra: Math.max(0, tags.length - 4),
     }
   }),
 )
@@ -146,6 +186,19 @@ const aiHint = computed(() => {
   return null
 })
 
+function applyDefaultTeam() {
+  const preferred = (props.preferredTeamId || '').trim()
+  if (preferred && teams.value.some((t) => t.id === preferred)) {
+    teamId.value = preferred
+    return
+  }
+  if (teams.value.length === 1 && teams.value[0]?.id) {
+    teamId.value = teams.value[0].id
+    return
+  }
+  teamId.value = null
+}
+
 watch(
   () => props.modelValue,
   (open) => {
@@ -155,6 +208,7 @@ watch(
       : []
     teamId.value = null
     keyword.value = ''
+    diseaseFilter.value = 'all'
     void loadTeams()
   },
 )
@@ -174,10 +228,7 @@ async function loadTeams() {
       '/api/b/v1/care-teams?assignableOnly=true',
     )
     teams.value = res.data || []
-    // 普通健管师通常只有一个主责组：默认选中，减少一步操作
-    if (teams.value.length === 1 && teams.value[0]?.id) {
-      teamId.value = teams.value[0].id
-    }
+    applyDefaultTeam()
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : '加载健管组失败')
     teams.value = []
@@ -195,6 +246,10 @@ function toggleAll(checked: boolean | string | number) {
   }
   const drop = new Set(visibleIds.value)
   selectedIds.value = selectedIds.value.filter((id) => !drop.has(id))
+}
+
+function clearSelection() {
+  selectedIds.value = []
 }
 
 function toggleOne(peopleId: string, checked: boolean | string | number) {
@@ -280,13 +335,21 @@ function goCreateTeam() {
   <el-drawer
     v-model="visible"
     title="待分组患者处理"
-    size="560px"
+    size="480px"
     append-to-body
     destroy-on-close
     class="unassigned-assign-drawer"
+    modal-class="unassigned-assign-overlay"
+    @closed="emit('closed')"
   >
     <p class="hint">
-      当前共有 <strong>{{ patients.length }}</strong> 位患者等待分配。勾选后可批量入组。
+      <template v-if="listFilterActive">
+        当前筛选出 <strong>{{ filteredPatients.length }}</strong> 位患者（共
+        <strong>{{ patients.length }}</strong> 位待分配），勾选后可批量入组。
+      </template>
+      <template v-else>
+        当前共有 <strong>{{ patients.length }}</strong> 位患者等待分配。勾选后可批量入组。
+      </template>
     </p>
 
     <div v-if="aiHint" class="ai-hint">
@@ -302,6 +365,36 @@ function goCreateTeam() {
       placeholder="搜索姓名或病种…"
     />
 
+    <div v-if="patients.length" class="filter-row" role="tablist" aria-label="按疾病筛选">
+      <button
+        type="button"
+        class="filter-chip"
+        :class="{ on: diseaseFilter === 'all' }"
+        @click="diseaseFilter = 'all'"
+      >
+        全部
+      </button>
+      <button
+        v-for="tag in diseaseFilterChips.tags"
+        :key="tag"
+        type="button"
+        class="filter-chip"
+        :class="{ on: diseaseFilter === tag }"
+        @click="diseaseFilter = tag"
+      >
+        {{ tag }}
+      </button>
+      <button
+        v-if="diseaseFilterChips.untagged"
+        type="button"
+        class="filter-chip"
+        :class="{ on: diseaseFilter === 'none' }"
+        @click="diseaseFilter = 'none'"
+      >
+        无标签
+      </button>
+    </div>
+
     <div class="toolbar">
       <el-checkbox
         :model-value="allSelected"
@@ -309,8 +402,18 @@ function goCreateTeam() {
         :disabled="!visibleIds.length"
         @change="toggleAll"
       >
-        全选 (已选 {{ selectedCount }})
+        全选 (已选
+        <strong v-if="selectedCount > 0" class="picked-count">{{ selectedCount }}</strong>
+        <template v-else>0</template>)
       </el-checkbox>
+      <button
+        v-if="selectedCount > 0"
+        type="button"
+        class="clear-pick"
+        @click="clearSelection"
+      >
+        清空选择
+      </button>
     </div>
 
     <div v-if="listRows.length" class="list">
@@ -324,7 +427,7 @@ function goCreateTeam() {
           :model-value="selectedIds.includes(p.peopleId)"
           @change="(v: boolean | string | number) => toggleOne(p.peopleId, v)"
         />
-        <span class="avatar">{{ (p.displayName || '?').slice(0, 1) }}</span>
+        <img class="avatar" :src="getPatientAvatarSrc(p.gender, p.age, p.avatarUrl)" alt="" />
         <span class="body">
           <strong class="name">{{ p.displayName || p.peopleId }}</strong>
           <span class="meta">
@@ -401,7 +504,7 @@ function goCreateTeam() {
               submitting
                 ? '分配中…'
                 : selectedCount
-                  ? `批量分配 (${selectedCount})`
+                  ? `批量分配 (${selectedCount}人)`
                   : '批量分配'
             }}
           </el-button>
@@ -447,11 +550,57 @@ function goCreateTeam() {
 .search {
   margin: 0 0 10px;
 }
+.filter-row {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  margin: 0 0 10px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+.filter-chip {
+  flex-shrink: 0;
+  border: 1px solid color-mix(in srgb, #e2e8f0 90%, white);
+  background: #fff;
+  color: #475569;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.filter-chip.on {
+  border-color: #bfdbfe;
+  background: #eff6ff;
+  color: #2563eb;
+}
+.filter-chip:hover:not(.on) {
+  border-color: #cbd5e1;
+  color: #1e293b;
+}
 .toolbar {
   display: flex;
   align-items: center;
   gap: 8px;
   margin-bottom: 10px;
+}
+.picked-count {
+  color: #2563eb;
+  font-weight: 650;
+}
+.clear-pick {
+  margin-left: auto;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.clear-pick:hover {
+  color: #2563eb;
 }
 .list {
   display: flex;
@@ -483,26 +632,19 @@ function goCreateTeam() {
   box-shadow: inset 0 0 0 1px var(--brand-a12);
 }
 .avatar {
-  flex: 0 0 34px;
-  width: 34px;
-  height: 34px;
+  flex: 0 0 40px;
+  width: 40px;
+  height: 40px;
   border-radius: 50%;
-  display: grid;
-  place-items: center;
-  background: var(--ink-500);
-  color: var(--white);
-  font-size: 13px;
-  font-weight: 700;
-}
-.row.checked .avatar {
-  background: var(--blue-600);
+  object-fit: cover;
 }
 .body {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  justify-content: center;
+  gap: 2px;
 }
 .name {
   font-size: 14px;
@@ -649,6 +791,15 @@ function goCreateTeam() {
 </style>
 
 <style>
+.el-overlay.unassigned-assign-overlay {
+  background-color: rgb(15 23 42 / 0.35) !important;
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+  transition: opacity 0.3s ease;
+}
+.unassigned-assign-drawer.el-drawer {
+  width: min(480px, 92vw) !important;
+}
 .unassigned-assign-drawer.el-drawer .el-drawer__body {
   padding-top: 8px;
 }

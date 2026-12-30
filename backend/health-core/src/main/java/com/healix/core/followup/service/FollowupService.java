@@ -39,6 +39,7 @@ import com.healix.core.worktask.domain.WorkspaceTask;
 import com.healix.core.worktask.mapper.WorkspaceTaskMapper;
 import com.healix.core.worktask.service.WorkspaceTaskGenerator;
 import com.healix.core.worktask.support.MetricAbnormalEvaluator;
+import com.healix.core.worktask.support.WorkspaceTaskLabels;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -572,69 +573,6 @@ public class FollowupService {
                 AuditDetails.of("recordType", "METRIC_REVIEW", "taskId", task.getId(), "status", "OPEN"));
     }
 
-    /**
-     * 工作台 PLAN_NUDGE 打卡跟进填单草稿：OPEN PLAN_NUDGE，不关任务。
-     */
-    @Transactional
-    public void savePlanNudgeDraftFromWorkspaceTask(
-            WorkspaceTask task, Map<String, Object> content, String staffId, String actorAccountId) {
-        FollowupRecord open = followupRecordMapper.findOpenByTaskId(task.getId());
-        Map<String, Object> draft = FollowupContentValidator.sanitizePlanNudgeDraft(
-                content == null ? Map.of() : content);
-        if (open != null) {
-            if (!FollowupRecordType.PLAN_NUDGE.matches(open.getRecordType())) {
-                throw new BusinessException(400, "该任务已关联其他类型未完成记录，无法保存打卡跟进草稿");
-            }
-            applyPlanNudgeDraftFields(open, draft, staffId, task.getSummary());
-            EntityMeta.onUpdate(open);
-            int n = followupRecordMapper.updateDraft(open);
-            if (n <= 0) {
-                throw new BusinessException(400, "保存失败，记录可能已办结");
-            }
-            audit(actorAccountId, AuditActionEnum.FOLLOWUP_RECORD_DRAFT_SAVE, open.getId(), task.getPeopleId(),
-                    AuditDetails.of(
-                            "recordType", "PLAN_NUDGE",
-                            "source", "WORKSPACE_TASK",
-                            "taskId", task.getId(),
-                            "status", "OPEN"));
-            return;
-        }
-        FollowupRecord record = new FollowupRecord();
-        record.setTenantId(task.getTenantId());
-        record.setOrgId(task.getOrgId());
-        record.setPeopleId(task.getPeopleId());
-        record.setWorkspaceTaskId(task.getId());
-        record.setRecordType(FollowupRecordType.PLAN_NUDGE.name());
-        record.setSource(FollowupRecordSource.WORKSPACE_TASK.name());
-        record.setStatus(FollowupRecordStatus.OPEN.name());
-        record.setDueAt(task.getDueAt());
-        applyPlanNudgeDraftFields(record, draft, staffId, task.getSummary());
-        EntityMeta.onCreate(record);
-        followupRecordMapper.insert(record);
-        audit(actorAccountId, AuditActionEnum.FOLLOWUP_RECORD_CREATE, record.getId(), task.getPeopleId(),
-                AuditDetails.of(
-                        "recordType", "PLAN_NUDGE",
-                        "status", "OPEN",
-                        "source", "WORKSPACE_TASK_DRAFT",
-                        "taskId", task.getId()));
-        audit(actorAccountId, AuditActionEnum.FOLLOWUP_RECORD_DRAFT_SAVE, record.getId(), task.getPeopleId(),
-                AuditDetails.of("recordType", "PLAN_NUDGE", "taskId", task.getId(), "status", "OPEN"));
-    }
-
-    private void applyPlanNudgeDraftFields(
-            FollowupRecord record, Map<String, Object> draft, String staffId, String taskSummary) {
-        record.setTitle(FollowupRecordType.PLAN_NUDGE.label());
-        record.setSummary(FollowupContentValidator.buildPlanNudgeDraftSummary(draft, taskSummary));
-        String channel = FollowupContentValidator.str(draft.get("contactChannel"));
-        record.setContactChannel(StringUtils.hasText(channel) ? channel : null);
-        String result = FollowupContentValidator.str(draft.get("contactResult"));
-        record.setContactResult(StringUtils.hasText(result) ? result : null);
-        record.setContentJson(JsonUtils.toJson(draft));
-        if (StringUtils.hasText(staffId)) {
-            record.setAssigneeStaffId(staffId);
-        }
-    }
-
     private void applyMetricReviewDraftFields(
             FollowupRecord record, Map<String, Object> draft, String staffId, String taskSummary) {
         record.setTitle(FollowupRecordType.METRIC_REVIEW.label());
@@ -651,9 +589,16 @@ public class FollowupService {
 
     private void applyDraftFields(FollowupRecord record, Map<String, Object> draft, String staffId) {
         FollowupType followupType = FollowupType.require(String.valueOf(draft.get("followupType")));
-        record.setTitle(followupType.label());
+        record.setTitle(titleFor(record, followupType));
         String summary = FollowupContentValidator.buildDraftSummary(draft);
-        record.setSummary(StringUtils.hasText(summary) ? summary : followupType.label() + "（未完成）");
+        if (!StringUtils.hasText(summary)) {
+            summary = followupType.label() + "（未完成）";
+        }
+        if (WorkspaceTaskLabels.CHECKIN_FOLLOWUP_LABEL.equals(titleFor(record, followupType))
+                && summary.startsWith(followupType.label())) {
+            summary = record.getTitle() + summary.substring(followupType.label().length());
+        }
+        record.setSummary(summary);
         String channel = FollowupContentValidator.str(draft.get("followupMethod"));
         record.setContactChannel(StringUtils.hasText(channel) ? channel : null);
         record.setContactResult(null);
@@ -912,11 +857,19 @@ public class FollowupService {
         return null;
     }
 
+    private static String titleFor(FollowupRecord record, FollowupType followupType) {
+        if (followupType == FollowupType.PLAN_ADHERENCE
+                && FollowupRecordSource.CHECKIN_MISS.matches(record.getSource())) {
+            return WorkspaceTaskLabels.CHECKIN_FOLLOWUP_LABEL;
+        }
+        return followupType.label();
+    }
+
     private void applyCompleteFields(
             FollowupRecord record, Map<String, Object> normalized, String staffId, LocalDateTime now) {
         FollowupType followupType = FollowupType.require(String.valueOf(normalized.get("followupType")));
         record.setStatus(FollowupRecordStatus.DONE.name());
-        record.setTitle(followupType.label());
+        record.setTitle(titleFor(record, followupType));
         String summary = FollowupContentValidator.buildSummary(normalized);
         record.setSummary(StringUtils.hasText(summary) ? summary : followupType.label());
         record.setContactChannel(FollowupContentValidator.str(normalized.get("followupMethod")));
@@ -1140,7 +1093,10 @@ public class FollowupService {
         }
         dto.setFollowupType(code);
         try {
-            dto.setFollowupTypeLabel(FollowupType.require(code).label());
+            boolean checkinFollowup = FollowupType.PLAN_ADHERENCE.name().equals(code)
+                    && FollowupRecordSource.CHECKIN_MISS.matches(dto.getSource());
+            dto.setFollowupTypeLabel(
+                    checkinFollowup ? WorkspaceTaskLabels.CHECKIN_FOLLOWUP_LABEL : FollowupType.require(code).label());
         } catch (Exception e) {
             dto.setFollowupTypeLabel(code);
         }

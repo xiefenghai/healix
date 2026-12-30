@@ -1,5 +1,6 @@
 package com.healix.agent.extract;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
@@ -40,4 +41,14 @@ public class ChatExtractRow {
     private Double intakeMin;
     private Double intakeMax;
     private boolean multi;
-}
+    /** 患者沟通来源消息。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String sourceMessageId;
+    /** TEXT / IMAGE / FILE */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String sourceType;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String sourceAt;
+    /** 测量时间取自消息发送时间。 */
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    private boolean timeFromMessage;}

@@ -303,6 +303,15 @@ public class AdherenceQueryService {
                 exerciseLogged);
     }
 
+    /** 当前机构依从高风险（待跟进）患者 ID，口径与 {@link #overview} 的 followUpCount 一致。 */
+    public Set<String> listHighRiskPeopleIds(String tenantId, String orgId) {
+        return buildUniverse(tenantId, orgId, LocalDate.now(), null, null).stream()
+                .filter(item -> AdherenceRiskLevelEnum.HIGH.name().equals(item.getRiskLevel()))
+                .map(AdherencePatientItemDto::getPeopleId)
+                .filter(StringUtils::hasText)
+                .collect(Collectors.toCollection(HashSet::new));
+    }
+
     public PageResult<AdherencePatientItemDto> pagePatients(
             String tenantId,
             String orgId,
@@ -332,8 +341,6 @@ public class AdherenceQueryService {
         int to = Math.min(filtered.size(), from + safeSize);
         return new PageResult<>(filtered.size(), filtered.subList(from, to));
     }
-
-    public record PlanStreakSnapshot(boolean hasActivePlan, int streakDays) {}
 
     /** 日提醒 Job：当日方案或用药未完成的患者候选。 */
     public record DailyHealthTodoCandidate(
@@ -433,49 +440,48 @@ public class AdherenceQueryService {
         return out;
     }
 
+    /** 截至某日的方案连续未完成天数；through 不在执行窗口内时 inWindow=false。 */
+    public record PlanMissStreak(boolean inWindow, int streakDays, LocalDate planStart) {}
+
     /** 工作台扫描用：不依赖 RequestContext。 */
-    public PlanStreakSnapshot lookupPlanStreak(String tenantId, String peopleId, LocalDate day) {
-        PersonPlanContext ctx = loadPersonPlan(tenantId, peopleId, day);
+    public PlanMissStreak lookupPlanMissStreak(String tenantId, String peopleId, LocalDate through) {
+        PersonPlanContext ctx = loadPersonPlan(tenantId, peopleId, through);
         if (ctx == null || !ctx.hasActivePlan()) {
-            return new PlanStreakSnapshot(false, 0);
+            return new PlanMissStreak(false, 0, null);
         }
         int streak = calcStreak(
-                ctx.tasks(), ctx.checkinsByDay(), day, ctx.window().planStart(), ctx.window().horizonDays());
-        return new PlanStreakSnapshot(true, streak);
+                ctx.tasks(), ctx.checkinsByDay(), through, ctx.window().planStart(), ctx.window().horizonDays());
+        return new PlanMissStreak(true, streak, ctx.window().planStart());
     }
 
     /**
-     * 关单日之后是否存在一天：方案应打且当日已完成（done+skipped ≥ due 且 due&gt;0）。
-     * 中间 due=0 的日历日跳过，不算打断。
+     * from（含）到 through（含）之间是否有一天方案应打任务已全部完成或跳过。
+     * 中间 due=0 的日历日跳过。
      */
-    public boolean hasCompletedDueDayAfter(
-            String tenantId, String peopleId, LocalDate afterExclusive, LocalDate through) {
-        if (afterExclusive == null || through == null || !through.isAfter(afterExclusive)) {
+    public boolean hasCompletedDueDayBetween(String tenantId, String peopleId, LocalDate from, LocalDate through) {
+        if (from == null || through == null || from.isAfter(through)) {
             return false;
         }
         PersonPlanContext ctx = loadPersonPlan(tenantId, peopleId, through);
         if (ctx == null || !ctx.hasActivePlan()) {
             return false;
         }
-        List<CarePlanTaskCheckin> extra = checkinMapper.listByPeopleRange(
-                tenantId, peopleId, afterExclusive.plusDays(1), through);
-        Map<LocalDate, Map<String, String>> byDay =
-                indexCheckinStatus(extra).getOrDefault(peopleId, new HashMap<>());
-        ctx.checkinsByDay().forEach((d, m) -> byDay.putIfAbsent(d, m));
-        LocalDate cursor = afterExclusive.plusDays(1);
-        while (!cursor.isAfter(through)) {
-            if (CarePlanDueSupport.isWithinHorizon(cursor, ctx.window().planStart(), ctx.window().horizonDays())) {
-                DayPlanStats stats = calcPlanDay(
-                        ctx.tasks(),
-                        byDay.getOrDefault(cursor, Map.of()),
-                        cursor,
-                        ctx.window().planStart(),
-                        ctx.window().horizonDays());
-                if (stats.due > 0 && !stats.incompleteFlag) {
-                    return true;
-                }
+        List<CarePlanTaskCheckin> extra =
+                checkinMapper.listByTenantPeopleIdsRange(tenantId, List.of(peopleId), from, through);
+        Map<LocalDate, Map<String, String>> byDay = indexCheckinStatus(extra).getOrDefault(peopleId, Map.of());
+        for (LocalDate cursor = from; !cursor.isAfter(through); cursor = cursor.plusDays(1)) {
+            if (!CarePlanDueSupport.isWithinHorizon(cursor, ctx.window().planStart(), ctx.window().horizonDays())) {
+                continue;
             }
-            cursor = cursor.plusDays(1);
+            DayPlanStats stats = calcPlanDay(
+                    ctx.tasks(),
+                    byDay.getOrDefault(cursor, Map.of()),
+                    cursor,
+                    ctx.window().planStart(),
+                    ctx.window().horizonDays());
+            if (stats.due > 0 && !stats.incompleteFlag) {
+                return true;
+            }
         }
         return false;
     }

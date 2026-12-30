@@ -112,6 +112,11 @@ const router = createRouter({
           meta: { requireOrg: true },
         },
         {
+          path: 'today-tasks',
+          component: () => import('../portals/workspace/TodayTasksView.vue'),
+          meta: { requireOrg: true },
+        },
+        {
           path: 'tasks',
           component: () => import('../portals/workspace/WorkspaceTasksView.vue'),
           meta: { requireOrg: true },
@@ -133,8 +138,10 @@ const router = createRouter({
         },
         {
           path: 'care-teams/:teamId',
-          component: () => import('../portals/workspace/CareTeamDetailView.vue'),
-          meta: { requireOrg: true },
+          redirect: (to) => ({
+            path: '/workspace/care-teams',
+            query: { teamId: String(to.params.teamId || '') },
+          }),
         },
         {
           path: 'patients',

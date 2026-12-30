@@ -18,4 +18,6 @@ public class StaffProfile extends BaseEntity {
     private String mobile;
     /** 职称/头衔 */
     private String title;
+    /** 性别：MALE/FEMALE，可空 */
+    private String gender;
 }

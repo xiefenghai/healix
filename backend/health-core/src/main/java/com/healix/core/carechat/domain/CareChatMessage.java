@@ -16,6 +16,9 @@ public class CareChatMessage extends BaseEntity {
     private String senderAccountId;
     private String contentType;
     private String content;
+    private String mediaFileId;
     private String clientMsgId;
     private LocalDateTime recalledAt;
+    private LocalDateTime extractedAt;
+    private String extractedBy;
 }

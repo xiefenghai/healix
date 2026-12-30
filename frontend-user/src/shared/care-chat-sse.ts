@@ -1,3 +1,4 @@
+import type { MediaFile } from './care-chat/media'
 import { getToken } from '../api/http'
 
 export interface CareChatSseEvent {
@@ -12,6 +13,7 @@ export interface CareChatSseEvent {
     senderType?: string
     senderName?: string
     content?: string
+    media?: MediaFile | null
     gmtCreated?: string
   }
 }

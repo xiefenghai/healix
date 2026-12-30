@@ -1125,7 +1125,7 @@ const OPTION_SET_FALLBACKS: Record<string, string[]> = {
     'UNKNOWN=不清楚',
   ],
   gender: ['MALE=男', 'FEMALE=女'],
-  maritalStatus: ['UNMARRIED=未婚', 'MARRIED=已婚', 'DIVORCED=离异', 'WIDOWED=丧偶', 'OTHER=其他'],
+  maritalStatus: ['UNMARRIED=未婚', 'MARRIED=已婚', 'DIVORCED=离异', 'WIDOWED=丧偶'],
   workSchedule: ['DAY=规律白班', 'SHIFT=倒班', 'NIGHT=夜班为主', 'IRREGULAR=不固定'],
   historyStatus: ['none=没有', 'has=有'],
   reproductiveStatus: [
@@ -1441,12 +1441,18 @@ export async function loadDictOptions(parentCode: string): Promise<DictOption[]>
       byCode.delete(o.code)
     }
     for (const rest of byCode.values()) ordered.push(rest)
-    const final = ordered.length ? ordered : fb
+    let final = ordered.length ? ordered : fb
+    // 婚姻状况仅保留临床评估 4 项；字典里残留的 OTHER 不再展示
+    if (parentCode === 'maritalStatus') {
+      final = final.filter((o) => o.code !== 'OTHER')
+    }
     optionCache.set(key, final)
     return final
   } catch {
-    optionCache.set(key, fb)
-    return fb
+    const fbFinal =
+      parentCode === 'maritalStatus' ? fb.filter((o) => o.code !== 'OTHER') : fb
+    optionCache.set(key, fbFinal)
+    return fbFinal
   }
 }
 
@@ -2007,6 +2013,26 @@ function formatObjectAnswer(v: Record<string, unknown>): string {
   }
 }
 
+const MEASURE_UNIT_PATTERN = String.raw`(?:mm\s*Hg|mmHg|kg|cm|%|mmol\/L|次\/分)`
+
+/** 去掉末尾重复度量单位，避免出现 `100 kg kg` / `165 mmHg mmHg` */
+export function stripTrailingMeasureUnit(text: string, unit?: string | null): string {
+  let s = String(text ?? '').trim()
+  if (!s) return ''
+  const preferred = String(unit || '').trim()
+  for (let i = 0; i < 4; i += 1) {
+    let next = s
+    if (preferred) {
+      const esc = preferred.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      next = next.replace(new RegExp(`\\s*${esc}\\s*$`, 'i'), '').trim()
+    }
+    next = next.replace(new RegExp(`\\s*${MEASURE_UNIT_PATTERN}\\s*$`, 'i'), '').trim()
+    if (next === s) break
+    s = next
+  }
+  return s
+}
+
 /**
  * 答案展示：ENUM/MULTI 转中文；LIST/OBJECT 转可读摘要。
  * @param item 题目元数据（含 type / options）
@@ -2050,7 +2076,9 @@ export function formatAnswerBrief(
 
   const raw = String(v)
   if (type === 'NUMBER') {
-    return item?.unit ? `${raw} ${item.unit}` : raw
+    const unit = String(item?.unit || '').trim()
+    const num = stripTrailingMeasureUnit(raw, unit)
+    return unit ? `${num} ${unit}` : num
   }
   // 所有像选项码的字符串（含 has/none 小写）一律尝试中文
   if (type === 'ENUM' || type === 'MULTI' || parent || looksLikeOptionCode(raw)) {

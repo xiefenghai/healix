@@ -1,20 +1,22 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { api, getCurrentOrgId } from '../../shared/http'
+import { api, getCurrentOrgId, getCurrentOrgName, orgSessionTick } from '../../shared/http'
+import { debounce } from '../../shared/debounce'
 import { formatGender } from '../../shared/enums'
 import { checkinStatus } from '../../shared/rewards'
-import { avatarGradients } from '../../shared/palette'
+import { getPatientAvatarSrc } from '../../shared/patient-avatar'
 import ChangeCareTeamDialog from './ChangeCareTeamDialog.vue'
 import CreateArchiveDrawer from './CreateArchiveDrawer.vue'
-import UnassignedAssignDrawer, { type UnassignedPatientRow } from './UnassignedAssignDrawer.vue'
+import PatientsFilterSelect from './PatientsFilterSelect.vue'
 
 interface OrgPatientListItem {
   peopleId: string
   displayName: string
   gender?: string
-  birthday?: string
+  birthday?: string | number[]
+  avatarUrl?: string | null
   identityMask?: string
   identityType?: string
   careTeamId?: string | null
@@ -44,15 +46,27 @@ interface CareTeamListItem {
   name: string
 }
 
-const AVATAR_COLORS = [...avatarGradients]
+type ListTab = 'all' | 'highRisk' | 'unassigned' | 'watched'
+
+interface HealthTag {
+  key: string
+  text: string
+  title?: string
+  tone: 'rose' | 'amber' | 'sky' | 'indigo' | 'mint'
+}
+
+const PAGE_SIZE_OPTIONS = [8, 10, 15, 20] as const
 
 const router = useRouter()
+const orgName = computed(() => {
+  void orgSessionTick.value
+  return (getCurrentOrgName() || '').trim()
+})
 const loading = ref(false)
 const list = ref<OrgPatientListItem[]>([])
 const listTotal = ref(0)
 const page = ref(1)
 const pageSize = ref(10)
-/** 顶栏 KPI（/org-patients/stats） */
 const stats = ref({
   total: 0,
   unassigned: 0,
@@ -60,21 +74,18 @@ const stats = ref({
   monthNew: 0,
   todayNew: 0,
   clientLinked: 0,
-  /** 在管总数相对上月末环比 % */
   totalMomPct: null as number | null,
   lastMonthNew: 0,
 })
-/** 依从性概览：高风险人数 + 方案完成率 */
 const adherenceOverview = ref<{
   followUpCount: number
   planRate: number | null
 }>({ followUpCount: 0, planRate: null })
 const teams = ref<CareTeamListItem[]>([])
+const keywordInput = ref('')
 const keyword = ref('')
 const careTeamId = ref<string | ''>('')
-const unassignedOnly = ref(false)
-const watchedOnly = ref(false)
-/** 病种筛选（与 DiseaseCodeLabels / 病种档案 code 对齐） */
+const listTab = ref<ListTab>('all')
 const diseaseCode = ref('')
 const DISEASE_FILTER_OPTIONS = [
   { value: 'diabetes', label: '糖尿病' },
@@ -95,169 +106,56 @@ const teamDialogPeopleId = ref<string | null>(null)
 const teamDialogPeopleName = ref<string | null>(null)
 const teamDialogCurrentTeamId = ref<string | null>(null)
 
-/** 列表勾选 → 批量加入健管组 */
-const selectedRows = ref<OrgPatientListItem[]>([])
-const tableRef = ref<{ clearSelection?: () => void } | null>(null)
-const batchAssignOpen = ref(false)
-const selectedCount = computed(() => selectedRows.value.length)
-const canBatchAssign = computed(() => selectedCount.value > 0)
-const batchAssignPatients = computed<UnassignedPatientRow[]>(() =>
-  selectedRows.value.map((r) => ({
-    peopleId: r.peopleId,
-    displayName: r.displayName,
-    diseaseLabels: r.diseaseLabels || [],
-    gender: r.gender,
-    careTeamId: r.careTeamId,
-  })),
-)
-
-/** 仅未入组 / 当前页全无组时隐藏主责列 */
-const showPrimaryManagerColumn = computed(() => {
-  if (unassignedOnly.value) return false
-  if (list.value.length > 0 && list.value.every((r) => !r.careTeamId)) return false
-  return true
-})
-
+const moreOpenId = ref<string | null>(null)
 
 const totalCount = computed(() => stats.value.total)
-const monthNewCount = computed(() => stats.value.monthNew)
-const todayNewCount = computed(() => stats.value.todayNew)
-const clientLinkedCount = computed(() => stats.value.clientLinked)
+const unassignedCount = computed(() => stats.value.unassigned)
+const watchedCount = computed(() => stats.value.watched)
 const highRiskCount = computed(() => adherenceOverview.value.followUpCount)
-const planRatePct = computed(() => {
-  const rate = adherenceOverview.value.planRate
-  if (rate == null || Number.isNaN(rate)) return null
-  return Math.round(rate * 1000) / 10
-})
-const clientActivationRate = computed(() => {
-  if (!totalCount.value) return null
-  return Math.round((clientLinkedCount.value / totalCount.value) * 100)
-})
-/** 本月新增 vs 上月新增：同比变化 % */
-const monthNewYoYPct = computed(() => {
-  const last = stats.value.lastMonthNew
-  if (last <= 0) return null
-  return Math.round(((monthNewCount.value - last) * 1000) / last) / 10
-})
-/** 表头条数：筛选结果总数（分页 total） */
 const filterTotal = computed(() => listTotal.value)
+const pageCount = computed(() => Math.max(1, Math.ceil(filterTotal.value / pageSize.value)))
+const teamHasNoPatients = computed(() => !loading.value && totalCount.value === 0)
+const filterEmpty = computed(() => !loading.value && totalCount.value > 0 && list.value.length === 0)
+const unassignedOnly = computed(() => listTab.value === 'unassigned')
+const hasActiveFilters = computed(
+  () =>
+    keywordInput.value !== '' ||
+    keyword.value !== '' ||
+    careTeamId.value !== '' ||
+    diseaseCode.value !== '' ||
+    listTab.value !== 'all',
+)
+const careTeamFilterOptions = computed(() => [
+  { value: '', label: '健管组：全部' },
+  ...teams.value.map((team) => ({ value: team.id, label: team.name })),
+])
+const diseaseFilterOptions = computed(() => [
+  { value: '', label: '病种：全部' },
+  ...DISEASE_FILTER_OPTIONS.map((opt) => ({ value: opt.value, label: opt.label })),
+])
 
-function formatSignedPct(pct: number) {
-  const abs = Math.abs(pct)
-  const text = Number.isInteger(abs) ? String(abs) : abs.toFixed(1)
-  return pct > 0 ? `+${text}%` : pct < 0 ? `-${text}%` : '0%'
-}
+const applyKeyword = debounce(() => {
+  if (keyword.value === keywordInput.value) return
+  keyword.value = keywordInput.value
+  page.value = 1
+  void load()
+}, 280)
 
-type SummaryKey = 'all' | 'highRisk' | 'month' | 'adherence' | 'client'
-
-/** 与设计稿 KPI 条对齐：在管 / 高风险 / 本月新增 / 平均依从率 / C 端激活 */
-const summaryCards = computed(() => {
-  const clearActive =
-    !unassignedOnly.value
-    && !watchedOnly.value
-    && !diseaseCode.value
-    && !careTeamId.value
-    && !keyword.value.trim()
-
-  const mom = stats.value.totalMomPct
-  let totalTrend = '暂无上月对比'
-  let totalTrendTone: 'up' | 'down' | 'muted' = 'muted'
-  let totalShowArrow = false
-  if (mom != null) {
-    // 设计稿：12.5% 较上月；夸张涨幅（>|100|）去掉箭头，只留文字降噪
-    const abs = Math.abs(mom)
-    const pctText = Number.isInteger(abs) ? String(abs) : abs.toFixed(1)
-    totalTrend = `${mom < 0 ? '-' : ''}${pctText}% 较上月`
-    totalTrendTone = mom > 0 ? 'up' : mom < 0 ? 'down' : 'muted'
-    totalShowArrow = mom !== 0 && abs <= 100
-  } else if (monthNewCount.value > 0) {
-    totalTrend = `本月新增 ${monthNewCount.value}`
-    totalTrendTone = 'up'
-    totalShowArrow = true
+watch(keywordInput, () => applyKeyword())
+watch([listTab, careTeamId, diseaseCode], () => {
+  if (listTab.value === 'unassigned' && careTeamId.value !== '') {
+    // 清空后会再次触发本监听，届时统一加载
+    careTeamId.value = ''
+    return
   }
-
-  const yoy = monthNewYoYPct.value
-  let monthTrend = todayNewCount.value ? `今日 +${todayNewCount.value}` : '按入机构时间'
-  let monthTrendTone: 'up' | 'down' | 'muted' = todayNewCount.value ? 'up' : 'muted'
-  let monthShowArrow = !!todayNewCount.value
-  if (yoy != null) {
-    monthTrend = `同比 ${formatSignedPct(yoy)}`
-    monthTrendTone = yoy > 0 ? 'up' : yoy < 0 ? 'down' : 'muted'
-    monthShowArrow = yoy !== 0 && Math.abs(yoy) <= 100
+  page.value = 1
+  void load()
+})
+watch(pageCount, (count) => {
+  if (page.value > count) {
+    page.value = count
+    void load()
   }
-
-  const adherenceZero = planRatePct.value == null || planRatePct.value === 0
-
-  return [
-    {
-      key: 'all' as SummaryKey,
-      label: '在管患者',
-      value: String(totalCount.value),
-      unit: '人',
-      trend: totalTrend,
-      trendTone: totalTrendTone,
-      showArrow: totalShowArrow,
-      empty: totalCount.value === 0,
-      active: clearActive,
-      clickable: true,
-      tone: 'default' as const,
-    },
-    {
-      key: 'highRisk' as SummaryKey,
-      label: '高风险',
-      value: String(highRiskCount.value),
-      unit: '人',
-      trend: highRiskCount.value > 0 ? '依从风险 · 点击查看' : '暂无高风险',
-      trendTone: highRiskCount.value > 0 ? ('down' as const) : ('muted' as const),
-      showArrow: false,
-      empty: highRiskCount.value === 0,
-      active: false,
-      clickable: true,
-      tone: highRiskCount.value > 0 ? ('rose' as const) : ('default' as const),
-    },
-    {
-      key: 'month' as SummaryKey,
-      label: '本月新增',
-      value: String(monthNewCount.value),
-      unit: '人',
-      trend: monthTrend,
-      trendTone: monthTrendTone,
-      showArrow: monthShowArrow,
-      empty: monthNewCount.value === 0,
-      active: false,
-      clickable: false,
-      tone: 'default' as const,
-    },
-    {
-      key: 'adherence' as SummaryKey,
-      label: '平均依从率',
-      value: planRatePct.value != null ? String(planRatePct.value) : '—',
-      unit: planRatePct.value != null ? '%' : '',
-      trend: adherenceZero ? '暂无打卡数据 · 点进看板' : '今日方案完成率 · 点进看板',
-      trendTone: 'muted' as const,
-      showArrow: false,
-      empty: adherenceZero,
-      active: false,
-      clickable: true,
-      tone: 'default' as const,
-    },
-    {
-      key: 'client' as SummaryKey,
-      label: 'C 端激活',
-      value: String(clientLinkedCount.value),
-      unit: '人',
-      trend:
-        clientActivationRate.value != null
-          ? `激活率 ${clientActivationRate.value}%`
-          : '暂无激活',
-      trendTone: 'muted' as const,
-      showArrow: false,
-      empty: clientLinkedCount.value === 0,
-      active: false,
-      clickable: false,
-      tone: 'default' as const,
-    },
-  ]
 })
 
 function ageFromBirthday(birthday?: string | number[]) {
@@ -276,31 +174,33 @@ function ageFromBirthday(birthday?: string | number[]) {
   return String(age)
 }
 
-function avatarStyle(name?: string) {
-  const ch = (name || '?').charCodeAt(0) || 0
-  return { background: AVATAR_COLORS[ch % AVATAR_COLORS.length] }
-}
-
-function avatarChar(name?: string) {
-  const n = (name || '').trim()
-  return n ? n.slice(0, 1) : '?'
+function patientAvatarSrc(row: OrgPatientListItem) {
+  const ageText = ageFromBirthday(row.birthday)
+  const age = Number(ageText)
+  return getPatientAvatarSrc(row.gender, Number.isFinite(age) ? age : null, row.avatarUrl)
 }
 
 function patientMeta(row: OrgPatientListItem) {
   const age = ageFromBirthday(row.birthday)
   const gender = formatGender(row.gender)
   const parts = [
-    age !== '-' ? `${age} 岁` : null,
+    age !== '-' ? `${age}岁` : null,
     gender !== '-' ? gender : null,
+    patientStatusHint(row) || null,
   ].filter(Boolean)
   return parts.join(' · ') || '-'
 }
 
-function clientStatusLabel(row: OrgPatientListItem) {
-  return row.clientLinked ? 'C 端激活' : '未激活'
+function patientStatusHint(row: OrgPatientListItem) {
+  const st = checkinStatus(row)
+  if (!st) {
+    if (row.streakDays === 0) return '打卡中断'
+    return ''
+  }
+  if (st.tone === 'ok') return ''
+  return st.text
 }
 
-/** >70 绿 · 30–70 黄 · <30 浅橙；0 无填充 */
 function archiveFillClass(percent?: number | null) {
   const p = percent ?? 0
   if (p <= 0) return 'zero'
@@ -319,61 +219,94 @@ function archiveFillStyle(percent?: number | null) {
   return { width: `${p}%`, minWidth: p < 16 ? '8px' : undefined }
 }
 
-/** 评估/风险标签：统一偏红警示 */
-function isRiskAssessmentTone(tone?: string) {
-  return tone === 'danger' || tone === 'warning' || !tone
+function tagTone(text: string, tone?: string): HealthTag['tone'] {
+  if (/高风险|高危/.test(text) || tone === 'danger') return 'rose'
+  if (text.includes('高血压') || tone === 'warning') return 'amber'
+  if (text.includes('糖尿病')) return 'sky'
+  if (text.includes('超重') || text.includes('肥胖')) return 'indigo'
+  if (text.includes('体重正常') || tone === 'success') return 'mint'
+  return 'sky'
 }
 
-/** 跟在姓名后的状态小字：打卡中断 / N天未打卡 */
-function patientStatusHint(row: OrgPatientListItem) {
-  const st = checkinStatus(row)
-  if (!st) {
-    if (row.streakDays === 0) return '打卡中断'
-    return ''
+function isHighRiskTag(tag: HealthTag) {
+  return tag.tone === 'rose' || /高风险|高危/.test(tag.text)
+}
+
+function isPrimaryDiseaseTag(text: string, fromDisease: boolean) {
+  if (fromDisease) return true
+  return /糖尿病|高血压|高脂血症|冠心病|脑卒中|慢阻肺|慢性肾病|痛风|骨质疏松|肥胖症/.test(text)
+}
+
+function healthTagRank(tag: HealthTag, fromDisease: boolean) {
+  if (isHighRiskTag(tag)) return 0
+  if (isPrimaryDiseaseTag(tag.text, fromDisease)) return 1
+  return 2
+}
+
+function healthTags(row: OrgPatientListItem): HealthTag[] {
+  const tags: Array<HealthTag & { rank: number; order: number }> = []
+  const seen = new Set<string>()
+  for (const label of row.diseaseLabels ?? []) {
+    const text = (label || '').trim()
+    if (!text || seen.has(text)) continue
+    seen.add(text)
+    const tag: HealthTag = { key: `d-${text}`, text, tone: tagTone(text) }
+    tags.push({ ...tag, rank: healthTagRank(tag, true), order: tags.length })
   }
-  if (st.tone === 'ok') return ''
-  return st.text
-}
-
-function onSelectionChange(rows: OrgPatientListItem[]) {
-  selectedRows.value = Array.isArray(rows) ? [...rows] : []
-}
-
-function clearSelection() {
-  selectedRows.value = []
-  tableRef.value?.clearSelection?.()
-}
-
-async function openBatchAssign() {
-  const rows = selectedRows.value
-  if (!rows.length) {
-    ElMessage.info('请先勾选要加入健管组的患者')
-    return
-  }
-  const total = rows.length
-  const alreadyInTeam = rows.filter((r) => !!r.careTeamId).length
-  // 混合勾选（或含已入组）：二次确认，防止误覆盖原分组
-  if (alreadyInTeam > 0) {
-    try {
-      await ElMessageBox.confirm(
-        `您选中的 ${total} 人中，有 ${alreadyInTeam} 人已分入其他健管组，继续操作将覆盖其原有分组。确认继续吗？`,
-        '确认批量加入健管组',
-        {
-          type: 'warning',
-          confirmButtonText: '确认继续',
-          cancelButtonText: '取消',
-        },
-      )
-    } catch {
-      return
+  for (const item of row.assessmentTags ?? []) {
+    const text = (item.text || '').trim()
+    if (!text || seen.has(text)) continue
+    seen.add(text)
+    const tag: HealthTag = {
+      key: `a-${item.engineCode || text}`,
+      text,
+      title: item.title || text,
+      tone: tagTone(text, item.tone),
     }
+    tags.push({ ...tag, rank: healthTagRank(tag, false), order: tags.length })
   }
-  batchAssignOpen.value = true
+  return tags
+    .sort((a, b) => a.rank - b.rank || a.order - b.order)
+    .map((item) => ({
+      key: item.key,
+      text: item.text,
+      title: item.title,
+      tone: item.tone,
+    }))
 }
 
-async function onBatchAssigned() {
-  clearSelection()
-  await Promise.all([load(), loadBaseline()])
+function visibleHealthTags(row: OrgPatientListItem) {
+  return healthTags(row).slice(0, 3)
+}
+
+function hiddenHealthTagCount(row: OrgPatientListItem) {
+  return Math.max(0, healthTags(row).length - 3)
+}
+
+function setListTab(tab: ListTab) {
+  listTab.value = tab
+}
+
+// 先键盘输入再用鼠标点击时，浏览器仍可能判定为 :focus-visible，这里单独屏蔽
+const tabPointerFocus = ref(false)
+
+function onTabFocusOut(event: FocusEvent) {
+  const list = event.currentTarget as HTMLElement
+  if (event.relatedTarget instanceof Node && list.contains(event.relatedTarget)) return
+  tabPointerFocus.value = false
+}
+
+function clearFilters() {
+  const watchedChanged = listTab.value !== 'all' || careTeamId.value !== '' || diseaseCode.value !== ''
+  applyKeyword.cancel()
+  keywordInput.value = ''
+  keyword.value = ''
+  careTeamId.value = ''
+  diseaseCode.value = ''
+  listTab.value = 'all'
+  page.value = 1
+  // Tab 或下拉有变化时由监听触发加载，避免重复请求
+  if (!watchedChanged) void load()
 }
 
 async function ensureOrg() {
@@ -435,9 +368,10 @@ async function load() {
     q.set('page', String(page.value))
     q.set('size', String(pageSize.value))
     if (keyword.value.trim()) q.set('keyword', keyword.value.trim())
-    if (unassignedOnly.value) q.set('unassigned', 'true')
+    if (listTab.value === 'unassigned') q.set('unassigned', 'true')
     else if (careTeamId.value !== '') q.set('careTeamId', String(careTeamId.value))
-    if (watchedOnly.value) q.set('watched', 'true')
+    if (listTab.value === 'watched') q.set('watched', 'true')
+    if (listTab.value === 'highRisk') q.set('highRisk', 'true')
     if (diseaseCode.value) q.set('diseaseCode', diseaseCode.value)
     const res = await api<{ data: { total: number; items: OrgPatientListItem[] } }>(
       `/api/b/v1/org-patients?${q}`,
@@ -450,44 +384,6 @@ async function load() {
     loading.value = false
   }
 }
-
-function reloadFromFirstPage() {
-  page.value = 1
-  clearSelection()
-  void load()
-}
-
-function onSummaryClick(key: SummaryKey) {
-  // 高风险 → 依从看板「待跟进」；平均依从率 → 看板全景（不带筛选）
-  if (key === 'highRisk') {
-    void router.push({ path: '/workspace/adherence', query: { filter: 'FOLLOW_UP' } })
-    return
-  }
-  if (key === 'adherence') {
-    void router.push({ path: '/workspace/adherence', query: {} })
-    return
-  }
-  if (key === 'all') {
-    keyword.value = ''
-    careTeamId.value = ''
-    unassignedOnly.value = false
-    watchedOnly.value = false
-    diseaseCode.value = ''
-    reloadFromFirstPage()
-  }
-  // 本月新增 / C 端激活：仅统计展示，列表接口暂无对应筛选
-}
-
-function onExportClick() {
-  ElMessage.info('导出 Excel 即将开放')
-}
-
-watch(unassignedOnly, (v) => {
-  if (v) {
-    careTeamId.value = ''
-    watchedOnly.value = false
-  }
-})
 
 function openArchive() {
   archiveVisible.value = true
@@ -503,6 +399,7 @@ async function onArchiveCreated(result: { peopleId: string; displayName: string 
 }
 
 function openCareTeamDialog(row: OrgPatientListItem) {
+  moreOpenId.value = null
   teamDialogPeopleId.value = row.peopleId
   teamDialogPeopleName.value = row.displayName
   teamDialogCurrentTeamId.value = row.careTeamId || null
@@ -518,9 +415,25 @@ async function onCareTeamChanged() {
   await Promise.all([load(), loadBaseline()])
 }
 
+function goDetail(row: OrgPatientListItem) {
+  void router.push({
+    path: `/workspace/patients/${row.peopleId}/persona`,
+    query: { name: row.displayName },
+  })
+}
+
+function goCareTeam(teamId: string) {
+  void router.push({ path: '/workspace/care-teams', query: { teamId } })
+}
+
+function toggleMore(peopleId: string) {
+  moreOpenId.value = moreOpenId.value === peopleId ? null : peopleId
+}
+
 const removingPeopleId = ref<string | null>(null)
 
 async function removeOrgPatient(row: OrgPatientListItem) {
+  moreOpenId.value = null
   try {
     await ElMessageBox.confirm(
       `确认将「${row.displayName}」从本机构移除？仅解除机构关系，患者档案保留；本机构列表将不再显示。`,
@@ -542,7 +455,24 @@ async function removeOrgPatient(row: OrgPatientListItem) {
   }
 }
 
+function goPage(next: number) {
+  const safe = Math.min(pageCount.value, Math.max(1, next))
+  if (safe === page.value) return
+  page.value = safe
+  void load()
+}
+
+function onPageSizeChange() {
+  page.value = 1
+  void load()
+}
+
+function onDocClick() {
+  moreOpenId.value = null
+}
+
 onMounted(async () => {
+  document.addEventListener('click', onDocClick)
   if (!(await ensureOrg())) return
   try {
     await Promise.all([loadTeams(), load(), loadBaseline()])
@@ -550,313 +480,311 @@ onMounted(async () => {
     ElMessage.error(e instanceof Error ? e.message : '加载失败')
   }
 })
+
+onBeforeUnmount(() => {
+  applyKeyword.cancel()
+  document.removeEventListener('click', onDocClick)
+})
 </script>
 
 <template>
-  <div class="workspace-patients">
-    <div class="page-title">
-      <div>
-        <h1>患者管理</h1>
-        <p>
-          共 <strong class="em">{{ totalCount.toLocaleString('zh-CN') }}</strong> 位在管患者
-          · 今日新增 {{ todayNewCount }} 位
-          · {{ highRiskCount }} 位高风险预警
-        </p>
-      </div>
-      <div class="head-actions">
-        <button type="button" class="btn btn-ghost" @click="onExportClick">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-            <polyline points="7 10 12 15 17 10" />
-            <line x1="12" y1="15" x2="12" y2="3" />
-          </svg>
-          导出 Excel
-        </button>
-        <button type="button" class="btn btn-primary" @click="openArchive">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <line x1="12" y1="5" x2="12" y2="19" />
-            <line x1="5" y1="12" x2="19" y2="12" />
-          </svg>
-          新建患者档案
-        </button>
-      </div>
-    </div>
-
-    <div v-loading="loading && !list.length" class="kpi-strip">
-      <button
-        v-for="card in summaryCards"
-        :key="card.key"
-        type="button"
-        class="kpi"
-        :class="{
-          'is-active': card.active,
-          'is-static': !card.clickable,
-          'is-empty': card.empty,
-          [`tone-${card.tone}`]: true,
-        }"
-        :disabled="!card.clickable"
-        @click="card.clickable && onSummaryClick(card.key)"
-      >
-        <div class="kpi-label">{{ card.label }}</div>
-        <div class="kpi-val">
-          {{ card.value }}
-          <small v-if="card.unit">{{ card.unit }}</small>
-        </div>
-        <div class="kpi-trend" :class="card.trendTone">
-          <svg
-            v-if="card.showArrow && (card.trendTone === 'up' || card.trendTone === 'down')"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2.5"
-            aria-hidden="true"
-          >
-            <polyline v-if="card.trendTone === 'up'" points="18 15 12 9 6 15" />
-            <polyline v-else points="6 9 12 15 18 9" />
-          </svg>
-          {{ card.trend }}
-        </div>
-      </button>
-    </div>
-
-    <div class="toolbar">
-      <el-input
-        v-model="keyword"
-        placeholder="搜索姓名 / 拼音 / 手机号"
-        clearable
-        class="toolbar-search"
-        @keyup.enter="reloadFromFirstPage"
-        @clear="reloadFromFirstPage"
-      />
-      <el-select
-        v-model="careTeamId"
-        clearable
-        placeholder="健管组: 全部"
-        class="filter-ctl"
-        style="width: 160px"
-        :disabled="unassignedOnly"
-        @change="reloadFromFirstPage"
-      >
-        <el-option v-for="t in teams" :key="t.id" :label="t.name" :value="t.id" />
-      </el-select>
-      <el-select
-        v-model="diseaseCode"
-        clearable
-        placeholder="病种: 全部"
-        class="filter-ctl"
-        style="width: 160px"
-        @change="reloadFromFirstPage"
-      >
-        <el-option
-          v-for="opt in DISEASE_FILTER_OPTIONS"
-          :key="opt.value"
-          :label="opt.label"
-          :value="opt.value"
-        />
-      </el-select>
-      <label class="toggle">
-        <input v-model="unassignedOnly" type="checkbox" @change="reloadFromFirstPage" />
-        仅未入组
-      </label>
-      <label class="toggle">
-        <input v-model="watchedOnly" type="checkbox" @change="reloadFromFirstPage" />
-        仅重点关注
-      </label>
-      <el-button type="primary" class="search-btn" @click="reloadFromFirstPage">查询</el-button>
-    </div>
-
-    <el-card shadow="never" class="list-card">
-      <template #header>
-        <div class="table-head-bar">
-          <div class="table-title">
-            患者列表
-            <span class="count">
-              · 共 {{ filterTotal }} 条
-              <template v-if="filterTotal !== totalCount"> · 在管 {{ totalCount }}</template>
-            </span>
+  <div class="patients-hub">
+    <section class="hero">
+      <div class="hero-copy">
+        <span class="hero-mark" aria-hidden="true">
+          <img src="/images/care-teams/kpi-icon-patients.png" alt="" />
+        </span>
+        <div class="hero-text">
+          <div class="hero-title">
+            <h1>患者管理</h1>
+            <span v-if="orgName" class="hero-org" :title="orgName">{{ orgName }}</span>
           </div>
+          <p>AI 辅助风险分层与建档，让每位患者的管理节奏一目了然</p>
+        </div>
+      </div>
+      <div class="hero-stats">
+        <div class="stat-card">
+          <img src="/images/care-teams/kpi-icon-patients.png" alt="" />
+          <div>
+            <span>在管患者</span>
+            <b>{{ totalCount }} <small>人</small></b>
+          </div>
+        </div>
+        <button type="button" class="stat-card" @click="setListTab('highRisk')">
+          <img src="/images/care-teams/group-icon-hypertension.png" alt="" />
+          <div>
+            <span>高风险</span>
+            <b class="risk">{{ highRiskCount }} <small>人</small></b>
+          </div>
+        </button>
+        <button type="button" class="stat-card" @click="setListTab('unassigned')">
+          <img src="/images/care-teams/kpi-icon-tasks.png" alt="" />
+          <div>
+            <span>待入组</span>
+            <b>{{ unassignedCount }} <small>人</small></b>
+          </div>
+        </button>
+        <button type="button" class="stat-card" @click="setListTab('watched')">
+          <img src="/images/care-teams/kpi-icon-adherence.png" alt="" />
+          <div>
+            <span>重点关注</span>
+            <b>{{ watchedCount }} <small>人</small></b>
+          </div>
+        </button>
+      </div>
+      <div class="hero-actions">
+        <button type="button" class="create-btn" @click="openArchive">+ 新建患者档案</button>
+      </div>
+    </section>
+
+    <section class="main-card" v-loading="loading">
+      <div class="toolbar">
+        <div
+          class="tab-list"
+          :class="{ 'pointer-focus': tabPointerFocus }"
+          role="tablist"
+          aria-label="患者筛选"
+          @pointerdown="tabPointerFocus = true"
+          @keydown="tabPointerFocus = false"
+          @focusout="onTabFocusOut"
+        >
           <button
             type="button"
-            class="btn btn-ghost btn-sm"
-            :class="{ ready: canBatchAssign }"
-            :disabled="!canBatchAssign"
-            @click="openBatchAssign"
+            role="tab"
+            :aria-selected="listTab === 'all'"
+            :class="{ on: listTab === 'all' }"
+            @click="setListTab('all')"
           >
-            {{
-              selectedCount > 0
-                ? `批量加入健管组 (${selectedCount})`
-                : '批量加入健管组'
-            }}
+            全部患者 <em>{{ totalCount }}</em>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="listTab === 'highRisk'"
+            :class="{ on: listTab === 'highRisk' }"
+            @click="setListTab('highRisk')"
+          >
+            高风险 <em class="risk">{{ highRiskCount }}</em>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="listTab === 'unassigned'"
+            :class="{ on: listTab === 'unassigned' }"
+            @click="setListTab('unassigned')"
+          >
+            未入组 <em>{{ unassignedCount }}</em>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="listTab === 'watched'"
+            :class="{ on: listTab === 'watched' }"
+            @click="setListTab('watched')"
+          >
+            重点关注 <em>{{ watchedCount }}</em>
           </button>
         </div>
-      </template>
-
-      <div v-if="selectedCount > 0" class="batch-bar">
-        <span>已选 <strong>{{ selectedCount }}</strong> 项</span>
-        <span class="batch-dot">·</span>
-        <button type="button" class="batch-link" @click="openBatchAssign">批量加入健管组</button>
-        <button type="button" class="batch-close" aria-label="取消选择" @click="clearSelection">✕</button>
+        <div class="toolbar-tools">
+          <label class="search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <circle cx="11" cy="11" r="6.5" />
+              <path d="M16 16l4 4" />
+            </svg>
+            <input
+              v-model="keywordInput"
+              type="search"
+              placeholder="搜索姓名、拼音或手机号…"
+              aria-label="搜索姓名、拼音或手机号"
+            />
+          </label>
+          <PatientsFilterSelect
+            v-model="careTeamId"
+            :options="careTeamFilterOptions"
+            placeholder="健管组：全部"
+            ariaLabel="健管组筛选"
+            :disabled="unassignedOnly"
+          />
+          <PatientsFilterSelect
+            v-model="diseaseCode"
+            :options="diseaseFilterOptions"
+            placeholder="病种：全部"
+            ariaLabel="病种筛选"
+          />
+          <button v-if="hasActiveFilters" type="button" class="reset-btn" @click="clearFilters">重置</button>
+        </div>
       </div>
 
-      <el-table
-        ref="tableRef"
-        v-loading="loading"
-        :data="list"
-        row-key="peopleId"
-        class="patients-table"
-        @selection-change="onSelectionChange"
-      >
-        <el-table-column type="selection" width="44" class-name="col-check" />
-        <el-table-column label="患者" min-width="240" width="260" class-name="col-patient">
-          <template #default="{ row }">
-            <div class="patient-cell">
-              <div class="patient-av" :style="avatarStyle(row.displayName)">
-                {{ avatarChar(row.displayName) }}
-              </div>
-              <div class="patient-text">
-                <div class="patient-name">
-                  <span class="patient-name-text" :title="row.displayName || '-'">
-                    {{ row.displayName || '-' }}
+      <div v-if="teamHasNoPatients" class="empty-state">
+        <img src="/images/care-teams/kpi-icon-patients.png" alt="" />
+        <h3>当前机构还没有患者</h3>
+        <p>新建患者档案后，就可以分配健管组并开始随访管理。</p>
+        <button type="button" class="create-btn" @click="openArchive">+ 新建患者档案</button>
+      </div>
+
+      <div v-else-if="filterEmpty" class="empty-state filter">
+        <h3>没有符合条件的患者</h3>
+        <p>试试更换筛选条件，或清空搜索后再看完整列表。</p>
+        <button type="button" class="ghost-btn" @click="clearFilters">清除筛选</button>
+      </div>
+
+      <div v-else class="table-wrap">
+        <table>
+          <colgroup>
+            <col class="col-who" />
+            <col class="col-team" />
+            <col class="col-tags" />
+            <col class="col-archive" />
+            <col class="col-ops" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th class="who-col">患者信息</th>
+              <th>所属健管组</th>
+              <th>健康标签</th>
+              <th>档案完整度</th>
+              <th class="ops-col">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="row in list" :key="row.peopleId">
+              <td class="who-col">
+                <div class="who">
+                  <img class="patient-avatar" :src="patientAvatarSrc(row)" alt="" />
+                  <span>
+                    <b>{{ row.displayName || '-' }}</b>
+                    <small>{{ patientMeta(row) }}</small>
                   </span>
-                  <span v-if="row.watched" class="tag tag-amber tag-xs">关注</span>
-                  <span
-                    v-if="row.streakDays"
-                    class="flame-inline"
-                    :title="`连续打卡 ${row.streakDays} 天`"
-                  >{{ row.streakDays }}</span>
                 </div>
-                <div class="patient-meta">
-                  <span>{{ patientMeta(row) }}</span>
-                  <template v-if="patientStatusHint(row)">
-                    <span class="meta-sep"> · </span>
-                    <span class="meta-alert">{{ patientStatusHint(row) }}</span>
-                  </template>
-                </div>
-              </div>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="健管组" width="128" class-name="col-tag">
-          <template #default="{ row }">
-            <span v-if="row.careTeamName" class="tag tag-brand">{{ row.careTeamName }}</span>
-            <span v-else class="tag tag-muted">未分组</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="主要病种" min-width="132" class-name="col-tag">
-          <template #default="{ row }">
-            <div v-if="row.diseaseLabels?.length" class="tag-wrap">
-              <span
-                v-for="(d, i) in row.diseaseLabels"
-                :key="d"
-                class="tag"
-                :class="i % 2 === 0 ? 'tag-brand' : 'tag-teal'"
-              >{{ d }}</span>
-            </div>
-            <span v-else class="muted muted-soft">暂无</span>
-          </template>
-        </el-table-column>
-        <el-table-column
-          v-if="showPrimaryManagerColumn"
-          label="主责健管师"
-          width="108"
-          class-name="col-plain"
-          show-overflow-tooltip
-        >
-          <template #default="{ row }">
-            <span class="plain-cell">{{ row.primaryCareManagerName || '-' }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="评估" min-width="132" class-name="col-tag">
-          <template #default="{ row }">
-            <div v-if="row.assessmentTags?.length" class="tag-wrap">
-              <span
-                v-for="t in row.assessmentTags"
-                :key="t.engineCode || t.text"
-                class="tag"
-                :class="isRiskAssessmentTone(t.tone) ? 'tag-rose' : 'tag-amber'"
-                :title="t.title || t.text"
-              >{{ t.text }}</span>
-            </div>
-            <span v-else class="muted muted-soft">—</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="档案完整度" width="128">
-          <template #default="{ row }">
-            <div class="progress" :class="`tone-${archiveFillClass(row.archiveCompletenessPercent)}`">
-              <div class="bar">
-                <div
-                  class="fill"
-                  :class="archiveFillClass(row.archiveCompletenessPercent)"
-                  :style="archiveFillStyle(row.archiveCompletenessPercent)"
-                />
-              </div>
-              <div class="pct">{{ archivePctText(row.archiveCompletenessPercent) }}</div>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="状态" width="96" class-name="col-tag">
-          <template #default="{ row }">
-            <span class="tag" :class="row.clientLinked ? 'tag-teal' : 'tag-warn'">
-              {{ clientStatusLabel(row) }}
-            </span>
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="200" fixed="right" class-name="col-actions">
-          <template #default="{ row }">
-            <div class="row-actions">
-              <button
-                type="button"
-                class="act-link act-primary"
-                @click="router.push({ path: `/workspace/patients/${row.peopleId}/persona`, query: { name: row.displayName } })"
-              >
-                详情
-              </button>
-              <button type="button" class="act-link" @click="openCareTeamDialog(row)">
-                {{ row.careTeamId ? '变更组' : '加入组' }}
-              </button>
-              <el-dropdown trigger="click" @command="(cmd: string) => cmd === 'remove' && removeOrgPatient(row)">
-                <button type="button" class="act-link">更多</button>
-                <template #dropdown>
-                  <el-dropdown-menu>
-                    <el-dropdown-item
-                      command="remove"
-                      class="danger-item"
-                      :disabled="removingPeopleId === row.peopleId"
+              </td>
+              <td class="team-col">
+                <div class="team-cell">
+                  <template v-if="row.careTeamId && row.careTeamName">
+                    <button
+                      type="button"
+                      class="team-link"
+                      :aria-label="`查看健管组 ${row.careTeamName}`"
+                      @click.stop="goCareTeam(row.careTeamId)"
                     >
-                      从本机构移除
-                    </el-dropdown-item>
-                  </el-dropdown-menu>
-                </template>
-              </el-dropdown>
-            </div>
-          </template>
-        </el-table-column>
-      </el-table>
-      <el-empty v-if="!loading && list.length === 0" description="暂无患者" :image-size="72" />
-      <div v-if="filterTotal > 0" class="list-pagination">
-        <el-pagination
-          v-model:current-page="page"
-          v-model:page-size="pageSize"
-          :total="filterTotal"
-          :page-sizes="[10, 15, 20, 50]"
-          layout="total, sizes, prev, pager, next"
-          background
-          @current-change="
-            () => {
-              clearSelection()
-              void load()
-            }
-          "
-          @size-change="
-            () => {
-              page = 1
-              clearSelection()
-              void load()
-            }
-          "
-        />
+                      <i class="team-dot" aria-hidden="true" />
+                      <span>{{ row.careTeamName }}</span>
+                    </button>
+                    <small>主责：{{ row.primaryCareManagerName || '-' }}</small>
+                  </template>
+                  <span v-else class="team-ungrouped">未分组</span>
+                </div>
+              </td>
+              <td class="tags-col">
+                <div v-if="healthTags(row).length" class="tag-wrap">
+                  <span
+                    v-for="tag in visibleHealthTags(row)"
+                    :key="tag.key"
+                    class="health-tag"
+                    :class="tag.tone"
+                    :title="tag.title || tag.text"
+                  >{{ tag.text }}</span>
+                  <span
+                    v-if="hiddenHealthTagCount(row) > 0"
+                    class="tag-more"
+                    tabindex="0"
+                    @click.stop
+                  >
+                    <span class="health-tag more">+{{ hiddenHealthTagCount(row) }}</span>
+                    <span class="tag-more-panel" role="tooltip">
+                      <span
+                        v-for="tag in healthTags(row)"
+                        :key="`tip-${tag.key}`"
+                        class="health-tag"
+                        :class="tag.tone"
+                      >{{ tag.text }}</span>
+                    </span>
+                  </span>
+                </div>
+                <span v-else class="dash">-</span>
+              </td>
+              <td class="archive-col">
+                <div class="archive-cell">
+                  <div class="progress" :class="`tone-${archiveFillClass(row.archiveCompletenessPercent)}`">
+                    <div class="bar">
+                      <div
+                        class="fill"
+                        :class="archiveFillClass(row.archiveCompletenessPercent)"
+                        :style="archiveFillStyle(row.archiveCompletenessPercent)"
+                      />
+                    </div>
+                    <span>{{ archivePctText(row.archiveCompletenessPercent) }}</span>
+                  </div>
+                  <span v-if="row.clientLinked" class="client-pill on">
+                    <i />
+                    已绑定 C 端
+                  </span>
+                </div>
+              </td>
+              <td class="ops-col" @click.stop>
+                <div class="ops">
+                  <button type="button" class="detail-btn" @click="goDetail(row)">详情</button>
+                  <button
+                    type="button"
+                    class="text-btn"
+                    :class="{ join: !row.careTeamId }"
+                    @click="openCareTeamDialog(row)"
+                  >
+                    {{ row.careTeamId ? '变更组' : '加入组' }}
+                  </button>
+                  <div class="more-wrap">
+                    <button
+                      type="button"
+                      class="more-btn"
+                      :aria-expanded="moreOpenId === row.peopleId"
+                      aria-label="更多操作"
+                      @click.stop="toggleMore(row.peopleId)"
+                    >
+                      …
+                    </button>
+                    <div v-if="moreOpenId === row.peopleId" class="more-menu" @click.stop>
+                      <button
+                        type="button"
+                        class="danger"
+                        :disabled="removingPeopleId === row.peopleId"
+                        @click="removeOrgPatient(row)"
+                      >
+                        <svg class="remove-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                          <circle cx="12" cy="12" r="8.5" />
+                          <path d="M8.5 12h7" />
+                        </svg>
+                        从本机构移除
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
       </div>
-    </el-card>
+
+      <div class="pager">
+        <label class="page-size">
+          <select v-model.number="pageSize" aria-label="每页条数" @change="onPageSizeChange">
+            <option v-for="n in PAGE_SIZE_OPTIONS" :key="n" :value="n">{{ n }}条/页</option>
+          </select>
+        </label>
+        <div v-if="pageCount > 1" class="pages">
+          <button type="button" :disabled="page <= 1" @click="goPage(page - 1)">‹</button>
+          <button
+            v-for="n in pageCount"
+            :key="n"
+            type="button"
+            :class="{ on: n === page }"
+            @click="goPage(n)"
+          >
+            {{ n }}
+          </button>
+          <button type="button" :disabled="page >= pageCount" @click="goPage(page + 1)">›</button>
+        </div>
+        <span>共 {{ filterTotal }} 位</span>
+      </div>
+    </section>
 
     <CreateArchiveDrawer v-model="archiveVisible" @created="onArchiveCreated" />
 
@@ -873,673 +801,958 @@ onMounted(async () => {
         }
       "
     />
-
-    <UnassignedAssignDrawer
-      v-model="batchAssignOpen"
-      :patients="batchAssignPatients"
-      select-all-on-open
-      @assigned="onBatchAssigned"
-      @create-team="
-        () => {
-          batchAssignOpen = false
-          void router.push('/workspace/care-teams?create=1')
-        }
-      "
-    />
   </div>
 </template>
 
 <style scoped>
-.workspace-patients {
+.patients-hub {
+  min-height: 100%;
   width: 100%;
-  min-height: calc(100vh - 120px);
   display: flex;
   flex-direction: column;
-  gap: 0;
-  /* 底部留白：避开右下角悬浮球遮挡末行操作 */
-  padding: 8px 0 88px;
-  box-sizing: border-box;
-}
-.workspace-patients > .page-title {
-  margin-bottom: 22px;
-  flex-shrink: 0;
-}
-.workspace-patients > .kpi-strip {
-  margin-bottom: 20px;
-  flex-shrink: 0;
-}
-.workspace-patients > .toolbar {
-  margin-bottom: 14px;
-  flex-shrink: 0;
-}
-.workspace-patients > .list-card {
-  flex: 1 1 auto;
-  display: flex;
-  flex-direction: column;
-  min-height: 420px;
-}
-.workspace-patients > .list-card :deep(.el-card__body) {
-  flex: 1;
-}
-
-.em {
-  color: var(--ink-800);
-  font-weight: 600;
-}
-
-.head-actions {
-  display: flex;
-  gap: 10px;
-  flex-shrink: 0;
-  align-items: center;
-}
-.btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  height: 38px;
-  padding: 0 16px;
-  border-radius: 8px;
-  font-size: 13px;
-  font-weight: 600;
-  border: 1px solid transparent;
-  cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-  background: #fff;
-  color: #475569;
-}
-.btn svg {
-  width: 15px;
-  height: 15px;
-}
-.btn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-.btn-ghost {
-  border-color: #e2e8f0;
-  color: #334155;
-  box-shadow: 0 1px 2px var(--ink-a04, rgba(15, 23, 42, 0.04));
-}
-.btn-ghost:hover:not(:disabled) {
-  background: #f8fafc;
-  color: #334155;
-  border-color: #cbd5e1;
-}
-.btn-primary {
-  background: #2c7ef8;
-  color: #fff;
-  border-color: transparent;
-  box-shadow: 0 4px 10px -2px rgba(44, 126, 248, 0.4);
-  font-weight: 600;
-}
-.btn-primary:hover:not(:disabled) {
-  background: #1e63d9;
-}
-.btn-sm {
-  height: 32px;
-  font-size: 12px;
-  padding: 0 12px;
-}
-.btn-sm:disabled {
-  background: #f1f5f9;
-  color: #94a3b8;
-  border-color: #e2e8f0;
-  opacity: 1;
-}
-.btn-sm.ready:not(:disabled) {
-  color: #1e63d9;
-  border-color: #bfdbfe;
-  background: #eff6ff;
-}
-
-/* —— KPI —— */
-.kpi-strip {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 14px;
-}
-.kpi {
-  margin: 0;
-  padding: 16px 18px;
-  text-align: left;
-  border: 1px solid var(--ink-200, #e2e8f0);
-  border-radius: 12px;
-  background: #fff;
-  cursor: pointer;
-  position: relative;
-  overflow: hidden;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-  outline: none;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
-}
-.kpi:hover:not(:disabled) {
-  border-color: #cbd5e1;
-}
-.kpi.is-static,
-.kpi:disabled {
-  cursor: default;
-  opacity: 1;
-}
-.kpi.is-active {
-  background: linear-gradient(90deg, rgba(239, 246, 255, 0.85) 0%, #fff 72%);
-  box-shadow:
-    0 0 0 1px rgba(37, 99, 235, 0.16),
-    0 4px 14px rgba(37, 99, 235, 0.06);
-}
-.kpi.is-active::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 10px;
-  bottom: 10px;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: #2c7ef8;
-}
-.kpi-label {
-  font-size: 12px;
-  color: #64748b;
-  font-weight: 500;
-}
-.kpi-val {
-  margin-top: 6px;
-  font-size: 24px;
-  font-weight: 700;
-  color: #0f172a;
-  letter-spacing: -0.5px;
-  line-height: 1.15;
-  font-variant-numeric: tabular-nums;
-}
-.kpi-val small {
-  font-size: 13px;
-  color: #94a3b8;
-  font-weight: 500;
-  margin-left: 2px;
-}
-.kpi.tone-rose .kpi-val {
-  color: #ef4444;
-}
-.kpi.is-empty .kpi-val {
-  color: #94a3b8;
-}
-.kpi.is-empty.tone-rose .kpi-val {
-  color: #fda4af;
-}
-.kpi-trend {
-  margin-top: 4px;
-  font-size: 11.5px;
-  font-weight: 600;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  color: #94a3b8;
-}
-.kpi-trend svg {
-  width: 11px;
-  height: 11px;
-  flex-shrink: 0;
-}
-.kpi-trend.up {
-  color: #10b981;
-}
-.kpi-trend.down {
-  color: #ef4444;
-}
-.kpi-trend.muted {
-  color: #94a3b8;
-  font-weight: 500;
-}
-
-/* —— Toolbar —— */
-.toolbar {
-  display: flex;
-  align-items: center;
   gap: 12px;
-  flex-wrap: wrap;
-  padding: 14px 18px;
-  background: #fff;
-  border: 1px solid #e2e8f0;
-  border-radius: 12px;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  padding: 14px 24px 16px;
+  box-sizing: border-box;
+  overflow: auto;
+  background: #f4f7fb;
+  color: #1e293b;
 }
-.toolbar-search {
-  flex: 1;
-  min-width: 220px;
-}
-.toolbar :deep(.el-input__wrapper),
-.toolbar :deep(.el-select__wrapper) {
-  min-height: 36px;
-  border-radius: 8px;
-}
-.filter-ctl {
-  flex-shrink: 0;
-}
-.toggle {
-  display: inline-flex;
+
+.hero {
+  display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 12.5px;
-  color: #334155;
-  cursor: pointer;
-  user-select: none;
+  gap: 16px;
+  min-height: 116px;
+  height: 116px;
+  padding: 0 18px 0 22px;
+  flex: none;
+  box-sizing: border-box;
+  border: 1px solid #e3edf9;
+  border-radius: 20px;
+  background: linear-gradient(110deg, #ebf4ff 0%, #f7fbff 50%, #f1fbf8 100%);
+  box-shadow: 0 10px 28px rgba(37, 99, 235, 0.06);
+}
+
+.hero-copy {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.hero-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  box-sizing: border-box;
+  width: 48px;
+  height: 48px;
+  border: 1px solid #e2ecfb;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.08);
+}
+
+.hero-mark img {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  object-fit: cover;
+}
+
+.hero-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.hero-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.hero h1 {
+  flex: none;
+  margin: 0;
+  font-size: 22px;
+  line-height: 1.25;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #0f172a;
   white-space: nowrap;
 }
-.toggle input {
-  width: 32px;
-  height: 18px;
-  appearance: none;
-  background: #cbd5e1;
-  border-radius: 9px;
-  position: relative;
-  cursor: pointer;
-  transition: background 0.18s ease;
-  flex-shrink: 0;
-}
-.toggle input:checked {
-  background: #2c7ef8;
-}
-.toggle input::before {
-  content: '';
-  position: absolute;
-  left: 2px;
-  top: 2px;
-  width: 14px;
-  height: 14px;
-  background: #fff;
-  border-radius: 50%;
-  transition: left 0.18s ease;
-}
-.toggle input:checked::before {
-  left: 16px;
-}
-.toggle input:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-.search-btn {
-  margin-left: auto;
+
+.hero-org {
+  min-width: 0;
+  max-width: 220px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #e8f1ff;
+  color: #2563eb;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-/* —— Table card —— */
-.list-card {
-  border: 1px solid #e2e8f0 !important;
-  border-radius: 12px !important;
-  overflow: hidden;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-  height: 100%;
+.hero p {
+  margin: 6px 0 0;
+  color: #64748b;
+  font-size: 13px;
+  line-height: 1.4;
+  white-space: nowrap;
 }
-.list-card :deep(.el-card__header) {
-  padding: 14px 20px !important;
-  border-bottom: 1px solid #f1f5f9;
-  flex-shrink: 0;
+
+.hero-stats {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  flex: none;
 }
-.list-card :deep(.el-card__body) {
-  padding: 0 !important;
-  flex: 1;
+
+.stat-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 132px;
+  height: 66px;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.05);
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  box-sizing: border-box;
+}
+
+button.stat-card {
+  cursor: pointer;
+}
+
+button.stat-card:hover {
+  background: #fff;
+}
+
+.stat-card img {
+  width: 38px;
+  height: 38px;
+  object-fit: contain;
+  flex: none;
+}
+
+.stat-card span {
+  display: block;
+  color: #475569;
+  font-size: 12px;
+  line-height: 1.2;
+}
+
+.stat-card b {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 3px;
+  font-size: 22px;
+  line-height: 1.05;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.stat-card b.risk,
+.stat-card b.risk small {
+  color: #dc2626;
+}
+
+.stat-card small {
+  font-size: 12px;
+  font-weight: 650;
+  color: #475569;
+}
+
+.hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.create-btn,
+.ghost-btn,
+.tab-list button,
+.pages button,
+.detail-btn,
+.text-btn,
+.team-link,
+.reset-btn,
+.more-btn {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.create-btn {
+  flex: none;
+  height: 40px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #2563eb 0%, #3b82f6 100%);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 650;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.22);
+}
+
+.create-btn:hover {
+  filter: brightness(1.04);
+}
+
+.ghost-btn {
+  height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 10px;
+  background: #f1f5f9;
+  color: #1e293b;
+  font-size: 13.5px;
+  font-weight: 650;
+}
+
+.main-card {
   display: flex;
   flex-direction: column;
-  min-height: 0;
+  border-radius: 20px;
+  background: #fff;
+  border: 1px solid rgba(226, 232, 240, 0.8);
+  box-shadow: 0 8px 28px rgba(15, 23, 42, 0.04);
+  overflow: visible;
 }
 
-.table-head-bar {
+.toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-}
-.table-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: #1e293b;
-}
-.table-title .count {
-  color: #94a3b8;
-  font-weight: 500;
-  margin-left: 6px;
+  padding: 12px 20px;
+  border-bottom: 1px solid #eef2f7;
 }
 
-.batch-bar {
+.tab-list {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 20px;
-  background: #eaf2ff;
-  border-bottom: 1px solid #e2e8f0;
-  font-size: 13px;
-  color: #1e63d9;
-}
-.batch-dot {
-  color: #64748b;
-}
-.batch-link {
-  border: none;
-  background: none;
-  color: #1e63d9;
-  font-weight: 500;
-  font-size: 13px;
-  cursor: pointer;
-  padding: 0;
-}
-.batch-link:hover {
-  text-decoration: underline;
-}
-.batch-close {
-  margin-left: auto;
-  border: none;
-  background: none;
-  color: #64748b;
-  cursor: pointer;
-  font-size: 14px;
-  line-height: 1;
+  gap: 5px;
   padding: 4px;
+  border: 1px solid #d9e4f2;
+  background: #edf2f9;
+  border-radius: 12px;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 
-.list-card :deep(.patients-table) {
-  width: 100%;
-  flex: 1;
-  --el-table-row-hover-bg-color: #fbfcfe;
-  --el-table-header-bg-color: #f8fafc;
-}
-.list-card :deep(.patients-table .el-table__header th.el-table__cell),
-.list-card :deep(.patients-table .el-table__body td.el-table__cell) {
-  text-align: left !important;
-  padding-left: 16px !important;
-  padding-right: 16px !important;
-  vertical-align: middle !important;
-}
-.list-card :deep(.patients-table .el-table__header th.el-table__cell) {
-  background: #f8fafc !important;
-  color: #64748b !important;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.4px;
-  border-bottom: 1px solid #f1f5f9 !important;
-  padding-top: 12px !important;
-  padding-bottom: 12px !important;
-}
-.list-card :deep(.patients-table .el-table__body td.el-table__cell) {
-  font-size: 13px;
-  padding-top: 16px !important;
-  padding-bottom: 16px !important;
-  border-bottom: 1px solid #f1f5f9 !important;
-}
-.list-card :deep(.patients-table .el-table__header th .cell),
-.list-card :deep(.patients-table .el-table__body td .cell) {
-  padding: 0 !important;
-  text-align: left !important;
-  line-height: 1.4;
-}
-.list-card :deep(.patients-table .el-table__body tr:hover > td.el-table__cell) {
-  background: #fbfcfe !important;
-  transition: background 0.2s ease;
-}
-.list-card :deep(.patients-table .el-table__body tr:last-child td.el-table__cell) {
-  border-bottom: 0 !important;
-}
-.list-card :deep(th.col-patient .cell),
-.list-card :deep(td.col-patient .cell),
-.list-card :deep(th.col-tag .cell),
-.list-card :deep(td.col-tag .cell),
-.list-card :deep(th.col-plain .cell),
-.list-card :deep(td.col-plain .cell),
-.list-card :deep(th.col-check .cell),
-.list-card :deep(td.col-check .cell) {
-  display: flex;
+.tab-list button {
+  position: relative;
+  display: inline-flex;
   align-items: center;
-  justify-content: flex-start;
-}
-.list-card :deep(th.col-actions.el-table__cell),
-.list-card :deep(td.col-actions.el-table__cell) {
-  padding-right: 20px !important;
-}
-.list-card :deep(th.col-actions .cell),
-.list-card :deep(td.col-actions .cell) {
-  overflow: visible;
-  display: flex;
-  justify-content: flex-end;
-  text-align: right !important;
-}
-.plain-cell {
+  gap: 6px;
+  height: 36px;
+  border: none;
+  background: transparent;
+  border-radius: 10px;
+  padding: 0 16px;
   color: #334155;
-  font-size: 13px;
+  font-size: 14px;
+  font-weight: 500;
+  transition: background-color 0.15s ease;
 }
 
-.patient-cell {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  min-width: 220px;
-  max-width: 100%;
-  width: 100%;
+/* 仅在两个相邻未选中项之间显示分隔线 */
+.tab-list button:not(.on) + button:not(.on)::before {
+  content: '';
+  position: absolute;
+  left: -3px;
+  top: 50%;
+  width: 1px;
+  height: 14px;
+  margin-top: -7px;
+  background: #cbd5e1;
+  pointer-events: none;
 }
-.patient-av {
-  width: 34px;
-  height: 34px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
+
+.tab-list button:hover {
+  background: rgba(255, 255, 255, 0.85);
+}
+
+.tab-list button.on,
+.tab-list button.on:hover {
+  background: linear-gradient(135deg, #2563eb, #3b82f6);
   color: #fff;
   font-weight: 600;
-  font-size: 13px;
-  flex-shrink: 0;
-  margin-top: 1px;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.26);
 }
-.patient-text {
+
+.tab-list em {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #475569;
+  font-style: normal;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1;
+}
+
+.tab-list em.risk {
+  background: #ffe4e6;
+  color: #e11d48;
+}
+
+.tab-list button.on em {
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
+
+.toolbar-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
-  flex: 1;
-  overflow: hidden;
 }
-.patient-name {
-  font-weight: 600;
-  color: #1e293b;
-  line-height: 1.3;
+
+.search {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-width: 0;
-  max-width: 100%;
+  width: min(260px, 28vw);
+  min-width: 200px;
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid #d9e4f2;
+  border-radius: 12px;
+  background: #f8fafc;
+  color: #64748b;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
 }
-.patient-name-text {
-  display: block;
-  min-width: 0;
-  flex: 1;
-  font-weight: 600;
-  font-size: 13px;
+
+.search:focus-within {
+  border-color: #3b82f6;
+  background: #fff;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.16);
+}
+
+.search svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
+.search input {
+  width: 100%;
+  border: 0;
+  outline: none;
+  background: transparent;
   color: #1e293b;
+  font: inherit;
+  font-size: 13px;
+}
+
+.search input::placeholder {
+  color: #64748b;
+}
+
+.reset-btn {
+  flex: none;
+  height: 38px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #64748b;
+  font-size: 13px;
   white-space: nowrap;
+  transition: color 0.15s ease;
+}
+
+.reset-btn:hover {
+  color: #2563eb;
+}
+
+.page-size select {
+  height: 32px;
+  border: 0;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: inset 0 0 0 1px #e2e8f0;
+  color: #1e293b;
+  padding: 0 10px;
+  font: inherit;
+  font-size: 13px;
+}
+
+.table-wrap {
+  overflow: auto;
+  padding: 8px 0 0;
+}
+
+table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+thead,
+tbody {
+  display: block;
+}
+
+thead tr,
+tbody tr {
+  display: grid;
+  grid-template-columns: minmax(0, 26%) minmax(0, 18%) minmax(0, 22%) minmax(0, 18%) minmax(172px, 16%);
+  align-items: center;
+}
+
+th,
+td {
+  height: 68px;
+  padding: 0 12px;
+  text-align: left;
+  font-size: 14px;
+  color: #334155;
+  border-bottom: 1px solid #eef3f8;
+  vertical-align: middle;
+  box-sizing: border-box;
+}
+
+td {
+  display: flex;
+  align-items: center;
+}
+
+th {
+  height: 42px;
+  color: #475569;
+  font-size: 13px;
+  font-weight: 650;
+  background: transparent;
+  border-bottom: 0;
+}
+
+thead tr {
+  height: 42px;
+  background: #f8fafc;
+  border-radius: 12px;
+}
+
+.who-col {
+  padding-left: 20px;
+}
+
+tbody td {
+  transition: background-color 0.15s ease;
+}
+
+tbody tr:hover td {
+  background: #edf4ff;
+}
+
+.who {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.who span {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.patient-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex: none;
+}
+
+.who b {
+  display: block;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.2;
+  color: #1e293b;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.flame-inline {
-  flex-shrink: 0;
+
+.who small {
+  display: block;
+  color: #64748b;
+  font-size: 12.5px;
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.team-col,
+.tags-col,
+.archive-col {
+  display: flex;
+  align-items: center;
+  vertical-align: middle;
+}
+
+.team-cell {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  min-width: 0;
+  width: 100%;
+}
+
+.team-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #1e293b;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.2;
+  text-align: left;
+}
+
+.team-link span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.team-link:hover {
+  color: #2563eb;
+}
+
+.team-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #3b82f6;
+  flex: none;
+}
+
+.team-cell small {
+  display: block;
+  margin-top: 3px;
+  padding-left: 14px;
+  color: #64748b;
   font-size: 12px;
-  font-weight: 700;
-  color: #ea580c;
-  font-variant-numeric: tabular-nums;
-}
-.patient-meta {
-  margin-top: 2px;
-  font-size: 10px;
-  line-height: 1.35;
-  color: #94a3b8;
-  white-space: nowrap;
+  line-height: 1.2;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.patient-meta .meta-sep {
-  color: #cbd5e1;
-}
-.patient-meta .meta-alert {
-  color: #ef4444;
-  font-weight: 550;
+
+.team-ungrouped {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  padding: 3px 10px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #94a3b8;
+  font-size: 12.5px;
+  line-height: 1.2;
 }
 
 .tag-wrap {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 6px;
   align-items: center;
+  max-height: 48px;
 }
-.tag {
+
+.tag-more {
+  position: relative;
+  display: inline-flex;
+  outline: none;
+}
+
+.tag-more-panel {
+  display: none;
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 8;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: max-content;
+  max-width: 240px;
+  padding: 8px 10px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.08);
+}
+
+.tag-more:hover .tag-more-panel,
+.tag-more:focus-visible .tag-more-panel {
+  display: flex;
+}
+
+.health-tag {
   display: inline-flex;
   align-items: center;
-  padding: 2px 8px;
-  border-radius: 4px;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.4;
-  white-space: nowrap;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.2;
 }
-.tag-xs {
-  padding: 1px 6px;
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 1.35;
-  border-radius: 3px;
-}
-.tag-brand {
-  background: #eaf2ff;
-  color: #1e63d9;
-}
-.tag-teal {
-  background: #e6faf7;
-  color: #0f766e;
-}
-.tag-amber {
-  background: #fef6e2;
-  color: #b45309;
-}
-.tag-rose {
-  background: #fee9e7;
-  color: #ef4444;
-}
-.tag-muted {
+
+.health-tag.rose { background: #fee2e2; color: #dc2626; }
+.health-tag.amber { background: #fef3c7; color: #b45309; }
+.health-tag.sky { background: #e0f2fe; color: #0284c7; }
+.health-tag.indigo { background: #eef2ff; color: #4f46e5; }
+.health-tag.mint { background: #e8f8ef; color: #0f7a52; }
+.health-tag.more {
   background: #f1f5f9;
-  color: #64748b;
+  color: #475569;
+  cursor: default;
 }
-.tag-warn {
-  background: #fff7ed;
-  color: #ea580c;
+
+.dash {
+  display: inline-flex;
+  align-items: center;
+  color: #94a3b8;
+  line-height: 1;
+}
+
+.archive-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .progress {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  min-width: 0;
-  width: 100%;
-}
-.progress .bar {
-  flex: 1;
-  height: 6px;
-  background: #f1f5f9;
-  border-radius: 999px;
-  overflow: hidden;
-  min-width: 52px;
-  box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.18);
-}
-.progress .fill {
-  height: 100%;
-  border-radius: 999px;
-  min-width: 0;
-  transition: width 0.2s ease;
-}
-.progress .fill.high {
-  background: #10b981;
-}
-.progress .fill.mid {
-  background: #f59e0b;
-}
-.progress .fill.low {
-  background: #fb923c;
-}
-.progress .fill.zero {
-  display: none;
-}
-.progress .pct {
-  font-weight: 700;
-  min-width: 36px;
-  text-align: right;
-  color: #1e293b;
-  font-variant-numeric: tabular-nums;
-  font-size: 12.5px;
-}
-.progress.tone-zero .pct {
-  color: #94a3b8;
-  font-weight: 400;
-}
-.progress.tone-high .pct,
-.progress.tone-mid .pct,
-.progress.tone-low .pct {
-  color: #1e293b;
-  font-weight: 700;
+  justify-content: flex-start;
 }
 
-.row-actions {
+.progress .bar {
+  width: 104px;
+  flex: none;
+  height: 6px;
+  border-radius: 999px;
+  background: #e8eef6;
+  overflow: hidden;
+}
+
+.progress .fill {
+  height: 100%;
+  border-radius: inherit;
+  background: #93c5fd;
+}
+
+.progress .fill.high { background: #34d399; }
+.progress .fill.mid { background: #60a5fa; }
+.progress .fill.low { background: #fbbf24; }
+.progress .fill.zero { background: transparent; }
+
+.progress span {
+  margin-left: 10px;
+  color: #475569;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.client-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #ecfdf5;
+  color: #059669;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.client-pill i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #059669;
+}
+
+.ops-col {
+  min-width: 172px;
+  padding-right: 20px;
+  text-align: right;
+  justify-content: flex-end;
+}
+
+.ops {
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 12px;
-  white-space: nowrap;
+  gap: 10px;
 }
-.act-link {
-  border: none;
-  background: none;
+
+.detail-btn {
+  height: 30px;
+  padding: 0 14px;
+  border: 1px solid #dbeafe;
+  border-radius: 999px;
+  background: #fff;
+  color: #2563eb;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.detail-btn:hover {
+  background: #f8fbff;
+}
+
+.text-btn {
+  border: 0;
+  background: transparent;
   padding: 0;
-  margin: 0;
+  color: #475569;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.text-btn:hover,
+.text-btn.join {
+  color: #2563eb;
+}
+
+.more-wrap {
+  position: relative;
+}
+
+.more-btn {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #475569;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.more-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 5;
+  min-width: 148px;
+  padding: 6px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.08);
+}
+
+.more-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 34px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #dc2626;
+  font-family: inherit;
   font-size: 13px;
   font-weight: 500;
-  color: #64748b;
+  text-align: left;
+  padding: 0 12px;
   cursor: pointer;
-  line-height: 1.2;
-}
-.act-link:hover {
-  color: #334155;
-}
-.act-link.act-primary {
-  color: #2563eb;
-  font-weight: 600;
-}
-.act-link.act-primary:hover {
-  color: #1d4ed8;
-  text-decoration: underline;
-}
-:deep(.danger-item) {
-  color: #ef4444 !important;
 }
 
-.muted {
-  color: #94a3b8;
-  font-size: 12px;
-}
-.muted-soft {
-  color: #cbd5e1;
-  font-size: 11px;
-  font-weight: 400;
-  letter-spacing: 0.02em;
-  opacity: 0.85;
+.more-menu button .remove-icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
 }
 
-.list-pagination {
+.more-menu button:hover {
+  background: #fef2f2;
+}
+
+.more-menu button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.pager {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
-  padding: 14px 20px;
-  border-top: 1px solid #f1f5f9;
+  gap: 10px;
+  min-height: 56px;
+  padding: 12px 20px 14px;
+  color: #64748b;
+  font-size: 13px;
 }
 
-@media (max-width: 1280px) {
-  .kpi-strip {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+.pages {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pages button {
+  min-width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 8px;
+  background: #f1f5f9;
+  color: #1e293b;
+}
+
+.pages button.on {
+  background: #eff6ff;
+  color: #2563eb;
+  box-shadow: inset 0 0 0 1px #bfdbfe;
+}
+
+.pages button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 56px 24px;
+  text-align: center;
+}
+
+.empty-state img {
+  width: 56px;
+  height: 56px;
+  object-fit: contain;
+}
+
+.empty-state h3 {
+  margin: 12px 0 0;
+  font-size: 16px;
+  color: #0f172a;
+}
+
+.empty-state p {
+  margin: 8px 0 16px;
+  color: #475569;
+  font-size: 13.5px;
+}
+
+.tab-list button:focus-visible,
+.create-btn:focus-visible,
+.detail-btn:focus-visible,
+.text-btn:focus-visible,
+.team-link:focus-visible,
+.tag-more:focus-visible,
+.more-btn:focus-visible,
+.more-menu button:focus-visible,
+.reset-btn:focus-visible,
+.page-size select:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 2px;
+}
+
+.tab-list button:focus:not(:focus-visible),
+.tab-list.pointer-focus button:focus {
+  outline: none;
+}
+
+@media (max-width: 1440px) {
+  .search {
+    min-width: 180px;
   }
 }
-@media (max-width: 960px) {
-  .kpi-strip {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+
+/* 副标题保持单行，窄一些的桌面宽度下收紧 KPI 卡片 */
+@media (max-width: 1440px) {
+  .hero {
+    gap: 12px;
   }
-  .search-btn {
-    margin-left: 0;
+  .stat-card {
+    gap: 8px;
+    min-width: 120px;
+    padding: 10px 12px;
+  }
+}
+
+@media (max-width: 1375px) {
+  .hero {
+    gap: 10px;
+    padding: 0 14px 0 18px;
+  }
+  .hero-copy {
+    gap: 12px;
+  }
+  .hero-stats {
+    gap: 6px;
+  }
+  .stat-card {
+    min-width: 114px;
+    padding: 10px;
+  }
+  .stat-card img {
+    width: 34px;
+    height: 34px;
+  }
+}
+
+@media (max-width: 1335px) {
+  .hero {
+    height: auto;
+    min-height: 116px;
+    padding: 14px 14px 14px 18px;
+    flex-wrap: wrap;
+  }
+  .hero-copy {
+    min-width: 200px;
+  }
+  .hero p {
+    white-space: normal;
+  }
+}
+
+@media (max-height: 860px) {
+  .patients-hub {
+    gap: 8px;
+    padding: 10px 24px 10px;
+  }
+  .hero {
+    min-height: 116px;
   }
 }
 </style>

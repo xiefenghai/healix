@@ -2,7 +2,7 @@
   "code": "GOALS_PREFERENCE",
   "version": 1,
   "title": "诉求与目标",
-  "script": "这次您最希望达到什么效果？用您自己的话说就好，我们按您的目标来一起定节奏。",
+  "script": "这次您最希望达到什么效果？用您自己的话说就好。也可以告诉我希望做到什么程度、大概多久看到变化。",
   "items": [
     {
       "field": "goal.primaryAppeal",

@@ -71,3 +71,12 @@
 | 备份数据库 | `sudo docker exec healix-mysql sh -c 'mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" healix' > healix-$(date +%F).sql` |
 
 数据目录：`/opt/healix/data/`（MySQL、Redis），重装或换机器前先备份。
+
+## 私有文件存储（腾讯云 COS）
+
+在服务器 `.env` 中填写 `COS_SECRET_ID`、`COS_SECRET_KEY` 即启用 COS。`docker-compose.yml` 默认使用线上桶 `healix-media-prod-1502064603`（`ap-shanghai`）、前缀 `prod` 和域名 `https://media.healixapp.com`。部署其他环境时，`COS_BUCKET`、`COS_KEY_PREFIX`、`COS_CUSTOM_DOMAIN` 要一起覆盖。
+
+- 存储桶设为私有读写，测试与线上各用独立的桶，`COS_KEY_PREFIX` 分别填 `test` 和 `prod`。
+- 子账号只需本桶对应前缀下的 `cos:PutObject`、`cos:PutObjectACL`、`cos:GetObject`、`cos:DeleteObject` 权限。
+- 后端只读写当前桶和当前前缀下的文件。切换存储方式或存储桶后，旧文件无法再访问。
+- 未填写密钥时文件保存在 `./data/uploads`。

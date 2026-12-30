@@ -18,7 +18,7 @@ public class AgentLlmStartupLogger {
     @Value("${healix.agent.provider:deepseek}")
     private String provider;
 
-    @Value("${healix.agent.models.chat:deepseek-chat}")
+    @Value("${healix.agent.models.chat:deepseek-flash}")
     private String chatModel;
 
     @Value("${healix.agent.api-key:}")
@@ -64,7 +64,7 @@ public class AgentLlmStartupLogger {
                     "[Agent] DeepSeek API Key 未配置：请设置 DEEPSEEK_API_KEY 或 healix.agent.api-key");
         } else if (!visionConfigured) {
             log.warn(
-                    "[Agent] OCR 识图未配置：请设置 API Key，并确认 healix.agent.vision.model=deepseek-v4-flash-vision-exp");
+                    "[Agent] OCR 识图未配置：请设置 API Key，并确认 healix.agent.vision.model=deepseek-flash");
         } else if (!reactReady) {
             log.warn("[Agent] ReAct AiServices 未就绪：软入口将用启发式强制 Tools（仍无旧 Gateway Skill 分支）");
         }

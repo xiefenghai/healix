@@ -9,19 +9,20 @@ import dev.langchain4j.agent.tool.Tool;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
-/** H1：V1～V12 各有违反用例；生产清单必须是 19 条且无违反。 */
+/** H1：V1～V12 各有违反用例；生产清单必须是 20 条且无违反。 */
 class AgentToolRegistryValidationTest {
 
     @Test
-    void productionRegistryHasNineteenValidTools() {
+    void productionRegistryHasTwentyValidTools() {
         AgentToolRegistry.ScanResult result = AgentToolRegistry.scan(List.of(
                 new AgentToolRegistry.ScanTarget(
                         com.healix.agent.react.StaffAgentTools.class, AgentTypeEnum.CARE_COPILOT),
                 new AgentToolRegistry.ScanTarget(
                         com.healix.agent.assistant.react.PatientAssistantTools.class, AgentTypeEnum.PATIENT)));
         assertEquals(List.of(), result.errors(), result.errors().toString());
-        assertEquals(19, result.definitions().size());
-        assertEquals(17, result.definitions().stream().filter(AgentToolDefinition::modelVisible).count());
+        assertEquals(20, result.definitions().size());
+        assertEquals(18, result.definitions().stream().filter(AgentToolDefinition::modelVisible).count());
+        assertEquals(AgentToolDedupe.SAME_TURN, find(result, "askUserClarify").dedupe());
 
         AgentToolDefinition chip = find(result, "carePlanFromChip");
         assertEquals(false, chip.modelVisible());

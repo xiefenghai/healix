@@ -137,56 +137,6 @@ public final class FollowupContentValidator {
         return "指标异常处理（未完成）";
     }
 
-    /** 打卡跟进草稿：联系渠道与定期随访不同（PHONE/WECOM/IN_PERSON/OTHER）。 */
-    public static final Set<String> NUDGE_CONTACT_CHANNELS = Set.of("PHONE", "WECOM", "IN_PERSON", "OTHER");
-    public static final Set<String> NUDGE_CONTACT_RESULTS = Set.of("REACHED", "UNREACHED");
-
-    public static Map<String, Object> sanitizePlanNudgeDraft(Map<String, Object> raw) {
-        Map<String, Object> c = raw == null ? Map.of() : raw;
-        Map<String, Object> out = new LinkedHashMap<>();
-        String channel = str(c.get("contactChannel"));
-        if (NUDGE_CONTACT_CHANNELS.contains(channel)) {
-            out.put("contactChannel", channel);
-        }
-        String result = str(c.get("contactResult"));
-        if (NUDGE_CONTACT_RESULTS.contains(result)) {
-            out.put("contactResult", result);
-        }
-        Boolean informed = bool(c.get("informedCheckin"));
-        if (informed != null) {
-            out.put("informedCheckin", informed);
-        }
-        String feedback = clip(str(c.get("patientFeedback")), TEXT_MAX);
-        if (StringUtils.hasText(feedback)) {
-            out.put("patientFeedback", feedback);
-        }
-        String note = clip(str(c.get("note")), TEXT_MAX);
-        if (StringUtils.hasText(note)) {
-            out.put("note", note);
-        }
-        return out;
-    }
-
-    public static String buildPlanNudgeDraftSummary(Map<String, Object> draft, String fallback) {
-        String result = str(draft == null ? null : draft.get("contactResult"));
-        String head = switch (result) {
-            case "REACHED" -> "打卡跟进 · 已接通";
-            case "UNREACHED" -> "打卡跟进 · 未接通";
-            default -> "打卡跟进";
-        };
-        String note = str(draft == null ? null : draft.get("note"));
-        if (!StringUtils.hasText(note)) {
-            note = str(draft == null ? null : draft.get("patientFeedback"));
-        }
-        if (StringUtils.hasText(note)) {
-            return clip(head + " · " + note, 200);
-        }
-        if (StringUtils.hasText(fallback)) {
-            return clip(fallback + "（未完成）", 200);
-        }
-        return head + "（未完成）";
-    }
-
     public static Map<String, Object> validatePeriodic(Map<String, Object> raw) {
         Map<String, Object> c = raw == null ? Map.of() : raw;
         String followupTypeCode = str(c.get("followupType"));

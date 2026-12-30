@@ -7,12 +7,12 @@
         INSERT INTO agent_interaction_log(
             id, session_id, agent_type, tenant_id, people_id, staff_id, intent,
             user_message, prompt_snapshot, tool_calls_json, draft_reply, final_reply,
-            prompt_tokens, completion_tokens,
+            prompt_tokens, completion_tokens, elapsed_ms, llm_elapsed_ms,
             is_deleted, gmt_created, gmt_modified, gmt_deleted
         ) VALUES (
             #{id}, #{sessionId}, #{agentType}, #{tenantId}, #{peopleId}, #{staffId}, #{intent},
             #{userMessage}, #{promptSnapshot}, #{toolCallsJson}, #{draftReply}, #{finalReply},
-            #{promptTokens}, #{completionTokens},
+            #{promptTokens}, #{completionTokens}, #{elapsedMs}, #{llmElapsedMs},
             #{isDeleted}, #{gmtCreated}, #{gmtModified}, #{gmtDeleted}
         )
     </insert>

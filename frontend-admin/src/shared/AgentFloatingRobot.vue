@@ -10,9 +10,16 @@ import { getCurrentOrgId, orgSessionTick } from './http'
 const route = useRoute()
 const visible = ref(false)
 
+/** 驾驶舱 / 今日任务自带协作区，不展示全局悬浮球 */
+const hideFabRoute = computed(
+  () =>
+    route.path.startsWith('/workspace/cockpit') ||
+    route.path.startsWith('/workspace/today-tasks'),
+)
+
 const inOrgWorkspace = computed(() => {
   void orgSessionTick.value
-  return !!getCurrentOrgId() && route.path !== '/workspace/orgs'
+  return !!getCurrentOrgId() && route.path !== '/workspace/orgs' && !hideFabRoute.value
 })
 
 const peopleId = computed(() => {
@@ -241,9 +248,9 @@ function onCarePlanUpdated() {
   height: 100%;
   margin: 0;
   object-fit: cover;
-  object-position: center;
+  object-position: center 18%;
   display: block;
-  background: #fff;
+  background: #bee2ff;
 }
 
 @keyframes fab-pulse {

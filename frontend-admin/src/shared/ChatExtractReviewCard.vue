@@ -392,7 +392,7 @@ const closedLabel = computed(() => {
       <p class="summary">从这段话整理出 {{ alive.length }} 项，还没写入问卷。</p>
       <p v-if="spreadLine" class="summary spread">{{ spreadLine }}</p>
       <p v-if="extractNotices.length" class="warn">请留意：{{ extractNotices.join('；') }}。</p>
-      <p v-if="review.overflow" class="warn">这次最多核对 12 项，其余没有列入。</p>
+      <p v-if="review.overflow" class="warn">还有一部分识别结果超出可写入范围，没有列入。</p>
       <p v-if="!ready" class="warn">有几项还对不上，请在右侧改过再写入。</p>
       <p v-if="ignoredNotes.length" class="warn">同一题有另一种说法：{{ ignoredNotes.join('；') }}</p>
       <footer class="compact-actions">

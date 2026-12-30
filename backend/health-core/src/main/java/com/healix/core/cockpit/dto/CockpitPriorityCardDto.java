@@ -25,7 +25,7 @@ public class CockpitPriorityCardDto {
     private String riskLevel;
     private Integer streakDays;
     private String topReason;
-    /** 合并后的任务类型码，如 PLAN_NUDGE */
+    /** 合并后的任务类型码，如 FOLLOW_UP */
     private List<String> taskTypes = new ArrayList<>();
     /** 合并后的任务类型中文 */
     private List<String> taskTypeLabels = new ArrayList<>();
@@ -41,6 +41,18 @@ public class CockpitPriorityCardDto {
     private int overdueTaskCount;
     /** 最早一条已逾期的首诊任务到期时间，供左栏写「逾期 N 天」 */
     private LocalDateTime earliestOverdueDueAt;
+    /** 最早一条已逾期 OPEN 任务的到期时间，供写「已逾期 N 天」 */
+    private LocalDateTime earliestOverdueAt;
+    /** 本行状态依据的截止时间：有逾期取最早逾期，否则取最近一条未到期 */
+    private LocalDateTime focusDueAt;
+    /** 任务 payload.plannedAt，智能体排程时段 */
+    private LocalDateTime scheduledAt;
+    /** 状态所依据任务的业务摘要 */
+    private String focusSummary;
+    /** 状态所依据任务的标题 */
+    private String focusTitle;
+    /** 状态所依据任务的类型码 */
+    private String focusTaskType;
     /** 患者身上 OPEN 任务的最高优先级 HIGH/MEDIUM/LOW */
     private String maxTaskPriority;
     /** urgent | watch | mine —— 服务端分桶后再按 tab 过滤 */

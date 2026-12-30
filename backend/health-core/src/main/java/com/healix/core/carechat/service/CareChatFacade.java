@@ -19,6 +19,11 @@ import com.healix.core.carechat.realtime.CareChatRealtimeEvent;
 import com.healix.core.carechat.realtime.CareChatRealtimePublisher;
 import com.healix.core.identity.domain.StaffProfile;
 import com.healix.core.identity.mapper.StaffProfileMapper;
+import com.healix.core.media.MediaBizType;
+import com.healix.core.media.MediaFileDto;
+import com.healix.core.media.MediaFileService;
+import com.healix.core.media.MediaKind;
+import com.healix.core.media.domain.MediaFile;
 import com.healix.core.org.domain.Organization;
 import com.healix.core.org.mapper.OrganizationMapper;
 import com.healix.core.patient.domain.PatientCareAssignment;
@@ -34,6 +39,7 @@ import com.healix.core.workspace.dto.OrgPatientListItem;
 import com.healix.core.workspace.service.OrgWorkspaceService;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -48,6 +54,8 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
 
 /**
@@ -64,6 +72,9 @@ public class CareChatFacade {
     private static final int DEFAULT_LIMIT = 30;
     private static final int MAX_LIMIT = 100;
     private static final String CONTENT_TEXT = "TEXT";
+    /** 图片、文件消息通过 mediaFileId 关联附件，content 只存「[图片]」这类摘要。 */
+    public static final String CONTENT_IMAGE = "IMAGE";
+    public static final String CONTENT_FILE = "FILE";
 
     private final CareChatThreadMapper threadMapper;
     private final CareChatMessageMapper messageMapper;
@@ -76,7 +87,11 @@ public class CareChatFacade {
     private final PatientOrgMembershipMapper membershipMapper;
     private final OrgWorkspaceService orgWorkspaceService;
     private final AuditService auditService;
+    private final CareChatScopeService scopeService;
     private final ObjectProvider<CareChatRealtimePublisher> realtimePublisher;
+    private final MediaFileService mediaFileService;
+
+    public record MediaScope(String orgId, String peopleId) {}
 
     @Transactional
     public CareChatSessionDto openForStaff(String tenantId, String orgId, String peopleId) {
@@ -85,7 +100,7 @@ public class CareChatFacade {
         boolean linked = accountPatientMapper.countByPeople(peopleId) > 0;
         CareChatSessionDto dto = new CareChatSessionDto();
         dto.setThread(toThreadDto(thread));
-        dto.setMessages(loadRecentAsc(thread.getId(), DEFAULT_LIMIT));
+        dto.setMessages(loadRecentAsc(thread.getId(), DEFAULT_LIMIT, true));
         dto.setPatientLinked(linked);
         dto.setCanSend(linked && thread.getClosedAt() == null);
         if (!linked) {
@@ -100,14 +115,75 @@ public class CareChatFacade {
             String tenantId, String orgId, String peopleId, String beforeId, int limit) {
         archiveAccessService.assertStaffCanAccessPeople(tenantId, orgId, peopleId);
         CareChatThread thread = requireThread(tenantId, orgId, peopleId);
-        return listHistory(thread.getId(), beforeId, limit);
+        return listHistory(thread.getId(), beforeId, limit, true);
     }
 
     public List<CareChatMessageDto> listAfterForStaff(
             String tenantId, String orgId, String peopleId, String afterId, int limit) {
         archiveAccessService.assertStaffCanAccessPeople(tenantId, orgId, peopleId);
         CareChatThread thread = requireThread(tenantId, orgId, peopleId);
-        return listAfter(thread.getId(), afterId, limit);
+        return listAfter(thread.getId(), afterId, limit, true);
+    }
+
+    /**
+     * 在调用方事务内锁定来源消息并标记已入档。
+     *
+     * @param seen 消息 ID → 发起提取时看到的入档时间（未入档为 null）；与当前不一致说明期间有人入档，拒绝写入
+     * @param own 同一张核对卡前一批已标记过的消息，不再比对
+     */
+    @Transactional
+    public void markExtracted(
+            String tenantId,
+            String orgId,
+            String peopleId,
+            String staffId,
+            Map<String, LocalDateTime> seen,
+            Collection<String> own) {
+        if (seen == null || seen.isEmpty()) {
+            return;
+        }
+        archiveAccessService.assertStaffCanAccessPeople(tenantId, orgId, peopleId);
+        CareChatThread thread = requireThread(tenantId, orgId, peopleId);
+        // 固定加锁顺序，避免并发确认互相等待
+        List<String> ids = seen.keySet().stream().sorted().toList();
+        // DATETIME 只到秒
+        LocalDateTime now = LocalDateTime.now().withNano(0);
+        for (String id : ids) {
+            CareChatMessage msg = messageMapper.lockById(id);
+            if (msg == null || !Objects.equals(thread.getId(), msg.getThreadId())) {
+                throw new BusinessException(404, "来源消息不存在");
+            }
+            if (msg.getRecalledAt() != null) {
+                throw new BusinessException("来源消息已撤回，请重新提取");
+            }
+            LocalDateTime current = msg.getExtractedAt();
+            if (!Objects.equals(current, seen.get(id)) && (own == null || !own.contains(id))) {
+                throw new BusinessException(409, "这条消息刚刚已被入档，请核对后重新提取");
+            }
+            // 保证每次入档时间都变化，旧草稿才能被识别出来
+            LocalDateTime at = current != null && !now.isAfter(current) ? current.plusSeconds(1) : now;
+            messageMapper.markExtracted(id, thread.getId(), at, staffId);
+        }
+        CareChatRealtimeEvent event = CareChatRealtimeEvent.builder()
+                .type(CareChatRealtimeEvent.TYPE_EXTRACTED)
+                .tenantId(tenantId)
+                .orgId(orgId)
+                .peopleId(peopleId)
+                .threadId(thread.getId())
+                .staffUnreadCount(thread.getStaffUnreadCount() == null ? 0 : thread.getStaffUnreadCount())
+                .patientUnreadCount(thread.getPatientUnreadCount() == null ? 0 : thread.getPatientUnreadCount())
+                .messageIds(ids)
+                .build();
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    publishRealtime(event);
+                }
+            });
+        } else {
+            publishRealtime(event);
+        }
     }
 
     @Transactional
@@ -119,23 +195,36 @@ public class CareChatFacade {
             String accountId,
             String content,
             String clientMsgId) {
+        return sendFromStaff(tenantId, orgId, peopleId, staffId, accountId, content, clientMsgId, null);
+    }
+
+    @Transactional
+    public CareChatMessageDto sendFromStaff(
+            String tenantId,
+            String orgId,
+            String peopleId,
+            String staffId,
+            String accountId,
+            String content,
+            String clientMsgId,
+            String mediaFileId) {
         archiveAccessService.assertStaffCanAccessPeople(tenantId, orgId, peopleId);
         if (accountPatientMapper.countByPeople(peopleId) <= 0) {
             throw new BusinessException(400, "该患者尚未绑定 C 端账号，无法发送沟通");
         }
         CareChatThread thread = getOrCreateThread(tenantId, orgId, peopleId);
         assertOpen(thread);
-        String text = normalizeContent(content);
         if (StringUtils.hasText(clientMsgId)) {
             CareChatMessage existing = messageMapper.findByClientMsgId(thread.getId(), clientMsgId.trim());
             if (existing != null) {
-                return toMessageDto(existing);
+                return withMedia(toMessageDto(existing), MediaFileService.PORTAL_B);
             }
         }
-        CareChatMessage msg = newMessage(tenantId, thread.getId(), CareChatSenderType.STAFF, text, clientMsgId);
+        CareChatMessage msg = newMessage(
+                thread, CareChatSenderType.STAFF, staffId, content, mediaFileId, clientMsgId);
         msg.setSenderStaffId(staffId);
         EntityMeta.onCreate(msg);
-        messageMapper.insert(msg);
+        insertMessage(msg);
         bumpThread(thread.getId(), msg, 0, 1);
         auditService.record(
                 PortalEnum.B.code(),
@@ -155,7 +244,7 @@ public class CareChatFacade {
                         CareChatSenderType.STAFF.name(),
                         "staffId",
                         staffId));
-        CareChatMessageDto dto = toMessageDto(msg);
+        CareChatMessageDto dto = withMedia(toMessageDto(msg), MediaFileService.PORTAL_B);
         publishMessageEvent(tenantId, orgId, peopleId, thread.getId(), dto);
         return dto;
     }
@@ -171,8 +260,9 @@ public class CareChatFacade {
         publishReadEvent(tenantId, orgId, peopleId, thread.getId(), true);
     }
 
-    public long staffUnreadTotal(String tenantId, String orgId) {
-        return threadMapper.sumStaffUnreadByOrg(tenantId, orgId);
+    /** 当前员工可见范围内的健管侧未读合计。 */
+    public long staffUnreadTotal(String tenantId, String orgId, String staffId) {
+        return scopeService.unreadTotal(tenantId, orgId, staffId);
     }
 
     /** 单患者会话上健管侧未读数；无线程则 0（不自动建会话）。 */
@@ -185,15 +275,32 @@ public class CareChatFacade {
         return Math.max(0, thread.getStaffUnreadCount());
     }
 
-    /** 机构沟通收件箱：患者按健管组分组，附带健管侧未读。 */
-    public CareChatInboxDto inboxForStaff(String tenantId, String orgId) {
-        List<OrgPatientListItem> patients = orgWorkspaceService.listOrgPatients(orgId, null, null, null);
+    /** 沟通收件箱：按员工可见范围取患者，按健管组分组，附带健管侧未读。 */
+    public CareChatInboxDto inboxForStaff(String tenantId, String orgId, String staffId) {
+        orgWorkspaceService.requireOrgWorkspaceAccess(orgId);
+        CareChatScopeService.Scope scope = scopeService.resolve(orgId, staffId);
+        CareChatInboxDto dto = new CareChatInboxDto();
+        dto.setOrgWide(scope.admin());
+        dto.setJoinedTeam(!scope.teamIds().isEmpty());
+        if (!scope.admin() && scope.teamIds().isEmpty()) {
+            return dto;
+        }
         Map<String, CareChatThread> threadByPeople = new HashMap<>();
         for (CareChatThread t : threadMapper.listByOrg(tenantId, orgId)) {
             if (StringUtils.hasText(t.getPeopleId())) {
                 threadByPeople.putIfAbsent(t.getPeopleId(), t);
             }
         }
+        List<OrgPatientListItem> patients =
+                orgWorkspaceService.listPatientsForCareChat(orgId, (peopleId, teamId) -> {
+                    CareChatThread t = threadByPeople.get(peopleId);
+                    return scope.canSee(teamId, t != null && t.getLastMessageAt() != null);
+                });
+        threadByPeople.keySet()
+                .retainAll(patients.stream().map(OrgPatientListItem::getPeopleId).collect(Collectors.toSet()));
+
+        Map<String, String> lastStaffByThread = loadLastStaffSenders(threadByPeople.values());
+        Map<String, String> staffNames = new HashMap<>();
 
         Map<String, CareChatInboxDto.Group> groups = new LinkedHashMap<>();
         List<CareChatInboxDto.PatientItem> allItems = new ArrayList<>();
@@ -205,6 +312,8 @@ public class CareChatFacade {
             CareChatInboxDto.PatientItem item = new CareChatInboxDto.PatientItem();
             item.setPeopleId(p.getPeopleId());
             item.setDisplayName(p.getDisplayName());
+            item.setGender(p.getGender());
+            item.setBirthday(p.getBirthday());
             item.setCareTeamId(p.getCareTeamId());
             item.setCareTeamName(p.getCareTeamName());
             item.setPatientLinked(Boolean.TRUE.equals(p.getClientLinked()));
@@ -215,6 +324,15 @@ public class CareChatFacade {
                 item.setLastMessagePreview(thread.getLastMessagePreview());
                 item.setLastSenderType(thread.getLastSenderType());
                 item.setLastMessageAt(thread.getLastMessageAt());
+                String lastStaffId = lastStaffByThread.get(thread.getId());
+                if (lastStaffId != null) {
+                    item.setLastSenderStaffId(lastStaffId);
+                    if (!staffNames.containsKey(lastStaffId)) {
+                        StaffProfile staff = staffProfileMapper.findById(lastStaffId);
+                        staffNames.put(lastStaffId, staff == null ? null : staff.getDisplayName());
+                    }
+                    item.setLastSenderName(staffNames.get(lastStaffId));
+                }
             }
             totalUnread += unread;
             if (unread > 0) {
@@ -228,6 +346,7 @@ public class CareChatFacade {
                 group = new CareChatInboxDto.Group();
                 group.setCareTeamId(StringUtils.hasText(p.getCareTeamId()) ? p.getCareTeamId() : null);
                 group.setCareTeamName(StringUtils.hasText(p.getCareTeamName()) ? p.getCareTeamName() : "未入组");
+                group.setMine(group.getCareTeamId() != null && scope.teamIds().contains(group.getCareTeamId()));
                 groups.put(teamKey, group);
             }
             group.getPatients().add(item);
@@ -257,19 +376,38 @@ public class CareChatFacade {
                                     p -> p.getDisplayName() == null ? "" : p.getDisplayName(),
                                     String.CASE_INSENSITIVE_ORDER));
         }
-        groupList.sort(Comparator.comparingInt(CareChatInboxDto.Group::getUnreadCount)
-                .reversed()
-                .thenComparing(g -> g.getCareTeamId() == null ? 1 : 0)
+        // 未入组固定在最后，其余有未读的组优先
+        groupList.sort(Comparator.comparingInt((CareChatInboxDto.Group g) -> g.getCareTeamId() == null ? 1 : 0)
+                .thenComparing(CareChatInboxDto.Group::getUnreadCount, Comparator.reverseOrder())
                 .thenComparing(
                         g -> g.getCareTeamName() == null ? "" : g.getCareTeamName(),
                         String.CASE_INSENSITIVE_ORDER));
 
-        CareChatInboxDto dto = new CareChatInboxDto();
         dto.setTotalUnread(totalUnread);
         dto.setPatientWithUnread(patientWithUnread);
         dto.setRecent(recent);
         dto.setGroups(groupList);
         return dto;
+    }
+
+    /** threadId → 最后一条消息的发送员工，仅包含最后由机构侧发出的会话。 */
+    private Map<String, String> loadLastStaffSenders(Collection<CareChatThread> threads) {
+        List<String> threadIds = threads.stream()
+                .filter(t -> t.getLastMessageAt() != null
+                        && CareChatSenderType.STAFF.name().equals(t.getLastSenderType()))
+                .map(CareChatThread::getId)
+                .toList();
+        Map<String, String> out = new HashMap<>();
+        if (threadIds.isEmpty()) {
+            return out;
+        }
+        for (CareChatMessage m : messageMapper.listLastSenders(threadIds)) {
+            if (CareChatSenderType.STAFF.name().equals(m.getSenderType())
+                    && StringUtils.hasText(m.getSenderStaffId())) {
+                out.put(m.getThreadId(), m.getSenderStaffId());
+            }
+        }
+        return out;
     }
 
     public List<CareChatThreadDto> listThreadsForAccount(String tenantId, String accountId) {
@@ -343,19 +481,30 @@ public class CareChatFacade {
     @Transactional
     public CareChatMessageDto sendFromPatient(
             String tenantId, String accountId, String threadId, String content, String clientMsgId) {
+        return sendFromPatient(tenantId, accountId, threadId, content, clientMsgId, null);
+    }
+
+    @Transactional
+    public CareChatMessageDto sendFromPatient(
+            String tenantId,
+            String accountId,
+            String threadId,
+            String content,
+            String clientMsgId,
+            String mediaFileId) {
         CareChatThread thread = requireOwnedThread(tenantId, accountId, threadId);
         assertOpen(thread);
-        String text = normalizeContent(content);
         if (StringUtils.hasText(clientMsgId)) {
             CareChatMessage existing = messageMapper.findByClientMsgId(thread.getId(), clientMsgId.trim());
             if (existing != null) {
-                return toMessageDto(existing);
+                return withMedia(toMessageDto(existing), MediaFileService.PORTAL_C);
             }
         }
-        CareChatMessage msg = newMessage(tenantId, thread.getId(), CareChatSenderType.PATIENT, text, clientMsgId);
+        CareChatMessage msg = newMessage(
+                thread, CareChatSenderType.PATIENT, accountId, content, mediaFileId, clientMsgId);
         msg.setSenderAccountId(accountId);
         EntityMeta.onCreate(msg);
-        messageMapper.insert(msg);
+        insertMessage(msg);
         bumpThread(thread.getId(), msg, 1, 0);
         auditService.record(
                 PortalEnum.C.code(),
@@ -373,7 +522,7 @@ public class CareChatFacade {
                         thread.getOrgId(),
                         "senderType",
                         CareChatSenderType.PATIENT.name()));
-        CareChatMessageDto dto = toMessageDto(msg);
+        CareChatMessageDto dto = withMedia(toMessageDto(msg), MediaFileService.PORTAL_C);
         publishMessageEvent(tenantId, thread.getOrgId(), thread.getPeopleId(), thread.getId(), dto);
         return dto;
     }
@@ -389,6 +538,36 @@ public class CareChatFacade {
         return listThreadsForAccount(tenantId, accountId).stream()
                 .mapToInt(CareChatThreadDto::getPatientUnreadCount)
                 .sum();
+    }
+
+    /** C 端上传文件的归属：有会话跟随会话，否则按当前就诊人解析机构。 */
+    public MediaScope mediaScopeForPatient(
+            String tenantId, String accountId, String peopleId, String threadId, String preferredOrgId) {
+        if (StringUtils.hasText(threadId)) {
+            CareChatThread thread = requireOwnedThread(tenantId, accountId, threadId);
+            assertOpen(thread);
+            return new MediaScope(thread.getOrgId(), thread.getPeopleId());
+        }
+        if (!StringUtils.hasText(peopleId)) {
+            throw new BusinessException(400, "请先选择就诊人");
+        }
+        if (accountPatientMapper.findByAccountAndPeople(accountId, peopleId) == null) {
+            throw new BusinessException(403, "无权访问该就诊人");
+        }
+        return new MediaScope(resolveOrgForContact(tenantId, peopleId.trim(), preferredOrgId), peopleId.trim());
+    }
+
+    /** 文件是否已作为有效消息发到所属患者的会话里。 */
+    public boolean isMediaDelivered(MediaFile file) {
+        CareChatMessage msg = messageMapper.findByMediaFileId(file.getId());
+        if (msg == null || msg.getRecalledAt() != null || Integer.valueOf(1).equals(msg.getIsDeleted())) {
+            return false;
+        }
+        CareChatThread thread = threadMapper.findById(msg.getThreadId());
+        return thread != null
+                && Objects.equals(thread.getTenantId(), file.getTenantId())
+                && Objects.equals(thread.getOrgId(), file.getOrgId())
+                && Objects.equals(thread.getPeopleId(), file.getPeopleId());
     }
 
     private CareChatThread getOrCreateThread(String tenantId, String orgId, String peopleId) {
@@ -496,17 +675,95 @@ public class CareChatFacade {
     }
 
     private CareChatMessage newMessage(
-            String tenantId, String threadId, CareChatSenderType senderType, String text, String clientMsgId) {
+            CareChatThread thread,
+            CareChatSenderType senderType,
+            String senderId,
+            String content,
+            String mediaFileId,
+            String clientMsgId) {
         CareChatMessage msg = new CareChatMessage();
-        msg.setTenantId(tenantId);
-        msg.setThreadId(threadId);
+        msg.setTenantId(thread.getTenantId());
+        msg.setThreadId(thread.getId());
         msg.setSenderType(senderType.name());
-        msg.setContentType(CONTENT_TEXT);
-        msg.setContent(text);
+        if (StringUtils.hasText(mediaFileId)) {
+            attachMedia(msg, thread, senderType, senderId, mediaFileId);
+        } else {
+            msg.setContentType(CONTENT_TEXT);
+            msg.setContent(normalizeContent(content));
+        }
         if (StringUtils.hasText(clientMsgId)) {
             msg.setClientMsgId(clientMsgId.trim());
         }
         return msg;
+    }
+
+    /** 只能发送本人刚为这个会话上传的文件，且每个文件只发一次。 */
+    private void attachMedia(
+            CareChatMessage msg, CareChatThread thread, CareChatSenderType senderType, String senderId, String fileId) {
+        MediaFile file = mediaFileService.requireOwned(
+                thread.getTenantId(), thread.getOrgId(), thread.getPeopleId(), fileId);
+        if (!senderType.name().equals(file.getUploaderType()) || !Objects.equals(senderId, file.getUploaderId())) {
+            throw new BusinessException(403, "只能发送自己上传的文件");
+        }
+        MediaKind kind = MediaFileService.kindOf(file);
+        if (kind == null || !MediaBizType.parse(file.getBizType()).isChat()) {
+            throw new BusinessException(400, "该文件不能在沟通中发送");
+        }
+        if (messageMapper.findByMediaFileId(file.getId()) != null) {
+            throw new BusinessException(409, "该文件已发送");
+        }
+        msg.setMediaFileId(file.getId());
+        msg.setContentType(kind == MediaKind.IMAGE ? CONTENT_IMAGE : CONTENT_FILE);
+        msg.setContent(switch (kind) {
+            case IMAGE -> "[图片]";
+            case PDF -> "[文件] " + file.getOriginalName();
+            case VIDEO -> "[视频]";
+        });
+    }
+
+    private void insertMessage(CareChatMessage msg) {
+        try {
+            messageMapper.insert(msg);
+        } catch (DuplicateKeyException e) {
+            if (msg.getMediaFileId() != null) {
+                throw new BusinessException(409, "该文件已发送");
+            }
+            throw e;
+        }
+    }
+
+    private CareChatMessageDto withMedia(CareChatMessageDto dto, String portal) {
+        if (dto.getMediaFileId() != null) {
+            MediaFile file = mediaFileService.find(dto.getMediaFileId());
+            if (file != null) {
+                dto.setMedia(mediaFileService.issueAll(file.getTenantId(), List.of(file.getId()), portal)
+                        .get(file.getId()));
+            }
+        }
+        return dto;
+    }
+
+    /** 一页消息只查一次附件表。调用前已校验会话权限。 */
+    private List<CareChatMessageDto> toMessageDtos(List<CareChatMessage> rows, boolean staffView) {
+        List<String> ids = rows.stream()
+                .filter(m -> m.getRecalledAt() == null && StringUtils.hasText(m.getMediaFileId()))
+                .map(CareChatMessage::getMediaFileId)
+                .toList();
+        Map<String, MediaFileDto> media = ids.isEmpty()
+                ? Map.of()
+                : mediaFileService.issueAll(
+                        rows.get(0).getTenantId(),
+                        ids,
+                        staffView ? MediaFileService.PORTAL_B : MediaFileService.PORTAL_C);
+        List<CareChatMessageDto> out = new ArrayList<>(rows.size());
+        for (CareChatMessage m : rows) {
+            CareChatMessageDto dto = toMessageDto(m, staffView);
+            if (dto.getMediaFileId() != null) {
+                dto.setMedia(media.get(dto.getMediaFileId()));
+            }
+            out.add(dto);
+        }
+        return out;
     }
 
     private void bumpThread(String threadId, CareChatMessage msg, int incStaff, int incPatient) {
@@ -548,7 +805,6 @@ public class CareChatFacade {
         event.setOrgId(orgId);
         event.setPeopleId(peopleId);
         event.setThreadId(threadId);
-        event.setStaffUnreadTotal(threadMapper.sumStaffUnreadByOrg(tenantId, orgId));
         if (thread != null) {
             event.setStaffUnreadCount(thread.getStaffUnreadCount() == null ? 0 : thread.getStaffUnreadCount());
             event.setPatientUnreadCount(
@@ -582,12 +838,31 @@ public class CareChatFacade {
     }
 
     private List<CareChatMessageDto> loadRecentAsc(String threadId, int limit) {
-        List<CareChatMessageDto> desc = listHistory(threadId, null, limit);
+        return loadRecentAsc(threadId, limit, false);
+    }
+
+    private List<CareChatMessageDto> loadRecentAsc(String threadId, int limit, boolean staffView) {
+        List<CareChatMessageDto> desc = listHistory(threadId, null, limit, staffView);
         Collections.reverse(desc);
         return desc;
     }
 
     private List<CareChatMessageDto> listHistory(String threadId, String beforeId, int limit) {
+        return listHistory(threadId, beforeId, limit, false);
+    }
+
+    private List<CareChatMessageDto> listAfter(String threadId, String afterId, int limit) {
+        return listAfter(threadId, afterId, limit, false);
+    }
+
+    private CareChatMessageDto toMessageDto(CareChatMessage m, boolean staffView) {
+        CareChatMessageDto dto = toMessageDto(m);
+        dto.setExtracted(staffView && m.getExtractedAt() != null);
+        dto.setExtractedAt(staffView ? m.getExtractedAt() : null);
+        return dto;
+    }
+
+    private List<CareChatMessageDto> listHistory(String threadId, String beforeId, int limit, boolean staffView) {
         int lim = clampLimit(limit);
         LocalDateTime beforeAt = null;
         String bid = null;
@@ -598,23 +873,20 @@ public class CareChatFacade {
                 bid = anchor.getId();
             }
         }
-        return messageMapper.listHistory(threadId, beforeAt, bid, lim).stream()
-                .map(this::toMessageDto)
-                .collect(Collectors.toCollection(ArrayList::new));
+        return toMessageDtos(messageMapper.listHistory(threadId, beforeAt, bid, lim), staffView);
     }
 
-    private List<CareChatMessageDto> listAfter(String threadId, String afterId, int limit) {
+    private List<CareChatMessageDto> listAfter(String threadId, String afterId, int limit, boolean staffView) {
         int lim = clampLimit(limit);
         if (!StringUtils.hasText(afterId)) {
-            return loadRecentAsc(threadId, lim);
+            return loadRecentAsc(threadId, lim, staffView);
         }
         CareChatMessage anchor = messageMapper.findById(afterId.trim());
         if (anchor == null || !Objects.equals(anchor.getThreadId(), threadId)) {
             return List.of();
         }
-        return messageMapper.listAfter(threadId, anchor.getGmtCreated(), anchor.getId(), lim).stream()
-                .map(this::toMessageDto)
-                .collect(Collectors.toCollection(ArrayList::new));
+        return toMessageDtos(
+                messageMapper.listAfter(threadId, anchor.getGmtCreated(), anchor.getId(), lim), staffView);
     }
 
     private static int clampLimit(int limit) {
@@ -657,6 +929,7 @@ public class CareChatFacade {
         dto.setSenderAccountId(m.getSenderAccountId());
         dto.setContentType(m.getContentType());
         dto.setContent(m.getRecalledAt() != null ? "" : m.getContent());
+        dto.setMediaFileId(m.getRecalledAt() != null ? null : m.getMediaFileId());
         dto.setClientMsgId(m.getClientMsgId());
         dto.setGmtCreated(m.getGmtCreated());
         dto.setRecalled(m.getRecalledAt() != null);

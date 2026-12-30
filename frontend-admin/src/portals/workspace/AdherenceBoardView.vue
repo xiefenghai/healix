@@ -219,7 +219,7 @@ const summaryCards = computed(() => {
   return [
     {
       key: 'STREAK_GE_3' as const,
-      label: '连续打卡 ≥ 3 天',
+      label: '连续未打卡 ≥ 3 天',
       value: streak,
       foot: streakPct == null ? `${dayScopeLabel.value}连续未执行` : `占比 ${streakPct}%`,
       tone: 'teal' as const,
@@ -744,54 +744,42 @@ interface EscalateResult {
   followupId?: string
   followupWorkspaceTaskId?: string | null
   followupReused?: boolean
-  planNudgeTaskId?: string | null
-  planNudgeCreated?: boolean
-  planNudgeReused?: boolean
 }
 
-function escalatePayload(row: AdherencePatientItem, opts: { openFollowup: boolean; openPlanNudge: boolean }) {
+function escalatePayload(row: AdherencePatientItem) {
   return {
     date: date.value || undefined,
     planIncomplete: !!row.plan?.todayIncomplete,
     medIncomplete: !!row.med?.todayIncomplete,
     streakDays: row.plan?.streakDays ?? 0,
-    openFollowup: opts.openFollowup,
-    openPlanNudge: opts.openPlanNudge,
+    openFollowup: true,
   }
 }
 
 async function showEscalateFeedback(row: AdherencePatientItem, data: EscalateResult) {
   const msg = data.message || '已催办'
-  const goFollowup = !!data.followupId
-  const goTasksOnly = !goFollowup && !!(data.planNudgeTaskId || data.planNudgeCreated || data.planNudgeReused)
-
-  if (!goFollowup && !goTasksOnly) {
+  if (!data.followupId) {
     ElMessage.success(msg)
     return
   }
 
-  const confirmText = goFollowup ? '去随访处理' : '去工作台'
   try {
     await ElMessageBox.confirm(msg, '催办结果', {
-      type: data.followupReused || data.planNudgeReused ? 'warning' : 'success',
-      confirmButtonText: confirmText,
+      type: data.followupReused ? 'warning' : 'success',
+      confirmButtonText: '去随访处理',
       cancelButtonText: '留在看板',
       distinguishCancelAndClose: true,
     })
-    if (goFollowup) {
-      router.push({
-        path: `/workspace/patients/${row.peopleId}/followups`,
-        query: { name: row.displayName },
-      })
-    } else {
-      router.push({ path: '/workspace/tasks' })
-    }
+    router.push({
+      path: `/workspace/patients/${row.peopleId}/followups`,
+      query: { name: row.displayName },
+    })
   } catch {
     // 留在看板
   }
 }
 
-async function escalate(row: AdherencePatientItem, opts: { openFollowup: boolean; openPlanNudge: boolean }) {
+async function escalate(row: AdherencePatientItem) {
   if (escalatingId.value) return
   escalatingId.value = row.peopleId
   try {
@@ -799,7 +787,7 @@ async function escalate(row: AdherencePatientItem, opts: { openFollowup: boolean
       `/api/b/v1/adherence/patients/${row.peopleId}/escalate`,
       {
         method: 'POST',
-        body: JSON.stringify(escalatePayload(row, opts)),
+        body: JSON.stringify(escalatePayload(row)),
       },
     )
     await showEscalateFeedback(row, res.data || {})
@@ -810,18 +798,12 @@ async function escalate(row: AdherencePatientItem, opts: { openFollowup: boolean
   }
 }
 
-/** 默认：开随访；连续≥3 同时开打卡跟进 */
 function oneClickEscalate(row: AdherencePatientItem) {
-  const streak = row.plan?.streakDays ?? 0
-  void escalate(row, { openFollowup: true, openPlanNudge: streak >= 3 })
+  void escalate(row)
 }
 
 function openFollowupOnly(row: AdherencePatientItem) {
-  void escalate(row, { openFollowup: true, openPlanNudge: false })
-}
-
-function openPlanNudgeOnly(row: AdherencePatientItem) {
-  void escalate(row, { openFollowup: false, openPlanNudge: true })
+  void escalate(row)
 }
 
 /** 站内信提醒患者本人（不开工作台单） */
@@ -850,7 +832,6 @@ async function remindPatient(row: AdherencePatientItem) {
 function onEscalateCommand(cmd: string, row: AdherencePatientItem) {
   if (cmd === 'all') oneClickEscalate(row)
   else if (cmd === 'followup') openFollowupOnly(row)
-  else if (cmd === 'nudge') openPlanNudgeOnly(row)
   else if (cmd === 'remind') void remindPatient(row)
 }
 
@@ -1220,13 +1201,10 @@ onBeforeUnmount(() => {
                     <el-dropdown-item command="all">
                       <div class="escalate-item">
                         <span>一键催办</span>
-                        <span class="escalate-hint">
-                          {{ (row.plan?.streakDays || 0) >= 3 ? '随访 + 打卡跟进' : '仅开随访' }}
-                        </span>
+                        <span class="escalate-hint">开随访</span>
                       </div>
                     </el-dropdown-item>
                     <el-dropdown-item divided command="followup">仅开随访</el-dropdown-item>
-                    <el-dropdown-item command="nudge">仅开打卡跟进</el-dropdown-item>
                     <el-dropdown-item divided command="remind" :disabled="!row.clientLinked">
                       <div class="escalate-item">
                         <span>提醒患者</span>

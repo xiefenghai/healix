@@ -5,6 +5,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowDown } from '@element-plus/icons-vue'
 import { api } from '../../shared/http'
 import { takeAgentDraft } from '../../shared/agent-draft-bus'
+import { emitAgentReportDraftSettled } from '../../shared/agent-events'
 import { notifyCockpitTasksPossiblyChanged } from '../../shared/cockpit-tasks-refresh'
 import {
   formatHealthReportPeriodType,
@@ -37,6 +38,10 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   published: []
+  /** 跳过本周期报告草稿 */
+  skipped: []
+  /** 作废报告草稿 */
+  voided: []
 }>()
 const peopleId = () => String(props.peopleId || route.params.peopleId || '')
 const loading = ref(false)
@@ -88,7 +93,7 @@ function applyAgentDraft() {
     staffComment: draft.staffComment,
     nextFocus: draft.nextFocus,
     quarterAdvice: draft.quarterAdvice,
-    note: '已从灵犀填入点评草稿，请核对后发布',
+    note: '已从健管智能体填入点评草稿，请核对后发布',
   }
   detailMode.value = 'review'
   detailId.value = draft.reportId
@@ -128,6 +133,16 @@ async function voidRow(row: HealthReportListItem) {
     await ElMessageBox.confirm('作废后可重新生成本周期报告，确认？', '作废报告', { type: 'warning' })
     await api(`/api/b/v1/health-reports/${row.id}/void`, { method: 'POST' })
     ElMessage.success('已作废')
+    const pid = peopleId()
+    if (pid) {
+      emitAgentReportDraftSettled({
+        peopleId: pid,
+        reason: 'voided',
+        reportId: row.id,
+      })
+      notifyCockpitTasksPossiblyChanged(pid)
+    }
+    emit('voided')
     await load()
   } catch (e) {
     if (e === 'cancel') return
@@ -328,6 +343,7 @@ watch(
     <HealthReportReviewDialog
       :report-id="detailId"
       :mode="detailMode"
+      :people-id="peopleId()"
       :ai-prefill="aiPrefill"
       @closed="onDialogClosed"
       @changed="
@@ -337,6 +353,7 @@ watch(
         }
       "
       @published="emit('published')"
+      @skipped="emit('skipped')"
     />
   </div>
 </template>

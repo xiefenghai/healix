@@ -1,6 +1,7 @@
 package com.healix.agent.config;
 
 import com.healix.agent.harness.AgentModelTraceListener;
+import com.healix.agent.llm.NonThinkingChatClient;
 import dev.langchain4j.model.chat.ChatLanguageModel;
 import dev.langchain4j.model.chat.StreamingChatLanguageModel;
 import dev.langchain4j.model.openai.OpenAiChatModel;
@@ -32,7 +33,7 @@ public class AgentLlmConfig {
             @Value("${healix.agent.api-key:${DEEPSEEK_API_KEY:${spring.ai.openai.api-key:}}}") String apiKey,
             @Value("${healix.agent.base-url:${DEEPSEEK_BASE_URL:${spring.ai.openai.base-url:https://api.deepseek.com}}}")
                     String baseUrl,
-            @Value("${healix.agent.models.chat:${DEEPSEEK_CHAT_MODEL:deepseek-chat}}") String model,
+            @Value("${healix.agent.models.chat:${DEEPSEEK_CHAT_MODEL:deepseek-flash}}") String model,
             @Value("${healix.agent.max-tokens:8192}") int maxTokens,
             @Value("${spring.ai.openai.chat.options.temperature:0.3}") double temperature,
             @Value("${healix.agent.llm.log-payload:false}") boolean logPayload,
@@ -52,13 +53,26 @@ public class AgentLlmConfig {
         return builder.build();
     }
 
+    /** 与 healixChatModel 同一模型，关闭思考模式，供对时延敏感的场景使用。 */
+    @Bean
+    @ConditionalOnExpression(KEY_READY)
+    public NonThinkingChatClient nonThinkingChatClient(
+            @Value("${healix.agent.api-key:${DEEPSEEK_API_KEY:${spring.ai.openai.api-key:}}}") String apiKey,
+            @Value("${healix.agent.base-url:${DEEPSEEK_BASE_URL:${spring.ai.openai.base-url:https://api.deepseek.com}}}")
+                    String baseUrl,
+            @Value("${healix.agent.models.chat:${DEEPSEEK_CHAT_MODEL:deepseek-flash}}") String model,
+            @Value("${healix.agent.max-tokens:8192}") int maxTokens,
+            @Value("${spring.ai.openai.chat.options.temperature:0.3}") double temperature) {
+        return new NonThinkingChatClient(apiKey, normalizeBaseUrl(baseUrl), model, maxTokens, temperature);
+    }
+
     @Bean(name = "healixStreamingChatModel")
     @ConditionalOnExpression(KEY_READY)
     public StreamingChatLanguageModel healixStreamingChatModel(
             @Value("${healix.agent.api-key:${DEEPSEEK_API_KEY:${spring.ai.openai.api-key:}}}") String apiKey,
             @Value("${healix.agent.base-url:${DEEPSEEK_BASE_URL:${spring.ai.openai.base-url:https://api.deepseek.com}}}")
                     String baseUrl,
-            @Value("${healix.agent.models.chat:${DEEPSEEK_CHAT_MODEL:deepseek-chat}}") String model,
+            @Value("${healix.agent.models.chat:${DEEPSEEK_CHAT_MODEL:deepseek-flash}}") String model,
             @Value("${healix.agent.max-tokens:8192}") int maxTokens,
             @Value("${spring.ai.openai.chat.options.temperature:0.3}") double temperature,
             @Value("${healix.agent.llm.log-payload:false}") boolean logPayload,

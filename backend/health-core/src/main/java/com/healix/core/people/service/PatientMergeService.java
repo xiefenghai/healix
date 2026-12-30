@@ -242,6 +242,10 @@ public class PatientMergeService {
             }
         }
 
+        int mediaMoved = mergeMapper.moveMediaFiles(sourcePeopleId, targetPeopleId);
+        if (mediaMoved > 0) {
+            moved.put("media_file", mediaMoved);
+        }
         int chatMoved = mergeMapper.moveChatMessagesToTargetThread(sourcePeopleId, targetPeopleId, now);
         if (chatMoved > 0) {
             moved.put("care_chat_message", chatMoved);

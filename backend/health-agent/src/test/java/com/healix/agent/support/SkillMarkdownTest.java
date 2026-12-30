@@ -56,6 +56,6 @@ class SkillMarkdownTest {
 
     @Test
     void applyPlaceholder() {
-        assertThat(SkillMarkdown.apply("hi {{NAME}}", "NAME", "灵犀")).isEqualTo("hi 灵犀");
+        assertThat(SkillMarkdown.apply("hi {{NAME}}", "NAME", "健管智能体")).isEqualTo("hi 健管智能体");
     }
 }

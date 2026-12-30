@@ -115,7 +115,8 @@ public class FollowupScheduleService {
             String peopleId = m.getPeopleId();
             scanned++;
 
-            if (followupRecordMapper.findOpenPeriodicByPeople(orgId, peopleId) != null) {
+            // 自动打卡跟进与定期随访并行，互不阻塞
+            if (followupRecordMapper.findOpenPeriodicExcludingCheckinMiss(orgId, peopleId) != null) {
                 skippedOpen++;
                 continue;
             }

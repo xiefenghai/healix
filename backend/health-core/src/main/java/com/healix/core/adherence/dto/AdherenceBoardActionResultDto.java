@@ -9,9 +9,5 @@ public class AdherenceBoardActionResultDto {
     private String followupWorkspaceTaskId;
     private String followupType;
     private boolean followupReused;
-    /** 新建或已有的打卡跟进单；未开则为 null */
-    private String planNudgeTaskId;
-    private boolean planNudgeCreated;
-    private boolean planNudgeReused;
     private String message;
 }

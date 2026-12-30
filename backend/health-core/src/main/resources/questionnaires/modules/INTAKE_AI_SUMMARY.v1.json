@@ -2,7 +2,7 @@
   "code": "INTAKE_AI_SUMMARY",
   "version": 1,
   "title": "AI 总结",
-  "script": "【内部】根据本次首诊作答生成案头总结，供办结与交接；可修改后再提交，请勿对客户朗读。",
+  "script": "【内部】这里是根据本次问答整理的总结，方便办结和交接。请先核对，需要时改完再提交。不要把这段读给患者听。",
   "items": [
     {
       "field": "staff.aiSummary",

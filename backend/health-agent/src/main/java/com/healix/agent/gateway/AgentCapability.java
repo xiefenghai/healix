@@ -11,7 +11,9 @@ public enum AgentCapability {
     REPORT_SUMMARY("管理报告点评", true),
     CHAT_EXTRACT("整理这段记录", true),
     /** 对健管师展示为业务问答，避免暴露 GENERAL_CHAT 代码名 */
-    GENERAL_CHAT("业务问答", true);
+    GENERAL_CHAT("业务问答", true),
+    /** 意图不清时的澄清回合（带点选能力），不当芯片硬入口 */
+    INTENT_CLARIFY("意图澄清", true);
 
     private final String label;
     private final boolean enabled;
@@ -54,6 +56,9 @@ public enum AgentCapability {
             return true;
         }
         String h = hint.trim().toUpperCase(Locale.ROOT);
-        return "INTENT_AUTO".equals(h) || "AUTO".equals(h) || "REACT".equals(h);
+        return "INTENT_AUTO".equals(h)
+                || "AUTO".equals(h)
+                || "REACT".equals(h)
+                || "INTENT_CLARIFY".equals(h);
     }
 }

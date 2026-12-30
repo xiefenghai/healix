@@ -348,7 +348,7 @@ people_profile
 
 | 项 | 口径 |
 |---|---|
-| Agent 名 | B 端 **CARE_COPILOT**（灵犀 / 健管智能体） |
+| Agent 名 | B 端 **CARE_COPILOT**（健管智能体） |
 | 入口 | 驾驶舱对话、（历史）侧栏 Agent Drawer |
 | 非目标 | 替代诊疗；自动写业务库；机构会话无患者上下文出方案落库 |
 

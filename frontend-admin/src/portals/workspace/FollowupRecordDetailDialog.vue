@@ -23,6 +23,7 @@ interface FollowupDetail {
   id: string
   peopleId?: string
   recordType: string
+  source?: string
   recordTypeLabel?: string
   status: string
   title?: string
@@ -223,6 +224,9 @@ function dispositionTagType(code?: string) {
 
 function detailTitle() {
   if (!detail.value) return ''
+  if (detail.value.source === 'CHECKIN_MISS' && contentText('followupType') === 'PLAN_ADHERENCE') {
+    return '打卡跟进'
+  }
   return (
     formatFollowupType(contentText('followupType')) ||
     detail.value.recordTypeLabel ||

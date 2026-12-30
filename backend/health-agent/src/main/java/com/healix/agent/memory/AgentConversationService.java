@@ -27,6 +27,8 @@ public class AgentConversationService {
     private static final int MAX_MESSAGES = 200;
     private static final int MAX_SESSIONS = 50;
     private static final String AGENT_TYPE = AgentTypeEnum.CARE_COPILOT.name();
+    /** 患者沟通提取的草稿单独存放，不进入驾驶舱会话列表。 */
+    private static final String AGENT_TYPE_CARE_CHAT = "CARE_CHAT_EXTRACT";
     private static final String TITLE_ORG = "机构简报会话";
     private static final String TITLE_PATIENT = "患者会话";
 
@@ -189,6 +191,29 @@ public class AgentConversationService {
         messageMapper.insert(row);
         sessionMapper.touch(sessionId);
         return row.getId();
+    }
+
+    /** 患者沟通提取：草稿挂在独立会话下，确认时仍走 requireOpenExtract。 */
+    public String appendCareChatExtract(
+            String tenantId, String orgId, String staffId, String peopleId, ChatExtractCard card) {
+        AgentSessionEntity session = sessionMapper.findActive(tenantId, orgId, staffId, peopleId, AGENT_TYPE_CARE_CHAT);
+        if (session != null && messageMapper.countBySession(session.getId()) >= MAX_MESSAGES) {
+            sessionMapper.close(session.getId());
+            session = null;
+        }
+        if (session == null) {
+            session = new AgentSessionEntity();
+            EntityMeta.onCreate(session);
+            session.setAgentType(AGENT_TYPE_CARE_CHAT);
+            session.setTenantId(tenantId);
+            session.setOrgId(orgId);
+            session.setStaffId(staffId);
+            session.setPeopleId(peopleId);
+            session.setTitle("患者沟通提取");
+            session.setStatus("ACTIVE");
+            sessionMapper.insert(session);
+        }
+        return appendChatExtract(session.getId(), null, card.getTitle(), card);
     }
 
     public ChatExtractCard requireOpenExtract(String messageId, String staffId) {

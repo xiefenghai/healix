@@ -10,6 +10,7 @@ import com.healix.core.adherence.dto.AdherenceNudgeResultDto;
 import com.healix.core.archive.service.ArchiveAccessService;
 import com.healix.core.audit.enums.AuditActionEnum;
 import com.healix.core.audit.service.AuditService;
+import com.healix.core.followup.catalog.FollowupRecordStatus;
 import com.healix.core.followup.catalog.FollowupType;
 import com.healix.core.followup.domain.FollowupRecord;
 import com.healix.core.followup.dto.FollowupRecordViewDto;
@@ -20,8 +21,6 @@ import com.healix.core.notify.service.StaffNudgeService;
 import com.healix.core.notify.service.StaffNudgeService.NudgeResult;
 import com.healix.core.portal.enums.PortalEnum;
 import com.healix.core.workspace.service.OrgWorkspaceService;
-import com.healix.core.worktask.service.WorkspaceTaskGenerator;
-import com.healix.core.worktask.service.WorkspaceTaskGenerator.StaffNudgeResult;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
@@ -32,7 +31,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 /**
- * 依从性看板「看见红 → 催办」：一键开随访 / 打卡跟进（不做用药催办单）。
+ * 依从性看板「看见红 → 催办」：一键开随访（不做用药催办单）。
  */
 @Service
 @RequiredArgsConstructor
@@ -42,7 +41,6 @@ public class AdherenceBoardActionService {
     private final ArchiveAccessService archiveAccessService;
     private final FollowupService followupService;
     private final FollowupRecordMapper followupRecordMapper;
-    private final WorkspaceTaskGenerator workspaceTaskGenerator;
     private final StaffNudgeService staffNudgeService;
     private final AuditService auditService;
 
@@ -62,11 +60,8 @@ public class AdherenceBoardActionService {
         AdherenceBoardEscalateRequest body = req == null ? new AdherenceBoardEscalateRequest() : req;
         boolean wantFollowup = body.getOpenFollowup() == null || Boolean.TRUE.equals(body.getOpenFollowup());
         int streak = body.getStreakDays() == null ? 0 : Math.max(0, body.getStreakDays());
-        boolean wantNudge = body.getOpenPlanNudge() != null
-                ? Boolean.TRUE.equals(body.getOpenPlanNudge())
-                : streak >= 3;
-        if (!wantFollowup && !wantNudge) {
-            throw new BusinessException(400, "请至少选择开随访或开打卡跟进");
+        if (!wantFollowup) {
+            throw new BusinessException(400, "请选择开随访");
         }
 
         boolean planInc = Boolean.TRUE.equals(body.getPlanIncomplete());
@@ -76,48 +71,42 @@ public class AdherenceBoardActionService {
         AdherenceBoardActionResultDto result = new AdherenceBoardActionResultDto();
         List<String> parts = new ArrayList<>();
 
-        if (wantFollowup) {
-            FollowupType type = resolveFollowupType(planInc, medInc, streak);
-            FollowupRecord existing = followupRecordMapper.findOpenPeriodicByPeople(orgId, peopleId);
-            if (existing != null) {
-                result.setFollowupId(existing.getId());
-                result.setFollowupWorkspaceTaskId(existing.getWorkspaceTaskId());
-                result.setFollowupType(readFollowupType(existing));
-                result.setFollowupReused(true);
-                if (StringUtils.hasText(existing.getWorkspaceTaskId())) {
-                    parts.add("该患者已有待办随访（未新建），请到工作台「随访」任务或患者「随访」页继续处理");
-                } else {
-                    parts.add("该患者已有待办随访（未新建），请到患者详情「随访」页继续处理");
-                }
-            } else {
-                FollowupRecordViewDto created = followupService.createPeriodic(
-                        orgId,
-                        peopleId,
-                        type.name(),
-                        null,
-                        true,
-                        false,
-                        null,
-                        actorAccountId);
-                result.setFollowupId(created.getId());
-                result.setFollowupWorkspaceTaskId(created.getWorkspaceTaskId());
-                result.setFollowupType(type.name());
-                result.setFollowupReused(false);
-                parts.add("已开「" + type.label() + "」，请到工作台或患者「随访」页处理");
+        FollowupType type = resolveFollowupType(planInc, medInc, streak);
+        FollowupRecord existing = followupRecordMapper.findOpenPeriodicByPeople(orgId, peopleId);
+        if (type == FollowupType.PLAN_ADHERENCE) {
+            // 优先接上自动生成或已有的方案执行随访
+            List<FollowupRecord> adherence = followupRecordMapper.listPlanAdherenceByPeople(orgId, peopleId, 1);
+            if (adherence != null
+                    && !adherence.isEmpty()
+                    && FollowupRecordStatus.OPEN.matches(adherence.get(0).getStatus())) {
+                existing = adherence.get(0);
             }
         }
-
-        if (wantNudge) {
-            StaffNudgeResult nudge = workspaceTaskGenerator.openPlanNudgeFromBoard(
-                    tenantId, orgId, peopleId, streak, boardDate);
-            result.setPlanNudgeTaskId(nudge.taskId());
-            result.setPlanNudgeCreated(nudge.created());
-            result.setPlanNudgeReused(nudge.reused());
-            if (nudge.created()) {
-                parts.add("已开打卡跟进，请到工作台「打卡跟进」处理");
-            } else if (nudge.reused()) {
-                parts.add("打卡跟进单已在工作台（未新建），请到「我的待办 / 公共池」继续处理");
+        if (existing != null) {
+            result.setFollowupId(existing.getId());
+            result.setFollowupWorkspaceTaskId(existing.getWorkspaceTaskId());
+            result.setFollowupType(readFollowupType(existing));
+            result.setFollowupReused(true);
+            if (StringUtils.hasText(existing.getWorkspaceTaskId())) {
+                parts.add("该患者已有待办随访（未新建），请到工作台「随访」任务或患者「随访」页继续处理");
+            } else {
+                parts.add("该患者已有待办随访（未新建），请到患者详情「随访」页继续处理");
             }
+        } else {
+            FollowupRecordViewDto created = followupService.createPeriodic(
+                    orgId,
+                    peopleId,
+                    type.name(),
+                    null,
+                    true,
+                    false,
+                    null,
+                    actorAccountId);
+            result.setFollowupId(created.getId());
+            result.setFollowupWorkspaceTaskId(created.getWorkspaceTaskId());
+            result.setFollowupType(type.name());
+            result.setFollowupReused(false);
+            parts.add("已开「" + type.label() + "」，请到工作台或患者「随访」页处理");
         }
 
         result.setMessage(String.join("；", parts));
@@ -133,8 +122,6 @@ public class AdherenceBoardActionService {
                 AuditDetails.of(
                         "followupId", result.getFollowupId(),
                         "followupReused", result.isFollowupReused(),
-                        "planNudgeTaskId", result.getPlanNudgeTaskId(),
-                        "planNudgeCreated", result.isPlanNudgeCreated(),
                         "boardDate", boardDate.toString(),
                         "streakDays", streak));
         return result;

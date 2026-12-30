@@ -8,7 +8,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
-/** 最新结果表为空（首次上线）时后台静默全量回填，不触发升级 / 疑似任务。 */
+/** 最新结果表为空（首次上线）时后台静默全量回填，不触发升级任务。 */
 @Slf4j
 @Component
 @Order(100)

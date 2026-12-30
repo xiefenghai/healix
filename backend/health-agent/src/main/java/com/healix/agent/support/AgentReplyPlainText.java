@@ -56,6 +56,10 @@ public final class AgentReplyPlainText {
             if (!StringUtils.hasText(trimmed)) {
                 continue;
             }
+            // 丢掉空项目符号（模型偶发输出单独的 · / - / 1.），避免前端条目间被撑开
+            if (isEmptyListMarkerLine(trimmed)) {
+                continue;
+            }
             if (!out.isEmpty() && isSectionTitleLine(trimmed)) {
                 out.append('\n');
             }
@@ -65,6 +69,11 @@ public final class AgentReplyPlainText {
             out.append(line.replaceAll("\\s+$", ""));
         }
         return out.toString();
+    }
+
+    /** 只有项目符号、没有正文 */
+    static boolean isEmptyListMarkerLine(String trimmed) {
+        return trimmed.matches("^(?:\\d+[、.．）)]|[·•\\-])\\s*$");
     }
 
     /** 与前端 agent-plain-text isSectionTitleLine 对齐 */

@@ -1,9 +1,11 @@
 package com.healix.agent.extract;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -84,6 +86,35 @@ class ChatExtractIntakeNormalizerTest {
         assertEquals(1, card.getIgnored().size());
         assertEquals("一天睡 8 个小时", card.getIgnored().get(0).getQuote());
         assertTrue(card.getIgnored().get(0).getReason().contains("另一种说法"));
+    }
+
+    @Test
+    void keepsMoreThanTwelveMentionedFields() throws Exception {
+        List<IntakeExtractField> fields = new ArrayList<>();
+        StringBuilder source = new StringBuilder();
+        StringBuilder items = new StringBuilder("[");
+        for (int i = 1; i <= 20; i++) {
+            String code = "basic.note.item" + i;
+            String quote = "记录" + i;
+            fields.add(new IntakeExtractField(code, "题目" + i, "TEXT", null, null, null, List.of()));
+            if (i > 1) {
+                source.append('，');
+                items.append(',');
+            }
+            source.append(quote);
+            items.append("{\"field\":\"")
+                    .append(code)
+                    .append("\",\"value\":\"")
+                    .append(quote)
+                    .append("\",\"quote\":\"")
+                    .append(quote)
+                    .append("\"}");
+        }
+        items.append(']');
+        ChatExtractCard card = ChatExtractIntakeNormalizer.normalize(
+                source.toString(), JSON.readTree("{\"items\":" + items + "}"), fields);
+        assertEquals(20, card.getItems().size());
+        assertFalse(card.isOverflow());
     }
 
     @Test

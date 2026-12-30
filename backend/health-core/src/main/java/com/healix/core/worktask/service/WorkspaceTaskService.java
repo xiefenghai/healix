@@ -66,7 +66,6 @@ import org.springframework.util.StringUtils;
 public class WorkspaceTaskService {
 
     private static final Set<String> CONTACT_CHANNELS = Set.of("PHONE", "WECOM", "IN_PERSON", "OTHER");
-    private static final Set<String> CONTACT_RESULTS = Set.of("REACHED", "UNREACHED");
     private static final Set<String> EXERCISE_DISPOSITIONS =
             Set.of("CONTACTED", "ADVISED_VISIT", "VISITED", "FALSE_ALARM");
 
@@ -278,8 +277,7 @@ public class WorkspaceTaskService {
     }
 
     /**
-     * 核对类办结（不填单）：患者自报更新、评估升级、疑似患病（暂不建档）、问卷过期。
-     * 疑似患病确认建档请走评估页建档接口（会条件关单）。
+     * 核对类办结（不填单）：评估升级。
      */
     @Transactional
     public WorkspaceTaskDetailDto acknowledge(String orgId, String id, String actorAccountId) {
@@ -287,10 +285,7 @@ public class WorkspaceTaskService {
         WorkspaceTask task = requireTask(orgId, id);
         assertOpen(task);
         WorkspaceTaskType type = WorkspaceTaskType.require(task.getTaskType());
-        if (type != WorkspaceTaskType.ARCHIVE_SELF_REPORT
-                && type != WorkspaceTaskType.ASSESSMENT_ESCALATION
-                && type != WorkspaceTaskType.ASSESSMENT_SUSPECTED
-                && type != WorkspaceTaskType.QUESTIONNAIRE_EXPIRED) {
+        if (type != WorkspaceTaskType.ASSESSMENT_ESCALATION) {
             throw new BusinessException(400, "该类任务请按原流程处理");
         }
         String staffId = requireStaffId();
@@ -348,7 +343,7 @@ public class WorkspaceTaskService {
     }
 
     /**
-     * 保存填单草稿：FOLLOW_UP / METRIC_ALERT / PLAN_NUDGE；不关任务、不写档案。
+     * 保存填单草稿：FOLLOW_UP / METRIC_ALERT；不关任务、不写档案。
      */
     @Transactional
     public WorkspaceTaskDetailDto saveFormDraft(
@@ -368,8 +363,6 @@ public class WorkspaceTaskService {
             followupService.saveDraftFromWorkspaceTask(task, content, staffId, actorAccountId);
         } else if (type == WorkspaceTaskType.METRIC_ALERT) {
             followupService.saveMetricReviewDraftFromWorkspaceTask(task, content, staffId, actorAccountId);
-        } else if (type == WorkspaceTaskType.PLAN_NUDGE) {
-            followupService.savePlanNudgeDraftFromWorkspaceTask(task, content, staffId, actorAccountId);
         } else {
             throw new BusinessException(400, "该类任务不支持保存填单草稿");
         }
@@ -409,11 +402,9 @@ public class WorkspaceTaskService {
                 formContent.put("hits", hits);
             }
         }
-        Map<String, Object> normalized = switch (recordType) {
-            case PLAN_NUDGE -> validateNudge(formContent);
-            case EXERCISE_REVIEW -> validateExerciseAlert(formContent, task.getPayloadJson());
-            default -> FollowupContentValidator.validateMetricReview(formContent);
-        };
+        Map<String, Object> normalized = recordType == FollowupRecordType.EXERCISE_REVIEW
+                ? validateExerciseAlert(formContent, task.getPayloadJson())
+                : FollowupContentValidator.validateMetricReview(formContent);
         LocalDateTime now = LocalDateTime.now(JobCronSupport.ZONE);
         FollowupRecord openDraft = followupRecordMapper.findOpenByTaskId(id);
         FollowupRecord record;
@@ -484,35 +475,6 @@ public class WorkspaceTaskService {
         audit(actorAccountId, AuditActionEnum.WORKSPACE_TASK_DONE, "workspace_task", id, task.getPeopleId(),
                 AuditDetails.of("taskType", task.getTaskType(), "peopleId", task.getPeopleId(), "closeReason", "FORM"));
         return toDetail(requireTask(orgId, id));
-    }
-
-    private Map<String, Object> validateNudge(Map<String, Object> raw) {
-        Map<String, Object> c = raw == null ? Map.of() : raw;
-        String channel = str(c.get("contactChannel"));
-        String result = str(c.get("contactResult"));
-        if (!CONTACT_CHANNELS.contains(channel)) {
-            throw new BusinessException(400, "请选择联系渠道");
-        }
-        if (!CONTACT_RESULTS.contains(result)) {
-            throw new BusinessException(400, "请选择联系结果");
-        }
-        Boolean informed = bool(c.get("informedCheckin"));
-        if ("REACHED".equals(result) && informed == null) {
-            throw new BusinessException(400, "已接通时请确认是否已告知打卡");
-        }
-        Map<String, Object> out = new java.util.LinkedHashMap<>();
-        out.put("contactChannel", channel);
-        out.put("contactResult", result);
-        if (informed != null) {
-            out.put("informedCheckin", informed);
-        }
-        if (StringUtils.hasText(str(c.get("patientFeedback")))) {
-            out.put("patientFeedback", str(c.get("patientFeedback")));
-        }
-        if (StringUtils.hasText(str(c.get("note")))) {
-            out.put("note", str(c.get("note")));
-        }
-        return out;
     }
 
     /** 运动不适关单：处理方式必填；办结时固化症状快照。 */
@@ -701,15 +663,14 @@ public class WorkspaceTaskService {
         String qs = q.isEmpty() ? "" : "?" + q;
         return switch (type) {
             case TEAM_ASSIGN -> "/workspace/patients/" + peopleId + "/archive" + qs;
-            case PLAN_CREATE, PLAN_NUDGE, PLAN_REVIEW -> "/workspace/patients/" + peopleId + "/care-plan" + qs;
+            case PLAN_CREATE, PLAN_REVIEW -> "/workspace/patients/" + peopleId + "/care-plan" + qs;
             case METRIC_ALERT -> "/workspace/patients/" + peopleId + "/observations/metrics" + qs;
             case FOLLOW_UP -> "/workspace/patients/" + peopleId + "/followups" + qs;
             case REPORT_REVIEW -> "/workspace/patients/" + peopleId + "/health-reports" + qs;
             case EXERCISE_ALERT -> "/workspace/patients/" + peopleId + "/exercise" + qs;
             case MED_FEEDBACK, MED_VERIFY -> "/workspace/patients/" + peopleId + "/medications" + qs;
-            case ASSESSMENT_ESCALATION, ASSESSMENT_SUSPECTED, QUESTIONNAIRE_EXPIRED ->
-                    "/workspace/patients/" + peopleId + "/assessments" + qs;
-            case ARCHIVE_SELF_REPORT, PROFILE_LINK -> "/workspace/patients/" + peopleId + "/archive" + qs;
+            case ASSESSMENT_ESCALATION -> "/workspace/patients/" + peopleId + "/assessments" + qs;
+            case PROFILE_LINK -> "/workspace/patients/" + peopleId + "/archive" + qs;
         };
     }
 
@@ -744,12 +705,12 @@ public class WorkspaceTaskService {
                 details);
     }
 
-    private List<String> doctorPublicExclude() {
+    List<String> doctorPublicExclude() {
         if (isDoctorOnly()) {
-            return List.of(
-                    WorkspaceTaskType.TEAM_ASSIGN.name(),
-                    WorkspaceTaskType.PLAN_CREATE.name(),
-                    WorkspaceTaskType.REPORT_REVIEW.name());
+            return java.util.Arrays.stream(WorkspaceTaskType.values())
+                    .filter(WorkspaceTaskType::doctorPublicHidden)
+                    .map(Enum::name)
+                    .toList();
         }
         return List.of();
     }
@@ -813,21 +774,4 @@ public class WorkspaceTaskService {
         return v == null ? "" : String.valueOf(v).trim();
     }
 
-    private static Boolean bool(Object v) {
-        if (v == null) {
-            return null;
-        }
-        if (v instanceof Boolean b) {
-            return b;
-        }
-        if (v instanceof String s) {
-            if ("true".equalsIgnoreCase(s)) {
-                return true;
-            }
-            if ("false".equalsIgnoreCase(s)) {
-                return false;
-            }
-        }
-        return null;
-    }
 }

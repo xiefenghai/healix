@@ -30,6 +30,10 @@ public class SchemaEnsureRunner implements ApplicationRunner {
                 "staff_profile",
                 "uk_staff_account_tenant",
                 "ALTER TABLE staff_profile ADD UNIQUE KEY uk_staff_account_tenant (account_id, tenant_id, gmt_deleted)");
+        ensureColumn(
+                "staff_profile",
+                "gender",
+                "ALTER TABLE staff_profile ADD COLUMN gender VARCHAR(16) NULL COMMENT '性别：MALE/FEMALE' AFTER title");
 
         ensureTable(
                 "staff_patient_watch",
@@ -718,6 +722,14 @@ public class SchemaEnsureRunner implements ApplicationRunner {
                 "workspace_task",
                 "idx_workspace_task_org_opened",
                 "ALTER TABLE workspace_task ADD KEY idx_workspace_task_org_opened (org_id, opened_at)");
+        ensureIndex(
+                "workspace_task",
+                "idx_workspace_task_org_done_by",
+                "ALTER TABLE workspace_task ADD KEY idx_workspace_task_org_done_by (org_id, done_by_staff_id, done_at)");
+        ensureIndex(
+                "care_team_member",
+                "idx_care_member_staff_org",
+                "ALTER TABLE care_team_member ADD KEY idx_care_member_staff_org (staff_id, org_id, is_deleted)");
         ensureTable(
                 "followup_record",
                 """
@@ -759,10 +771,14 @@ public class SchemaEnsureRunner implements ApplicationRunner {
                 "followup_record",
                 "idx_followup_org_completed",
                 "ALTER TABLE followup_record ADD KEY idx_followup_org_completed (org_id, status, completed_at)");
+        ensureIndex(
+                "followup_record",
+                "idx_followup_org_completed_by",
+                "ALTER TABLE followup_record ADD KEY idx_followup_org_completed_by (org_id, completed_by_staff_id, completed_at)");
         ensureColumn(
                 "followup_record",
                 "record_type",
-                "ALTER TABLE followup_record ADD COLUMN record_type VARCHAR(32) NOT NULL DEFAULT 'PERIODIC' COMMENT 'PLAN_NUDGE/METRIC_REVIEW/PERIODIC' AFTER workspace_task_id");
+                "ALTER TABLE followup_record ADD COLUMN record_type VARCHAR(32) NOT NULL DEFAULT 'PERIODIC' COMMENT 'METRIC_REVIEW/PERIODIC/EXERCISE_REVIEW' AFTER workspace_task_id");
         dropObsoleteTable("follow_up_form");
         dropObsoleteTable("follow_up_task");
         dropObsoleteTable("alert_ticket");
@@ -774,6 +790,14 @@ public class SchemaEnsureRunner implements ApplicationRunner {
         ensureAssessmentSchema();
         ensureFieldSchema();
         ensureAssistantSchema();
+        ensureColumn(
+                "agent_interaction_log",
+                "elapsed_ms",
+                "ALTER TABLE agent_interaction_log ADD COLUMN elapsed_ms INT NULL COMMENT '本次交互总耗时（毫秒），含上下文准备' AFTER completion_tokens");
+        ensureColumn(
+                "agent_interaction_log",
+                "llm_elapsed_ms",
+                "ALTER TABLE agent_interaction_log ADD COLUMN llm_elapsed_ms INT NULL COMMENT '其中模型调用耗时（毫秒）' AFTER elapsed_ms");
     }
 
     /** C 端 AI 健康助手：会话 / 消息 / 洞察 / 今日建议 / 回合审计 / 同意态（与 schema.sql 保持一致）。 */
@@ -1751,6 +1775,47 @@ public class SchemaEnsureRunner implements ApplicationRunner {
                     KEY idx_care_chat_message_staff (tenant_id, sender_staff_id, gmt_created)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='健管沟通消息气泡'
                 """);
+        ensureColumn(
+                "care_chat_message",
+                "extracted_at",
+                "ALTER TABLE care_chat_message ADD COLUMN extracted_at DATETIME NULL COMMENT '最近一次提取入档时间' AFTER recalled_at");
+        ensureColumn(
+                "care_chat_message",
+                "extracted_by",
+                "ALTER TABLE care_chat_message ADD COLUMN extracted_by VARCHAR(32) NULL COMMENT '最近一次提取入档的 staff_profile.id' AFTER extracted_at");
+        ensureColumn(
+                "care_chat_message",
+                "media_file_id",
+                "ALTER TABLE care_chat_message ADD COLUMN media_file_id VARCHAR(32) NULL COMMENT '附件 media_file.id' AFTER content");
+        ensureIndex(
+                "care_chat_message",
+                "uk_care_chat_message_media",
+                "ALTER TABLE care_chat_message ADD UNIQUE KEY uk_care_chat_message_media (media_file_id)");
+        ensureTable(
+                "media_file",
+                """
+                CREATE TABLE IF NOT EXISTS media_file (
+                    id                      VARCHAR(32)  NOT NULL COMMENT '业务主键（雪花）',
+                    tenant_id               VARCHAR(32)  NOT NULL COMMENT '所属租户业务ID',
+                    org_id                  VARCHAR(32)  NOT NULL COMMENT '所属机构业务ID',
+                    people_id               VARCHAR(32)  NULL COMMENT '所属患者业务ID，机构级文件为空',
+                    biz_type                VARCHAR(32)  NOT NULL COMMENT 'CHAT_IMAGE/CHAT_FILE/LAB_REPORT',
+                    storage_type            VARCHAR(16)  NOT NULL COMMENT 'local/cos',
+                    bucket                  VARCHAR(128) NULL COMMENT 'COS 存储桶，本地存储为空',
+                    object_key              VARCHAR(255) NOT NULL COMMENT '{env}/org/{orgId}/patient/{peopleId}/{bizType}/{yyyyMM}/{uuid}.{ext}',
+                    original_name           VARCHAR(255) NOT NULL COMMENT '原始文件名',
+                    mime_type               VARCHAR(64)  NOT NULL COMMENT '按文件头识别的 MIME',
+                    file_size               BIGINT       NOT NULL COMMENT '字节数',
+                    uploader_type           VARCHAR(16)  NOT NULL COMMENT 'STAFF/PATIENT',
+                    uploader_id             VARCHAR(32)  NOT NULL COMMENT 'staff_profile.id 或 people_account.id',
+                    created_at              DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '上传时间',
+                    deleted_at              DATETIME     NULL COMMENT '删除时间，NULL 为有效',
+                    PRIMARY KEY (id),
+                    UNIQUE KEY uk_media_file_key (object_key),
+                    KEY idx_media_file_owner (tenant_id, org_id, people_id, created_at),
+                    KEY idx_media_file_people (people_id)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='媒体文件元数据，不存文件本体'
+                """);
         ensureTable(
                 "followup_schedule_rule",
                 """
@@ -1946,6 +2011,53 @@ public class SchemaEnsureRunner implements ApplicationRunner {
                     UNIQUE KEY uk_people_persona_people (tenant_id, people_id, gmt_deleted)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='患者用户画像（案头）'
                 """);
+        retireRemovedWorkspaceArtifacts();
+    }
+
+    /**
+     * 下线打卡跟进、疑似患病、患者自报更新、问卷未完成：软删存量单与打卡跟进回执，并去掉已退役的火苗催办 Job。
+     */
+    private void retireRemovedWorkspaceArtifacts() {
+        try {
+            int tasks = jdbcTemplate.update(
+                    """
+                    UPDATE workspace_task
+                    SET is_deleted = 1, gmt_deleted = NOW(), gmt_modified = NOW()
+                    WHERE is_deleted = 0
+                      AND task_type IN ('PLAN_NUDGE', 'ASSESSMENT_SUSPECTED', 'ARCHIVE_SELF_REPORT', 'QUESTIONNAIRE_EXPIRED')
+                    """);
+            int followups = jdbcTemplate.update(
+                    """
+                    UPDATE followup_record
+                    SET is_deleted = 1, gmt_deleted = NOW(), gmt_modified = NOW()
+                    WHERE is_deleted = 0
+                      AND record_type = 'PLAN_NUDGE'
+                    """);
+            int runs = jdbcTemplate.update(
+                    """
+                    UPDATE sys_job_run
+                    SET is_deleted = 1, gmt_deleted = NOW(), gmt_modified = NOW()
+                    WHERE is_deleted = 0
+                      AND job_code = 'REWARD_FLAME_NUDGE'
+                    """);
+            int defs = jdbcTemplate.update(
+                    """
+                    UPDATE sys_job_def
+                    SET is_deleted = 1, gmt_deleted = NOW(), gmt_modified = NOW()
+                    WHERE is_deleted = 0
+                      AND job_code = 'REWARD_FLAME_NUDGE'
+                    """);
+            if (tasks + followups + runs + defs > 0) {
+                log.info(
+                        "Retired removed workspace artifacts tasks={} followups={} jobRuns={} jobDefs={}",
+                        tasks,
+                        followups,
+                        runs,
+                        defs);
+            }
+        } catch (Exception ex) {
+            log.warn("Skip retire removed workspace artifacts: {}", ex.getMessage());
+        }
     }
 
     /**

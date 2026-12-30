@@ -26,5 +26,19 @@ public interface CareChatMessageMapper {
             @Param("afterId") String afterId,
             @Param("limit") int limit);
 
+    /** 批量取各会话最后一条消息的发送方信息（仅含 threadId / senderType / senderStaffId）。 */
+    List<CareChatMessage> listLastSenders(@Param("threadIds") List<String> threadIds);
+
     int insert(CareChatMessage row);
+
+    CareChatMessage findByMediaFileId(@Param("mediaFileId") String mediaFileId);
+
+    /** 加行锁读取，串行化同一条消息的入档。 */
+    CareChatMessage lockById(@Param("id") String id);
+
+    int markExtracted(
+            @Param("id") String id,
+            @Param("threadId") String threadId,
+            @Param("extractedAt") LocalDateTime extractedAt,
+            @Param("staffId") String staffId);
 }

@@ -5,7 +5,8 @@
 
     <sql id="cols">
         pk_id, id, tenant_id, thread_id, sender_type,
-        sender_staff_id, sender_account_id, content_type, content, client_msg_id, recalled_at,
+        sender_staff_id, sender_account_id, content_type, content, media_file_id, client_msg_id, recalled_at,
+        extracted_at, extracted_by,
         is_deleted, gmt_created, gmt_modified, gmt_deleted
     </sql>
 
@@ -54,15 +55,50 @@
         LIMIT #{limit}
     </select>
 
+    <select id="listLastSenders" resultType="com.healix.core.carechat.domain.CareChatMessage">
+        SELECT m.thread_id, m.sender_type, m.sender_staff_id
+        FROM care_chat_thread t
+        JOIN care_chat_message m ON m.pk_id = (
+            SELECT x.pk_id
+            FROM care_chat_message x
+            WHERE x.thread_id = t.id AND x.is_deleted = 0
+            ORDER BY x.gmt_created DESC, x.pk_id DESC
+            LIMIT 1
+        )
+        WHERE t.is_deleted = 0
+          AND t.id IN
+          <foreach collection="threadIds" item="tid" open="(" separator="," close=")">#{tid}</foreach>
+    </select>
+
     <insert id="insert" useGeneratedKeys="true" keyProperty="pkId">
         INSERT INTO care_chat_message(
             id, tenant_id, thread_id, sender_type,
-            sender_staff_id, sender_account_id, content_type, content, client_msg_id, recalled_at,
+            sender_staff_id, sender_account_id, content_type, content, media_file_id, client_msg_id, recalled_at,
             is_deleted, gmt_created, gmt_modified, gmt_deleted
         ) VALUES (
             #{id}, #{tenantId}, #{threadId}, #{senderType},
-            #{senderStaffId}, #{senderAccountId}, #{contentType}, #{content}, #{clientMsgId}, #{recalledAt},
+            #{senderStaffId}, #{senderAccountId}, #{contentType}, #{content}, #{mediaFileId}, #{clientMsgId}, #{recalledAt},
             #{isDeleted}, #{gmtCreated}, #{gmtModified}, #{gmtDeleted}
         )
     </insert>
+
+    <select id="findByMediaFileId" resultType="com.healix.core.carechat.domain.CareChatMessage">
+        SELECT <include refid="cols"/>
+        FROM care_chat_message
+        WHERE media_file_id = #{mediaFileId}
+        LIMIT 1
+    </select>
+
+    <select id="lockById" resultType="com.healix.core.carechat.domain.CareChatMessage">
+        SELECT <include refid="cols"/>
+        FROM care_chat_message
+        WHERE id = #{id} AND is_deleted = 0
+        FOR UPDATE
+    </select>
+
+    <update id="markExtracted">
+        UPDATE care_chat_message
+        SET extracted_at = #{extractedAt}, extracted_by = #{staffId}
+        WHERE id = #{id} AND thread_id = #{threadId} AND is_deleted = 0
+    </update>
 </mapper>

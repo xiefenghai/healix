@@ -28,7 +28,6 @@ import com.healix.core.careplan.support.CarePlanSchemaVersions;
 import com.healix.core.careplan.support.MetricTaskRules;
 import com.healix.core.goal.domain.PeopleHealthGoal;
 import com.healix.core.goal.mapper.PeopleHealthGoalMapper;
-import com.healix.core.worktask.service.WorkspaceTaskGenerator;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -36,7 +35,6 @@ import java.util.List;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -54,7 +52,6 @@ public class CarePlanCheckinService {
     private final CarePlanTaskCheckinMapper checkinMapper;
     private final PeopleHealthGoalMapper healthGoalMapper;
     private final ArchiveAccessService archiveAccessService;
-    private final ObjectProvider<WorkspaceTaskGenerator> workspaceTaskGenerator;
 
     public CarePlanTodayDto getPatientToday(String tenantId, String peopleId, LocalDate date) {
         LocalDate day = date != null ? date : LocalDate.now();
@@ -181,7 +178,6 @@ public class CarePlanCheckinService {
             checkinMapper.update(existing);
             view = toView(existing, task);
         }
-        maybeClosePlanNudgeAfterCheckin(tenantId, peopleId, day, status);
         return view;
     }
 
@@ -250,7 +246,6 @@ public class CarePlanCheckinService {
                     }
                     EntityMeta.onUpdate(existing);
                     checkinMapper.update(existing);
-                    maybeClosePlanNudgeAfterCheckin(tenantId, peopleId, day, existing.getStatus());
                 }
                 return;
             }
@@ -269,7 +264,6 @@ public class CarePlanCheckinService {
             }
             EntityMeta.onCreate(row);
             checkinMapper.insert(row);
-            maybeClosePlanNudgeAfterCheckin(tenantId, peopleId, day, row.getStatus());
             return;
         }
         if (existing != null
@@ -323,33 +317,6 @@ public class CarePlanCheckinService {
             case "DIET_LOG" -> "DIET";
             default -> null;
         };
-    }
-
-    /** 当日应打任务已全部完成/跳过时，关闭过期的打卡跟进单。 */
-    private void maybeClosePlanNudgeAfterCheckin(
-            String tenantId, String peopleId, LocalDate day, String status) {
-        if (!CarePlanCheckinStatusEnum.DONE.name().equals(status)
-                && !CarePlanCheckinStatusEnum.SKIPPED.name().equals(status)) {
-            return;
-        }
-        CarePlanTodayDto today = getPatientToday(tenantId, peopleId, day);
-        if (today.getTotalTasks() <= 0 || today.getPendingTasks() > 0) {
-            return;
-        }
-        WorkspaceTaskGenerator gen = workspaceTaskGenerator.getIfAvailable();
-        if (gen == null) {
-            return;
-        }
-        try {
-            gen.onPlanDayCompletedByCheckin(tenantId, peopleId, day);
-        } catch (Exception ex) {
-            log.warn(
-                    "auto-close PLAN_NUDGE after checkin failed tenant={} people={} day={}: {}",
-                    tenantId,
-                    peopleId,
-                    day,
-                    ex.getMessage());
-        }
     }
 
     public CarePlanDailyCheckinSummaryDto getDailySummary(

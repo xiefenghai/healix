@@ -6,12 +6,16 @@ import { api } from '../shared/http'
 import { formatTime } from '../shared/format'
 import { onCareChatEvent, refreshChatUnread, type CareChatSseEvent } from '../shared/care-chat-realtime'
 import { withRetry } from '../shared/retry'
+import ChatAttachment from '../shared/ChatAttachment.vue'
+import ChatAttachButton from '../shared/ChatAttachButton.vue'
+import type { MediaFile } from '../shared/media'
 
 interface ChatMessage {
   id: string
   senderType: string
   senderName?: string
   content: string
+  media?: MediaFile | null
   gmtCreated?: string
   recalled?: boolean
   localStatus?: 'pending' | 'failed'
@@ -179,6 +183,7 @@ function onSse(ev: CareChatSseEvent) {
     senderType: ev.message.senderType || 'PATIENT',
     senderName: ev.message.senderName,
     content: ev.message.content || '',
+    media: ev.message.media,
     clientMsgId: ev.message.clientMsgId,
     gmtCreated: ev.message.gmtCreated,
   })
@@ -228,6 +233,26 @@ async function send() {
       m.id === localId ? { ...m, localStatus: 'failed' } : m,
     )
     showToast(e instanceof Error ? e.message : '发送失败，可点消息重试')
+  } finally {
+    sending.value = false
+  }
+}
+
+async function sendMedia(mediaFileId: string, target: string) {
+  const clientMsgId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  try {
+    const res = await withRetry(
+      () =>
+        api<{ data: ChatMessage }>(`/api/b/v1/patients/${target}/care-chat/messages`, {
+          method: 'POST',
+          body: JSON.stringify({ mediaFileId, clientMsgId }),
+        }),
+      { retries: 1, delayMs: 400 },
+    )
+    messages.value = upsertMessage(messages.value, { ...res.data, clientMsgId })
+    await scrollBottom()
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : '发送失败')
   } finally {
     sending.value = false
   }
@@ -368,7 +393,8 @@ onBeforeUnmount(() => {
               <template v-else>{{ formatTime(m.gmtCreated) }}</template>
             </span>
           </div>
-          <div class="text">{{ m.content }}</div>
+          <ChatAttachment v-if="m.media?.kind && !m.recalled" :media="m.media" />
+          <div v-else class="text">{{ m.content }}</div>
           <button
             v-if="m.localStatus === 'failed'"
             type="button"
@@ -382,6 +408,12 @@ onBeforeUnmount(() => {
     </div>
 
     <div class="composer">
+      <ChatAttachButton
+        :scope="peopleId"
+        :disabled="!canSend || sending"
+        @busy="sending = $event"
+        @uploaded="sendMedia"
+      />
       <van-field
         v-model="draft"
         rows="1"

@@ -2,7 +2,7 @@ package com.healix.core.followup.catalog;
 
 /** 随访记录类型（原 follow_up_form + 定期随访）。 */
 public enum FollowupRecordType {
-    /** 打卡跟进处理（原 PLAN_NUDGE 回执） */
+    /** 历史打卡跟进回执；类型已下线，保留以便读存量记录。 */
     PLAN_NUDGE,
     /** 指标异常处理（原 METRIC_REVIEW） */
     METRIC_REVIEW,
@@ -33,9 +33,6 @@ public enum FollowupRecordType {
     }
 
     public static FollowupRecordType forWorkspaceTask(String taskType) {
-        if ("PLAN_NUDGE".equals(taskType)) {
-            return PLAN_NUDGE;
-        }
         if ("METRIC_ALERT".equals(taskType)) {
             return METRIC_REVIEW;
         }

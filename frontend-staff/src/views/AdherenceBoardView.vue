@@ -123,7 +123,6 @@ async function escalate(row: AdherencePatientItem) {
       method: 'POST',
       body: JSON.stringify({
         openFollowup: true,
-        openPlanNudge: streak >= 3,
         streakDays: streak,
       }),
     })

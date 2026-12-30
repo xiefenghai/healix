@@ -4,7 +4,6 @@ import com.healix.core.assessment.catalog.AssessmentTriggerSource;
 import com.healix.core.assessment.domain.AssessmentQuestionnaireRequest;
 import com.healix.core.assessment.mapper.AssessmentStoreMapper;
 import com.healix.core.assessment.mapper.AssessmentStoreMapper.PeopleRef;
-import com.healix.core.worktask.service.WorkspaceTaskGenerator;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
@@ -26,7 +25,6 @@ public class AssessmentJobService {
     private final AssessmentStoreMapper storeMapper;
     private final AssessmentRecomputeService recomputeService;
     private final AssessmentQuestionnaireService questionnaireService;
-    private final WorkspaceTaskGenerator taskGenerator;
 
     public record Counts(int processed, int failed) {}
 
@@ -82,20 +80,13 @@ public class AssessmentJobService {
         return new Counts(processed, failed);
     }
 
-    /** 48 小时未填提醒一次；过期置 EXPIRED 并给发起健管师开任务。 */
+    /** 48 小时未填提醒一次；过期置 EXPIRED。 */
     public Map<String, Integer> handleRequests(LocalDateTime now) {
         int reminded = 0;
         int expired = 0;
         for (AssessmentQuestionnaireRequest req : storeMapper.listExpiredRequests(now)) {
             try {
                 if (storeMapper.markRequestExpired(req.getId()) > 0) {
-                    Map<String, Object> payload = new LinkedHashMap<>();
-                    payload.put("requestId", req.getId());
-                    payload.put("staffId", req.getStaffId());
-                    payload.put("sentAt", req.getGmtCreated() == null ? null : req.getGmtCreated().toString());
-                    taskGenerator.onQuestionnaireExpired(
-                            req.getTenantId(), req.getOrgId(), req.getPeopleId(), req.getId(),
-                            "评估问卷发出 7 天未填写，建议电话随访补充", payload);
                     expired++;
                 }
             } catch (RuntimeException e) {

@@ -33,7 +33,6 @@ export const FOLLOWUP_TYPE_OPTIONS = [
 export const FOLLOWUP_RECORD_TYPE_OPTIONS = [
   { label: '定期随访', value: 'PERIODIC' },
   { label: '指标异常处理', value: 'METRIC_REVIEW' },
-  { label: '打卡跟进', value: 'PLAN_NUDGE' },
   { label: '运动不适处理', value: 'EXERCISE_REVIEW' },
 ] as const
 
@@ -439,7 +438,7 @@ export function buildFollowupContentPayload(
     }
     if (section.symptomNote?.trim()) sectionPayload.symptomNote = section.symptomNote.trim()
   } else if (followupType === 'PLAN_ADHERENCE') {
-    sectionPayload.selfRatePct = Number(section.selfRatePct)
+    if (section.selfRatePct != null) sectionPayload.selfRatePct = Number(section.selfRatePct)
     sectionPayload.mainBlocker = section.mainBlocker
     if (section.blockerNote?.trim()) sectionPayload.blockerNote = section.blockerNote.trim()
     sectionPayload.planChange = section.planChange?.trim()

@@ -3,11 +3,25 @@ import { palette } from '../../shared/palette'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { ArrowLeft, CircleCheck } from '@element-plus/icons-vue'
-import { api, hasRole } from '../../shared/http'
+import {
+  Aim,
+  ArrowDown,
+  ArrowLeft,
+  Basketball,
+  Calendar,
+  CircleCheck,
+  Dish,
+  Document,
+  User,
+} from '@element-plus/icons-vue'
+import { api, getStaffDisplayName, hasRole } from '../../shared/http'
 import { formatGender } from '../../shared/enums'
 import { isAbortError, postSse } from '../../shared/agent-stream'
-import { emitAgentCarePlanUpdated, onAgentCarePlanUpdated } from '../../shared/agent-events'
+import {
+  emitAgentCarePlanDraftDiscarded,
+  emitAgentCarePlanUpdated,
+  onAgentCarePlanUpdated,
+} from '../../shared/agent-events'
 import { clearAgentDraft, setAgentDraft, takeAgentDraft } from '../../shared/agent-draft-bus'
 import {
   carePlanComposeBackPath,
@@ -80,6 +94,7 @@ import CarePlanBriefingDrawer, {
 } from '../../shared/CarePlanBriefingDrawer.vue'
 import CarePlanReviseCopilotPanel, {
   type ReviseChatMessage,
+  type ReviseProposal,
 } from '../../shared/CarePlanReviseCopilotPanel.vue'
 import MetricSparklineChart, {
   type MetricSparklineSeries,
@@ -339,6 +354,8 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   published: []
+  /** 未发布草稿已丢弃：驾驶舱应收掉「确认发布 / 编辑草稿」气泡 */
+  'draft-discarded': []
   'open-intake-detail': []
 }>()
 const peopleId = computed(() => String(props.peopleId || route.params.peopleId || ''))
@@ -1486,21 +1503,174 @@ let reviseHighlightTimer: ReturnType<typeof setTimeout> | null = null
 let reviseMsgSeq = 0
 
 const REVISE_WELCOME =
-  '直接说要改什么，例如「执行计划只留 2～3 项」「不吃水煮蛋」。'
+  '你可以直接告诉我希望调整的方案内容，我会结合当前患者资料和方案草稿，为你提供修改建议。'
 
 function pushReviseMessage(
   role: ReviseChatMessage['role'],
   content: string,
   tone?: ReviseChatMessage['tone'],
+  extra?: Partial<Pick<ReviseChatMessage, 'proposals'>>,
 ) {
   reviseMsgSeq += 1
+  const id = `rev-${Date.now()}-${reviseMsgSeq}`
   reviseCopilotMessages.value.push({
-    id: `rev-${Date.now()}-${reviseMsgSeq}`,
+    id,
     role,
     content,
     tone,
     at: Date.now(),
+    ...extra,
   })
+  return id
+}
+
+type ReviseDraftSnapshot = ReturnType<typeof snapshotCurrentDraftForRevise>
+
+/** 待确认修订：服务端流式结果先回滚，确认后再写回 */
+const pendingReviseByMsgId = ref<
+  Record<
+    string,
+    {
+      before: ReviseDraftSnapshot
+      after: ReviseDraftSnapshot
+      changed: string[]
+      afterDraft: NonNullable<CarePlanBundle['draft']>
+    }
+  >
+>({})
+
+const REVISE_SECTION_LABEL: Record<string, string> = {
+  summary: '方案总览',
+  healthGoals: '健康目标',
+  exercise: '运动方案',
+  diet: '饮食方案',
+  execution: '执行计划',
+}
+
+function clipReviseText(raw: string, max = 160) {
+  const t = String(raw || '').replace(/\s+/g, ' ').trim()
+  if (!t) return ''
+  return t.length > max ? `${t.slice(0, max)}…` : t
+}
+
+function briefExerciseForRevise(ex: unknown): string {
+  const plan = (ex as { weeklyPlan?: Array<{ items?: Array<{ durationMin?: number; type?: string }> }> } | null)
+    ?.weeklyPlan
+  if (!Array.isArray(plan) || !plan.length) return '未配置运动安排'
+  let sessions = 0
+  let minutes = 0
+  const types = new Set<string>()
+  for (const day of plan) {
+    for (const it of day.items || []) {
+      sessions += 1
+      minutes += Number(it.durationMin || 0)
+      if (it.type) types.add(String(it.type))
+    }
+  }
+  if (!sessions) return '未配置运动安排'
+  const typeText = types.size ? `；类型 ${[...types].slice(0, 3).join('、')}` : ''
+  const dur =
+    sessions > 0 && minutes > 0
+      ? `，合计约 ${minutes} 分钟（均次约 ${Math.round(minutes / sessions)} 分钟）`
+      : ''
+  return `每周约 ${sessions} 次${dur}${typeText}`
+}
+
+function briefDietForRevise(diet: unknown): string {
+  const d = (diet || {}) as {
+    principles?: string[]
+    energyTarget?: { energyKcal?: number }
+    allergensAvoid?: Array<{ label?: string; code?: string }>
+    limited?: unknown[]
+  }
+  const bits: string[] = []
+  if (d.energyTarget?.energyKcal) bits.push(`热量约 ${d.energyTarget.energyKcal} 千卡/日`)
+  if (Array.isArray(d.principles) && d.principles.length) {
+    bits.push(`原则 ${d.principles.length} 条：${clipReviseText(d.principles[0] || '', 48)}`)
+  }
+  if (Array.isArray(d.allergensAvoid) && d.allergensAvoid.length) {
+    bits.push(`避开过敏原 ${d.allergensAvoid.length} 项`)
+  } else if (Array.isArray(d.limited) && d.limited.length) {
+    bits.push(`限制 ${d.limited.length} 项`)
+  }
+  return bits.length ? bits.join('；') : '饮食方案未填写要点'
+}
+
+function briefExecutionForRevise(execution: unknown): string {
+  const e = (execution || {}) as { tasks?: unknown[]; horizonDays?: number }
+  const n = Array.isArray(e.tasks) ? e.tasks.length : 0
+  const horizon = e.horizonDays && e.horizonDays > 0 ? `周期 ${e.horizonDays} 天` : '周期未设'
+  return n ? `${horizon}；任务 ${n} 项` : `${horizon}；暂无执行任务`
+}
+
+function briefSummaryForRevise(snap: ReviseDraftSnapshot): string {
+  return (
+    clipReviseText(String(snap.goalSummary || ''), 120) ||
+    clipReviseText(String(snap.summary || ''), 120) ||
+    '（无摘要）'
+  )
+}
+
+function buildReviseProposals(
+  instruction: string,
+  sections: string[],
+  before: ReviseDraftSnapshot,
+  afterDraft: NonNullable<CarePlanBundle['draft']>,
+): ReviseProposal[] {
+  const keys = sections.length ? sections : ['summary']
+  const reasonBase = clipReviseText(instruction, 80) || '按健管师本次修订意见调整'
+  return keys.map((key, i) => {
+    let beforeText = ''
+    let afterText = ''
+    if (key === 'exercise') {
+      beforeText = briefExerciseForRevise(before.exercise)
+      afterText = briefExerciseForRevise(afterDraft.exercise)
+    } else if (key === 'diet') {
+      beforeText = briefDietForRevise(before.diet)
+      afterText = briefDietForRevise(afterDraft.diet)
+    } else if (key === 'execution') {
+      beforeText = briefExecutionForRevise(before.execution)
+      afterText = briefExecutionForRevise(afterDraft.execution)
+    } else {
+      beforeText = briefSummaryForRevise(before)
+      afterText = briefSummaryForRevise({
+        ...before,
+        goalSummary: (afterDraft as { goalSummary?: string }).goalSummary || before.goalSummary,
+        summary:
+          (afterDraft.contextSnapshot as { summary?: string } | undefined)?.summary ||
+          (afterDraft as { summary?: string }).summary ||
+          before.summary,
+      })
+    }
+    return {
+      id: `prop-${Date.now()}-${i}-${key}`,
+      moduleKey: key,
+      moduleLabel: REVISE_SECTION_LABEL[key] || key,
+      beforeText,
+      afterText,
+      reason: reasonBase,
+      status: 'pending' as const,
+    }
+  })
+}
+
+function afterDraftToSnapshot(
+  draft: NonNullable<CarePlanBundle['draft']>,
+  fallback: ReviseDraftSnapshot,
+): ReviseDraftSnapshot {
+  return {
+    exercise: draft.exercise ?? fallback.exercise,
+    diet: draft.diet ?? fallback.diet,
+    execution: draft.execution ?? fallback.execution,
+    title: (draft as { title?: string }).title ?? fallback.title,
+    goalSummary: (draft as { goalSummary?: string }).goalSummary ?? fallback.goalSummary,
+    summary:
+      (draft.contextSnapshot as { summary?: string } | undefined)?.summary ||
+      (draft as { summary?: string }).summary ||
+      fallback.summary,
+    rationaleOverview:
+      (draft as { rationaleOverview?: string }).rationaleOverview ?? fallback.rationaleOverview,
+  }
 }
 
 function ensureReviseWelcome() {
@@ -1508,6 +1678,25 @@ function ensureReviseWelcome() {
     pushReviseMessage('assistant', REVISE_WELCOME, 'muted')
   }
 }
+
+/** 全屏三栏：左侧模块导航（图标 + 状态与设计稿对齐） */
+const COMPOSE_NAV_ITEMS = [
+  { key: 'summary', label: '方案总览', icon: Document },
+  { key: 'healthGoals', label: '健康目标', icon: Aim },
+  { key: 'exercise', label: '运动方案', icon: Basketball },
+  { key: 'diet', label: '饮食方案', icon: Dish },
+  { key: 'execution', label: '执行计划', icon: Calendar },
+] as const
+
+const composeNavSection = ref('summary')
+/** 工作台（默认）/ 文档视图：同一份草稿，文档视图收起右侧助手以专注阅读 */
+const composeFsDocView = ref(false)
+/** 右侧患者摘要默认展开；矮屏可收起以优先保证 AI 助手高度 */
+const asidePatientExpanded = ref(true)
+/** 指标趋势默认收起，避免挤压 AI 助手（设计稿无独立大卡片） */
+const asideMetricsExpanded = ref(false)
+/** 最近一次草稿保存时间（含静默自动保存） */
+const lastQuietSavedAt = ref<number | null>(null)
 
 watch(
   () => !!bundle.value?.draft && isFullscreenCompose.value && !composeAutoGenerating.value,
@@ -1769,14 +1958,53 @@ async function sendReviseInstruction(instruction: string) {
       flashReviseHighlights([])
       return
     }
-    bundle.value = reviseResult.bundle
-    syncFormFromBundle()
     const changed = detectReviseChangedSections(beforeSnapshot, afterDraft)
-    const summary = summarizeReviseChanges(text, changed, beforeSnapshot, afterDraft)
-    pushReviseMessage('assistant', summary, 'success')
-    flashReviseHighlights(changed.length ? changed : ['diet'])
-    scheduleSampleDayEstimate()
-    refreshAfterMutation()
+    const changedKeys = changed.length ? changed : ['summary']
+    const proposals = buildReviseProposals(text, changedKeys, beforeSnapshot, afterDraft)
+    const afterSnap = afterDraftToSnapshot(afterDraft, beforeSnapshot)
+    // 流式接口已落库：先回滚到修订前，等健管师确认后再写回（不伪造成功）
+    reviseCopilotProgress.value = '整理修改建议…'
+    let stagedPending = true
+    try {
+      // 修订流可能抬高了 draft.version；回滚 PUT 必须带新版本号
+      if (bundle.value?.draft && afterDraft.version != null) {
+        bundle.value = {
+          ...bundle.value,
+          draft: { ...bundle.value.draft, version: afterDraft.version },
+        }
+      }
+      await restoreDraftSnapshot(beforeSnapshot)
+    } catch {
+      stagedPending = false
+    }
+    if (stagedPending) {
+      const msgId = pushReviseMessage(
+        'assistant',
+        '已生成修改建议，请核对后确认应用或拒绝。未确认前不会覆盖当前草稿。',
+        'muted',
+        { proposals },
+      )
+      pendingReviseByMsgId.value[msgId] = {
+        before: beforeSnapshot,
+        after: afterSnap,
+        changed: changedKeys,
+        afterDraft,
+      }
+    } else {
+      // 回滚失败：保留服务端结果，卡片标为已应用（真实已落库）
+      bundle.value = reviseResult.bundle
+      syncFormFromBundle()
+      const applied = proposals.map((p) => ({ ...p, status: 'applied' as const }))
+      pushReviseMessage(
+        'assistant',
+        summarizeReviseChanges(text, changedKeys, beforeSnapshot, afterDraft),
+        'success',
+        { proposals: applied },
+      )
+      flashReviseHighlights(changedKeys)
+      scheduleSampleDayEstimate()
+      refreshAfterMutation()
+    }
   } catch (e) {
     if (!isAbortError(e)) {
       pushReviseMessage(
@@ -1789,6 +2017,49 @@ async function sendReviseInstruction(instruction: string) {
     reviseCopilotSending.value = false
     reviseCopilotProgress.value = ''
   }
+}
+
+async function applyReviseProposal(messageId: string) {
+  const pending = pendingReviseByMsgId.value[messageId]
+  const msg = reviseCopilotMessages.value.find((m) => m.id === messageId)
+  if (!pending || !msg?.proposals?.length) return
+  if (msg.proposals.every((p) => p.status !== 'pending')) return
+  if (composeFsFineTuning.value) {
+    ElMessage.info('请先点「完成编辑」退出手动编辑，再确认应用')
+    return
+  }
+  reviseCopilotSending.value = true
+  reviseCopilotProgress.value = '正在应用修改…'
+  try {
+    await restoreDraftSnapshot(pending.after)
+    for (const p of msg.proposals) p.status = 'applied'
+    msg.content = '已确认应用本次修改，请在中间工作区核对。'
+    msg.tone = 'success'
+    delete pendingReviseByMsgId.value[messageId]
+    flashReviseHighlights(pending.changed)
+    scheduleSampleDayEstimate()
+    refreshAfterMutation()
+    ElMessage.success('已应用 AI 修订')
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '应用失败，请重试')
+  } finally {
+    reviseCopilotSending.value = false
+    reviseCopilotProgress.value = ''
+  }
+}
+
+async function rejectReviseProposal(messageId: string) {
+  const pending = pendingReviseByMsgId.value[messageId]
+  const msg = reviseCopilotMessages.value.find((m) => m.id === messageId)
+  if (!msg?.proposals?.length) return
+  if (msg.proposals.every((p) => p.status !== 'pending')) return
+  // 进入待确认前已回滚；拒绝只需更新状态
+  for (const p of msg.proposals) p.status = 'rejected'
+  msg.content = '已拒绝本次修改，草稿保持原样。'
+  msg.tone = 'muted'
+  if (pending) delete pendingReviseByMsgId.value[messageId]
+  flashReviseHighlights([])
+  ElMessage.info('已拒绝修改建议')
 }
 const composeCanFineTune = computed(() => {
   if (!bundle.value?.draft) return false
@@ -1841,7 +2112,9 @@ const highlightByDomain = computed(() =>
 
 const composeFsPreviewRef = ref<{
   selectSection?: (name: string, opts?: { pulse?: boolean }) => Promise<void> | void
+  activeSection?: { value?: string } | string
 } | null>(null)
+const reviseCopilotRef = ref<{ focusInput?: () => void | Promise<void> } | null>(null)
 
 let editPanelPulseTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -4985,6 +5258,7 @@ async function saveDraft(opts?: { quiet?: boolean }) {
     })
     bundle.value = res.data
     syncFormFromBundle()
+    lastQuietSavedAt.value = Date.now()
     if (!opts?.quiet) ElMessage.success('草稿已保存')
     refreshAfterMutation()
   } catch (e) {
@@ -5021,6 +5295,8 @@ async function discardDraft(opts?: { versionLabel?: string }) {
     const noPublished = !bundle.value?.activeVersion
     ElMessage.success(noPublished ? '草稿已丢弃，可重新生成方案' : '草稿已丢弃')
     refreshAfterMutation()
+    emit('draft-discarded')
+    emitAgentCarePlanDraftDiscarded(peopleId.value)
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : '丢弃失败')
   } finally {
@@ -5421,34 +5697,131 @@ const composePrimaryStatus = computed(() => {
   return { kind: 'empty' as const, text: statusLabel(bundle.value?.plan?.status) }
 })
 
-/** 全屏顶栏主标题：状态交给旁侧 tag，避免「待确认」说两遍 */
+/** 全屏顶栏主标题：对齐设计稿「健康管理方案」 */
 const composeFsTitle = computed(() => {
   if (composeAutoGenerating.value) return 'AI 正在生成新方案…'
   if (!bundle.value?.draft) return '制定新方案'
-  if (composeEntryKind.value === 'fresh') return 'AI 生成方案'
-  if (composeEntryKind.value === 'adjust') return '调整方案'
-  return '编辑草稿'
+  return '健康管理方案'
 })
 
-/** 全屏顶栏标签：待审核草稿（黄）；手动编辑中显示「编辑中」；生成中用 info */
+/** 全屏顶栏标签：状态 · 版本（如 编辑中 · V10） */
 const composeModeTag = computed(() => {
+  const ver = draftSchemaLabel.value
+  const withVer = (base: string) => (ver ? `${base} · ${ver}` : base)
   if (composeAutoGenerating.value) {
-    return { kind: 'gen' as const, text: '生成中', type: 'info' as const }
+    return { kind: 'gen' as const, text: withVer('生成中'), type: 'info' as const }
   }
   if (bundle.value?.draft) {
     if (composeFsFineTuning.value) {
-      return { kind: 'draft' as const, text: '编辑中', type: 'warning' as const }
+      return { kind: 'draft' as const, text: withVer('编辑中'), type: 'warning' as const }
     }
     if (composeEntryKind.value === 'fresh') {
-      return { kind: 'draft' as const, text: '待确认', type: 'warning' as const }
+      return { kind: 'draft' as const, text: withVer('待确认'), type: 'warning' as const }
     }
     if (composeEntryKind.value === 'adjust') {
-      return { kind: 'draft' as const, text: '调整中', type: 'warning' as const }
+      return { kind: 'draft' as const, text: withVer('调整中'), type: 'warning' as const }
     }
-    return { kind: 'draft' as const, text: '编辑中', type: 'warning' as const }
+    return { kind: 'draft' as const, text: withVer('编辑中'), type: 'warning' as const }
   }
   return { kind: 'empty' as const, text: '待生成', type: 'info' as const }
 })
+
+const composeStaffName = computed(() => getStaffDisplayName() || '健管师')
+const composeStaffInitial = computed(() => composeStaffName.value.slice(0, 1))
+
+const composeCreatedAtLabel = computed(() => {
+  const raw =
+    (bundle.value?.draft as { gmtCreated?: string; createdAt?: string } | null | undefined)
+      ?.gmtCreated ||
+    (bundle.value?.draft as { gmtCreated?: string; createdAt?: string } | null | undefined)
+      ?.createdAt ||
+    ''
+  if (!raw) return ''
+  const d = new Date(raw)
+  if (Number.isNaN(d.getTime())) return String(raw)
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  return `${y}-${m}-${day} ${hh}:${mm}`
+})
+
+const composeAutoSaveLabel = computed(() => {
+  if (saving.value) return '正在保存…'
+  if (!lastQuietSavedAt.value) return '尚未自动保存'
+  const d = new Date(lastQuietSavedAt.value)
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  return `已自动保存于 ${hh}:${mm}`
+})
+
+/** 左侧目录状态：已完成绿勾 / 待核对橙标 */
+function composeNavBadge(key: string): { kind: 'ok' | 'pending' | 'none'; text?: string } {
+  if (composeNavHasConflict(key)) {
+    return { kind: 'pending', text: '待核对' }
+  }
+  if (key === 'healthGoals') {
+    const goals = editForm.phaseGoals?.items
+    const items = (Array.isArray(goals) ? goals : []) as Array<Record<string, any>>
+    const pending = items.filter((g) => {
+      const dc = g?.doctorConfirm as { required?: boolean; status?: string } | undefined
+      const needDoc =
+        !!(dc?.required && String(dc.status || '').toUpperCase() !== 'CONFIRMED') ||
+        !!g?.pendingDoctorConfirm ||
+        String(g?.uiStatus || '').toUpperCase() === 'PENDING_DOCTOR'
+      const needBase =
+        String(g?.uiStatus || '').toUpperCase() === 'NEEDS_BASELINE' ||
+        String(g?.valueStatus || '').toUpperCase() === 'NEEDS_DATA'
+      return needDoc || needBase
+    }).length
+    if (pending > 0) return { kind: 'pending', text: `待核对 ${pending}` }
+    if (items.length) return { kind: 'ok' }
+    return { kind: 'none' }
+  }
+  if (key === 'exercise') {
+    const plan = editForm.weeklyPlan
+    return Array.isArray(plan) && plan.length ? { kind: 'ok' } : { kind: 'none' }
+  }
+  if (key === 'diet') {
+    const has =
+      !!String(editForm.dietPrinciples || '').trim() ||
+      !!editForm.energyTarget ||
+      (Array.isArray(editForm.sampleDay) && editForm.sampleDay.length > 0)
+    return has ? { kind: 'ok' } : { kind: 'none' }
+  }
+  if (key === 'execution') {
+    const tasks = editForm.tasks
+    const n = Array.isArray(tasks) ? tasks.length : 0
+    if (!n) return { kind: 'none' }
+    if (composeReviewWarnCount.value > 0) {
+      return { kind: 'pending', text: `待核对 ${composeReviewWarnCount.value}` }
+    }
+    return { kind: 'ok' }
+  }
+  if (key === 'summary') {
+    return String(editForm.title || '').trim() ? { kind: 'ok' } : { kind: 'none' }
+  }
+  return { kind: 'none' }
+}
+
+const composeAsideVitalRows = computed(() => {
+  const order = ['bmi', 'bp', 'glu'] as const
+  return order
+    .map((key) => composeMetricTrendCards.value.find((c) => c.key === key))
+    .filter(Boolean)
+    .map((c) => ({
+      key: c!.key,
+      label: c!.label,
+      display: c!.display,
+      tone: c!.tone,
+    }))
+})
+
+function openComposeVital(key: string) {
+  const card = composeMetricTrendCards.value.find((c) => c.key === key)
+  if (card) openComposeMetricDetail(card)
+}
 
 const composeAbandonLabel = computed(() => {
   if (composeEntryKind.value === 'adjust') return '放弃调整'
@@ -5523,6 +5896,39 @@ const composeConflictSections = computed(() => {
   }
   return [...keys]
 })
+
+const composeCopilotDraftLabel = computed(() => {
+  const raw = String(draftSchemaLabel.value || '').trim()
+  if (!raw) return '方案草稿'
+  return raw.startsWith('草稿') ? raw : `草稿 ${raw}`
+})
+
+function onComposeNavClick(key: string) {
+  composeNavSection.value = key
+  void composeFsPreviewRef.value?.selectSection?.(key)
+}
+
+function onComposeSectionChange(section: string) {
+  if (section) composeNavSection.value = section
+}
+
+function setComposeViewMode(mode: 'workbench' | 'document') {
+  composeFsDocView.value = mode === 'document'
+  if (mode === 'document') composeFsFineTuning.value = false
+}
+
+function openPatientArchive() {
+  if (!peopleId.value) return
+  void router.push(`/workspace/patients/${peopleId.value}/archive`)
+}
+
+function composeNavHasConflict(key: string) {
+  return composeConflictSections.value.includes(key)
+}
+
+function composeNavIsAiHighlighted(key: string) {
+  return reviseAiHighlightSections.value.includes(key)
+}
 
 /** 侧栏「需关注」默认展开；条目多时可收起 */
 const asideWarnExpanded = ref(true)
@@ -5763,6 +6169,15 @@ function applyExerciseWorkspacePatch(payload: CarePlanPreviewPatch) {
 }
 
 function onComposeRequestEdit(section: string) {
+  if (section === '__ai__') {
+    if (composeFsFineTuning.value) {
+      composeFsFineTuning.value = false
+    }
+    void nextTick(() => {
+      reviseCopilotRef.value?.focusInput?.()
+    })
+    return
+  }
   if (!composeCanFineTune.value) return
   if (!composeFsFineTuning.value) {
     composeFsFineTuning.value = true
@@ -5897,6 +6312,8 @@ async function abandonAiGeneration() {
     composeFsFineTuning.value = false
     ElMessage.success(kind === 'fresh' ? '已放弃本次生成' : '已丢弃草稿')
     refreshAfterMutation()
+    emit('draft-discarded')
+    emitAgentCarePlanDraftDiscarded(peopleId.value)
     backFromCompose()
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : '放弃失败')
@@ -6120,6 +6537,14 @@ function onComposeMoreCommand(cmd: string | number) {
     void signActiveVersion()
     return
   }
+  if (c === 'compare') {
+    void openComposePrevCompare()
+    return
+  }
+  if (c === 'save-return') {
+    void saveAsNewDraft()
+    return
+  }
   if (c === 'discard') {
     if (isFullscreenCompose.value) void abandonAiGeneration()
     else void discardDraft()
@@ -6281,77 +6706,171 @@ watch(
       'care-plan--fullscreen': isFullscreenCompose,
       'care-plan--fs-preview': isFullscreenCompose && !!bundle?.draft,
       'care-plan--fs-generating': composeImmersiveGenerating,
+      'care-plan--fs-doc': isFullscreenCompose && composeFsDocView && !!bundle?.draft,
     }"
   >
-    <header v-if="isFullscreenCompose" class="compose-fs-header">
+    <header v-if="isFullscreenCompose" class="compose-fs-chrome">
       <template v-if="composeImmersiveGenerating">
-        <div class="compose-fs-header-left">
-          <button type="button" class="compose-fs-back" @click="cancelComposeAutoGenerate">
-            <el-icon :size="16"><ArrowLeft /></el-icon>
-            <span>返回</span>
-          </button>
-          <strong class="compose-fs-gen-title">
-            为 {{ patientName || '患者' }} 生成新方案
-          </strong>
-        </div>
-        <el-tag
-          class="compose-ai-thinking-tag"
-          size="default"
-          type="primary"
-          effect="light"
-          round
-        >
-          AI 正在思考中...
-        </el-tag>
-      </template>
-      <template v-else>
-        <div class="compose-fs-header-left">
-          <button type="button" class="compose-fs-back" @click="backFromCompose">
-            <el-icon :size="16"><ArrowLeft /></el-icon>
-            <span>返回</span>
-          </button>
-          <div class="compose-who">
-            <div class="compose-fs-title-row">
-              <strong class="compose-fs-page-title">{{ composeFsTitle }}</strong>
-              <el-tag
-                size="small"
-                effect="light"
-                round
-                class="compose-fs-status-tag"
-                :type="composeModeTag.type"
-              >
-                {{ composeModeTag.text }}
-              </el-tag>
-              <span class="compose-fs-header-patient">{{ patientName || '患者' }}</span>
-            </div>
+        <div class="compose-fs-topnav">
+          <div class="compose-fs-topnav-left">
+            <button type="button" class="compose-fs-back" @click="cancelComposeAutoGenerate">
+              <el-icon :size="16"><ArrowLeft /></el-icon>
+              <span>返回</span>
+            </button>
+            <nav class="compose-fs-crumbs" aria-label="面包屑">
+              <span class="compose-fs-crumb">患者管理</span>
+              <span class="compose-fs-crumb-sep" aria-hidden="true">/</span>
+              <span class="compose-fs-crumb is-current">健康管理方案</span>
+            </nav>
+          </div>
+          <div class="compose-fs-topnav-user">
+            <span class="compose-fs-user-avatar" aria-hidden="true">{{ composeStaffInitial }}</span>
+            <span class="compose-fs-user-name">{{ composeStaffName }}</span>
           </div>
         </div>
-        <div class="compose-fs-header-actions">
-          <el-button
-            v-if="bundle?.draft && bundle?.activeVersion"
-            plain
-            class="compose-fs-ghost-btn"
-            :disabled="saving || composeCompareLoading"
-            @click="openComposePrevCompare"
-          >
-            {{ composeComparePrevLabel }}
-          </el-button>
-          <template v-if="!bundle?.draft">
-            <el-button :loading="saving" type="primary" @click="runComposeAutoGenerate">
-               重新用 AI 生成
-            </el-button>
-            <el-button :loading="saving" @click="createBlank"> 新建空白方案</el-button>
-          </template>
-          <template v-else>
-            <el-button
-              plain
-              class="compose-fs-ghost-btn"
-              :disabled="saving"
-              @click="previewClientEffect"
+        <div class="compose-fs-titlebar">
+          <div class="compose-fs-header-left">
+            <strong class="compose-fs-gen-title">
+              为 {{ patientName || '患者' }} 生成新方案
+            </strong>
+            <el-tag
+              class="compose-ai-thinking-tag"
+              size="default"
+              type="primary"
+              effect="light"
+              round
             >
-              预览效果
-            </el-button>
-          </template>
+              AI 正在思考中...
+            </el-tag>
+          </div>
+        </div>
+      </template>
+      <template v-else>
+        <div class="compose-fs-topnav">
+          <div class="compose-fs-topnav-left">
+            <button type="button" class="compose-fs-back" @click="backFromCompose">
+              <el-icon :size="16"><ArrowLeft /></el-icon>
+              <span>返回</span>
+            </button>
+            <nav class="compose-fs-crumbs" aria-label="面包屑">
+              <button type="button" class="compose-fs-crumb is-link" @click="backFromCompose">
+                患者管理
+              </button>
+              <span class="compose-fs-crumb-sep" aria-hidden="true">/</span>
+              <span class="compose-fs-crumb is-current">健康管理方案</span>
+            </nav>
+          </div>
+          <div class="compose-fs-topnav-user">
+            <span class="compose-fs-user-avatar" aria-hidden="true">
+              <el-icon :size="14"><User /></el-icon>
+            </span>
+            <span class="compose-fs-user-name">{{ composeStaffName }}</span>
+            <el-icon class="compose-fs-user-caret" :size="12"><ArrowDown /></el-icon>
+          </div>
+        </div>
+        <div class="compose-fs-titlebar">
+          <div class="compose-fs-titlebar-left">
+            <div class="compose-fs-title-row">
+              <h1 class="compose-fs-page-title">{{ composeFsTitle }}</h1>
+              <span class="compose-fs-status-pill">{{ composeModeTag.text }}</span>
+            </div>
+            <p class="compose-fs-patient-line">
+              患者：{{ patientName || '—' }}
+              <template v-if="patientGenderLabel"> · {{ patientGenderLabel }}</template>
+              <template v-if="patientAgeLabel"> · {{ patientAgeLabel }}</template>
+              <template v-if="composeCreatedAtLabel">
+                <span class="compose-fs-patient-sep">|</span>
+                方案创建：{{ composeCreatedAtLabel }}
+              </template>
+            </p>
+          </div>
+          <div
+            v-if="bundle?.draft"
+            class="compose-fs-view-switch"
+            role="tablist"
+            aria-label="方案视图切换"
+          >
+            <button
+              type="button"
+              role="tab"
+              class="compose-fs-view-btn"
+              :class="{ active: !composeFsDocView }"
+              :aria-selected="!composeFsDocView"
+              @click="setComposeViewMode('workbench')"
+            >
+              工作台
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="compose-fs-view-btn"
+              :class="{ active: composeFsDocView }"
+              :aria-selected="composeFsDocView"
+              @click="setComposeViewMode('document')"
+            >
+              文档视图
+            </button>
+          </div>
+          <div class="compose-fs-header-actions">
+            <template v-if="!bundle?.draft">
+              <el-button :loading="saving" type="primary" @click="runComposeAutoGenerate">
+                重新用 AI 生成
+              </el-button>
+              <el-button :loading="saving" @click="createBlank">新建空白方案</el-button>
+            </template>
+            <template v-else>
+              <el-button
+                plain
+                class="compose-fs-ghost-btn"
+                :disabled="saving"
+                @click="previewClientEffect"
+              >
+                预览文档
+              </el-button>
+              <el-button
+                plain
+                class="compose-fs-ghost-btn"
+                :loading="saving"
+                :disabled="saving"
+                @click="saveDraft()"
+              >
+                保存草稿
+              </el-button>
+              <el-button
+                type="primary"
+                class="compose-fs-btn-publish"
+                :class="{ 'is-blocked': composePublishBlockedByWarn }"
+                :loading="saving"
+                :disabled="saving || composePublishBlockedByWarn"
+                @click="publishAiDraftDirectly"
+              >
+                审核并发布
+              </el-button>
+              <el-dropdown trigger="click" @command="onComposeMoreCommand">
+                <el-button plain class="compose-fs-ghost-btn compose-fs-more-btn" :disabled="saving">
+                  更多
+                  <el-icon class="el-icon--right"><ArrowDown /></el-icon>
+                </el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item
+                      v-if="bundle?.activeVersion"
+                      command="compare"
+                      :disabled="saving || composeCompareLoading"
+                    >
+                      {{ composeComparePrevLabel }}
+                    </el-dropdown-item>
+                    <el-dropdown-item command="save-return">
+                      保存并返回
+                    </el-dropdown-item>
+                    <el-dropdown-item command="discard" divided>
+                      {{ composeAbandonLabel }}
+                    </el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
+            </template>
+          </div>
         </div>
       </template>
     </header>
@@ -6945,8 +7464,48 @@ watch(
       :class="{
         'compose-fs-grid--split':
           isFullscreenCompose && !!bundle?.draft && !composeAutoGenerating,
+        'compose-fs-grid--doc':
+          isFullscreenCompose && composeFsDocView && !!bundle?.draft && !composeAutoGenerating,
       }"
     >
+    <nav
+      v-if="isFullscreenCompose && bundle?.draft && !composeAutoGenerating"
+      class="compose-fs-nav"
+      aria-label="方案目录"
+    >
+      <p class="compose-fs-nav-label">方案目录</p>
+      <button
+        v-for="item in COMPOSE_NAV_ITEMS"
+        :key="item.key"
+        type="button"
+        class="compose-fs-nav-btn"
+        :class="{
+          active: composeNavSection === item.key,
+          'has-conflict': composeNavHasConflict(item.key),
+          'has-ai': composeNavIsAiHighlighted(item.key),
+        }"
+        @click="onComposeNavClick(item.key)"
+      >
+        <span class="compose-fs-nav-btn-main">
+          <el-icon class="compose-fs-nav-icon" :size="16"><component :is="item.icon" /></el-icon>
+          <span class="compose-fs-nav-btn-text">{{ item.label }}</span>
+        </span>
+        <span
+          v-if="composeNavBadge(item.key).kind === 'pending'"
+          class="compose-fs-nav-badge compose-fs-nav-badge--pending"
+        >{{ composeNavBadge(item.key).text }}</span>
+        <el-icon
+          v-else-if="composeNavBadge(item.key).kind === 'ok'"
+          class="compose-fs-nav-badge compose-fs-nav-badge--ok"
+          :size="14"
+        ><CircleCheck /></el-icon>
+        <em
+          v-else-if="composeNavIsAiHighlighted(item.key)"
+          class="compose-fs-nav-dot"
+          aria-hidden="true"
+        />
+      </button>
+    </nav>
     <div class="compose-fs-main" v-loading="reviseCopilotSending" element-loading-text="AI 正在修订方案…">
     <div class="compose-fs-main-inner">
     <div v-if="composeImmersiveGenerating" class="compose-fs-generating">
@@ -7030,6 +7589,7 @@ watch(
           ref="composeFsPreviewRef"
           :data="composeFsLivePreview"
           stacked
+          external-nav
           show-staff-rationale
           :editable="composeFsFineTuning"
           :reset-key="bundle?.draft?.id || 'compose-draft-preview'"
@@ -7038,6 +7598,7 @@ watch(
           @patch="onComposePreviewPatch"
           @request-edit="onComposeRequestEdit"
           @edit-sample-meal="onComposeEditSampleMeal"
+          @section-change="onComposeSectionChange"
         />
       </div>
 
@@ -8586,38 +9147,61 @@ watch(
     </div>
 
     <aside
-      v-if="isFullscreenCompose && bundle?.draft && !composeAutoGenerating"
+      v-if="isFullscreenCompose && bundle?.draft && !composeAutoGenerating && !composeFsDocView"
       class="compose-fs-aside"
     >
-      <div class="compose-aside-scroll">
-        <section class="compose-aside-card">
-          <h4 class="compose-aside-title">患者摘要</h4>
-          <div class="compose-aside-identity">
-            <strong class="compose-aside-name">{{ patientName || '—' }}</strong>
-            <span class="compose-aside-id-sep" aria-hidden="true">·</span>
-            <span class="compose-aside-id-meta">{{ patientGenderLabel }}</span>
-            <span class="compose-aside-id-sep" aria-hidden="true">·</span>
-            <span class="compose-aside-id-meta">{{ patientAgeLabel }}</span>
-          </div>
-          <dl class="compose-aside-kv">
-            <div class="compose-aside-kv-row">
-              <dt>病种</dt>
-              <dd>
-                <div v-if="patientDiseaseTags.length" class="compose-aside-tag-list">
-                  <span
-                    v-for="tag in patientDiseaseTags"
-                    :key="tag.label"
-                    class="compose-aside-disease-tag"
-                    :data-tone="tag.tone"
-                  >{{ tag.label }}</span>
-                </div>
-                <span v-else class="compose-aside-kv-empty">—</span>
-              </dd>
+      <div class="compose-aside-stack">
+        <div class="compose-aside-context">
+          <section class="compose-aside-card compose-aside-card--patient">
+            <div class="compose-aside-card-head">
+              <h4 class="compose-aside-title">患者摘要</h4>
+              <button
+                type="button"
+                class="compose-aside-fold-action"
+                :aria-expanded="asidePatientExpanded"
+                @click="asidePatientExpanded = !asidePatientExpanded"
+              >
+                {{ asidePatientExpanded ? '收起' : '展开' }}
+              </button>
             </div>
-            <div class="compose-aside-kv-row">
-              <dt>过敏</dt>
-              <dd :class="{ 'is-alert': composeAllergyAlert }">
+            <div v-show="asidePatientExpanded" class="compose-aside-patient-body">
+              <div class="compose-aside-identity compose-aside-identity--hero">
+                <span class="compose-aside-avatar" aria-hidden="true">
+                  {{ (patientName || '患').slice(0, 1) }}
+                </span>
+                <div class="compose-aside-identity-text">
+                  <strong class="compose-aside-name">{{ patientName || '—' }}</strong>
+                  <p class="compose-aside-id-line">
+                    <span class="compose-aside-id-meta">{{ patientGenderLabel || '—' }}</span>
+                    <span class="compose-aside-id-sep" aria-hidden="true">·</span>
+                    <span class="compose-aside-id-meta">{{ patientAgeLabel || '—' }}</span>
+                  </p>
+                </div>
+              </div>
+              <div v-if="patientDiseaseTags.length" class="compose-aside-tag-list compose-aside-tag-list--focus">
+                <span
+                  v-for="tag in patientDiseaseTags"
+                  :key="tag.label"
+                  class="compose-aside-disease-tag"
+                  :data-tone="tag.tone"
+                >{{ tag.label }}</span>
+              </div>
+              <div v-if="composeAsideVitalRows.length" class="compose-aside-vitals">
+                <button
+                  v-for="row in composeAsideVitalRows"
+                  :key="row.key"
+                  type="button"
+                  class="compose-aside-vital"
+                  :data-tone="row.tone"
+                  @click="openComposeVital(row.key)"
+                >
+                  <span class="compose-aside-vital-label">{{ row.label }}</span>
+                  <strong class="compose-aside-vital-value">{{ row.display }}</strong>
+                </button>
+              </div>
+              <div v-if="composeAllergyTags.length || composeAllergyAlert" class="compose-aside-allergy-row">
                 <span v-if="composeAllergyAlert" class="compose-aside-allergy-warn" aria-hidden="true"></span>
+                <span class="compose-aside-allergy-label">过敏</span>
                 <div v-if="composeAllergyTags.length" class="compose-aside-tag-list">
                   <span
                     v-for="name in composeAllergyTags"
@@ -8625,151 +9209,169 @@ watch(
                     class="compose-aside-allergy-tag"
                   >{{ name }}</span>
                 </div>
-                <span v-else>{{ composeAllergyLabel }}</span>
-              </dd>
-            </div>
-          </dl>
-          <button
-            type="button"
-            class="compose-aside-intake-btn"
-            :disabled="intakeDetailLoading"
-            @click="openIntakeDetail"
-          >
-            查看首诊问卷 →
-          </button>
-        </section>
-
-        <section class="compose-aside-card compose-aside-card--flush compose-aside-card--metrics">
-          <div class="compose-aside-metrics-head">
-            <h4 class="compose-aside-title">核心指标趋势</h4>
-            <span class="compose-aside-hint compose-aside-hint--inline">近5日 · 点击放大</span>
-          </div>
-          <div v-loading="composeMetricsLoading" class="compose-metric-trends compose-metric-trends--row">
-            <button
-              v-for="card in composeMetricTrendCards"
-              :key="card.key"
-              type="button"
-              class="compose-metric-card compose-metric-card--tile"
-              :data-tone="card.tone"
-              @click="openComposeMetricDetail(card)"
-            >
-              <div class="compose-metric-card-head compose-metric-card-head--tile">
-                <span class="compose-metric-label">{{ card.label }}</span>
-                <div class="compose-metric-value-wrap">
-                  <strong class="compose-metric-value">{{ card.display }}</strong>
-                  <span v-if="card.latestAt" class="compose-metric-fresh" :title="`最新测量：${card.latestAt}`">
-                    {{ card.latestAt.split(/\s+/)[0] }}
-                  </span>
-                </div>
+                <span v-else class="compose-aside-kv-empty">{{ composeAllergyLabel }}</span>
               </div>
-              <MetricSparklineChart
-                spark
-                :categories="card.categories"
-                :series="card.series"
-                :unit="card.unit"
-                :precision="card.precision"
-                :normal-range="card.normalRange"
-              />
-            </button>
-          </div>
-        </section>
-
-        <section
-          v-if="composeWarnReviewCards.length"
-          class="compose-aside-card compose-aside-card--alert"
-        >
-          <button
-            type="button"
-            class="compose-aside-warn-toggle"
-            :aria-expanded="asideWarnExpanded"
-            @click="asideWarnExpanded = !asideWarnExpanded"
-          >
-            <h4 class="compose-aside-title compose-aside-title--warn">
-              需关注
-              <span class="compose-aside-count">{{ composeReviewWarnCount }}</span>
-            </h4>
-            <span class="compose-aside-warn-action">{{ asideWarnExpanded ? '收起' : '展开' }}</span>
-          </button>
-          <ul v-show="asideWarnExpanded" class="compose-aside-alerts">
-            <li
-              v-for="card in composeSidebarAlerts"
-              :key="card.code"
-              class="compose-aside-alert"
-              :class="{
-                'compose-aside-alert--done': card.visited,
-                'compose-aside-alert--dismissing': card.dismissing,
-              }"
-            >
-              <h5 class="compose-aside-alert-title">{{ card.tag }}</h5>
-              <p class="compose-aside-alert-desc">{{ card.description }}</p>
-              <p
-                v-if="card.code === 'GUIDELINE_REF_MISSING'"
-                class="compose-aside-alert-note"
+              <div v-if="composeSidebarAlerts.length" class="compose-aside-pending">
+                <p class="compose-aside-pending-title">待核对事项</p>
+                <ul class="compose-aside-pending-list">
+                  <li v-for="card in composeSidebarAlerts.slice(0, 3)" :key="card.code">
+                    {{ card.tag }}
+                  </li>
+                </ul>
+              </div>
+              <div class="compose-aside-links">
+                <button type="button" class="compose-aside-link-btn" @click="openPatientArchive">
+                  患者档案
+                </button>
+                <button
+                  type="button"
+                  class="compose-aside-link-btn"
+                  :disabled="intakeDetailLoading"
+                  @click="openIntakeDetail"
+                >
+                  首诊评估
+                </button>
+                <button
+                  type="button"
+                  class="compose-aside-link-btn"
+                  :aria-expanded="asideMetricsExpanded"
+                  @click="asideMetricsExpanded = !asideMetricsExpanded"
+                >
+                  {{ asideMetricsExpanded ? '收起趋势' : '指标趋势' }}
+                </button>
+              </div>
+              <div
+                v-show="asideMetricsExpanded"
+                v-loading="composeMetricsLoading"
+                class="compose-metric-trends compose-metric-trends--row"
               >
-                检测到未匹配到特定指南库
-              </p>
-              <div class="compose-aside-alert-ops">
                 <button
-                  v-if="card.showLocateCta"
+                  v-for="card in composeMetricTrendCards"
+                  :key="card.key"
                   type="button"
-                  class="compose-aside-alert-btn compose-aside-alert-btn--primary"
-                  @click.stop="runComposeWarnCardCta(card)"
+                  class="compose-metric-card compose-metric-card--tile"
+                  :data-tone="card.tone"
+                  @click="openComposeMetricDetail(card)"
                 >
-                  {{ asideWarnCtaLabel(card) }}
-                </button>
-                <button
-                  type="button"
-                  class="compose-aside-alert-btn compose-aside-alert-btn--muted"
-                  @click.stop="dismissComposeWarnAsPersonalized(card)"
-                >
-                  {{ card.ignoreLabel }}
+                  <div class="compose-metric-card-head compose-metric-card-head--tile">
+                    <span class="compose-metric-label">{{ card.label }}</span>
+                    <strong class="compose-metric-value">{{ card.display }}</strong>
+                  </div>
+                  <MetricSparklineChart
+                    spark
+                    :categories="card.categories"
+                    :series="card.series"
+                    :unit="card.unit"
+                    :precision="card.precision"
+                    :normal-range="card.normalRange"
+                  />
                 </button>
               </div>
-            </li>
-          </ul>
-          <p v-if="asideWarnExpanded && !composeSidebarAlerts.length" class="compose-aside-alert-empty">
-            风险项已全部核查
-          </p>
-          <div
-            v-if="asideWarnExpanded && composeSidebarAlerts.length"
-            class="compose-aside-warn-confirm-wrap"
+            </div>
+          </section>
+
+          <section
+            v-if="composeWarnReviewCards.length"
+            class="compose-aside-card compose-aside-card--alert"
           >
             <button
               type="button"
-              class="compose-aside-warn-confirm-all"
-              :class="{
-                'is-verified': composeWarnVerified,
-                'is-disabled':
-                  !composeWarnVerified &&
-                  (composeWarnHasFatalRisk || !composeWarnActionsReady),
-                'is-fatal-locked': !composeWarnVerified && composeWarnHasFatalRisk,
-              }"
-              :aria-pressed="composeWarnVerified"
-              :aria-disabled="
-                !composeWarnVerified && (composeWarnHasFatalRisk || !composeWarnActionsReady)
-                  ? 'true'
-                  : undefined
-              "
-              :disabled="saving || (!composeWarnVerified && composeWarnHasFatalRisk)"
-              @click="toggleComposeWarnVerified"
+              class="compose-aside-warn-toggle"
+              :aria-expanded="asideWarnExpanded"
+              @click="asideWarnExpanded = !asideWarnExpanded"
             >
-              <el-icon class="compose-aside-warn-confirm-icon" :size="16">
-                <CircleCheck />
-              </el-icon>
-              <span v-if="composeWarnVerified">已核对</span>
-              <span v-else-if="composeWarnHasFatalRisk">请先补采或标记过敏史</span>
-              <span v-else>确认已核对 {{ composeReviewWarnCount }} 项</span>
+              <h4 class="compose-aside-title compose-aside-title--warn">
+                需关注
+                <span class="compose-aside-count">{{ composeReviewWarnCount }}</span>
+              </h4>
+              <span class="compose-aside-warn-action">{{ asideWarnExpanded ? '收起' : '展开' }}</span>
             </button>
-          </div>
-        </section>
+            <ul v-show="asideWarnExpanded" class="compose-aside-alerts">
+              <li
+                v-for="card in composeSidebarAlerts"
+                :key="card.code"
+                class="compose-aside-alert"
+                :class="{
+                  'compose-aside-alert--done': card.visited,
+                  'compose-aside-alert--dismissing': card.dismissing,
+                }"
+              >
+                <h5 class="compose-aside-alert-title">{{ card.tag }}</h5>
+                <p class="compose-aside-alert-desc">{{ card.description }}</p>
+                <p
+                  v-if="card.code === 'GUIDELINE_REF_MISSING'"
+                  class="compose-aside-alert-note"
+                >
+                  检测到未匹配到特定指南库
+                </p>
+                <div class="compose-aside-alert-ops">
+                  <button
+                    v-if="card.showLocateCta"
+                    type="button"
+                    class="compose-aside-alert-btn compose-aside-alert-btn--primary"
+                    @click.stop="runComposeWarnCardCta(card)"
+                  >
+                    {{ asideWarnCtaLabel(card) }}
+                  </button>
+                  <button
+                    type="button"
+                    class="compose-aside-alert-btn compose-aside-alert-btn--muted"
+                    @click.stop="dismissComposeWarnAsPersonalized(card)"
+                  >
+                    {{ card.ignoreLabel }}
+                  </button>
+                </div>
+              </li>
+            </ul>
+            <p v-if="asideWarnExpanded && !composeSidebarAlerts.length" class="compose-aside-alert-empty">
+              风险项已全部核查
+            </p>
+            <div
+              v-if="asideWarnExpanded && composeSidebarAlerts.length"
+              class="compose-aside-warn-confirm-wrap"
+            >
+              <button
+                type="button"
+                class="compose-aside-warn-confirm-all"
+                :class="{
+                  'is-verified': composeWarnVerified,
+                  'is-disabled':
+                    !composeWarnVerified &&
+                    (composeWarnHasFatalRisk || !composeWarnActionsReady),
+                  'is-fatal-locked': !composeWarnVerified && composeWarnHasFatalRisk,
+                }"
+                :aria-pressed="composeWarnVerified"
+                :aria-disabled="
+                  !composeWarnVerified && (composeWarnHasFatalRisk || !composeWarnActionsReady)
+                    ? 'true'
+                    : undefined
+                "
+                :disabled="saving || (!composeWarnVerified && composeWarnHasFatalRisk)"
+                @click="toggleComposeWarnVerified"
+              >
+                <el-icon class="compose-aside-warn-confirm-icon" :size="16">
+                  <CircleCheck />
+                </el-icon>
+                <span v-if="composeWarnVerified">已核对</span>
+                <span v-else-if="composeWarnHasFatalRisk">请先补采或标记过敏史</span>
+                <span v-else>确认已核对 {{ composeReviewWarnCount }} 项</span>
+              </button>
+            </div>
+          </section>
+        </div>
 
         <section class="compose-aside-card compose-aside-card--copilot">
           <CarePlanReviseCopilotPanel
+            ref="reviseCopilotRef"
             :messages="reviseCopilotMessages"
             :sending="reviseCopilotSending"
             :progress="reviseCopilotProgress"
             :disabled="composeFsFineTuning"
+            :patient-name="patientName || ''"
+            :draft-label="composeCopilotDraftLabel"
             @send="sendReviseInstruction"
+            @apply-proposal="applyReviseProposal"
+            @reject-proposal="rejectReviseProposal"
           />
         </section>
       </div>
@@ -8893,19 +9495,10 @@ watch(
     >
       <div class="compose-fs-footer-inner">
         <div class="compose-fs-footer-left">
-          <span v-if="draftSchemaLabel" class="compose-fs-footer-meta">
-            草稿 {{ draftSchemaLabel }}
-          </span>
+          <el-icon class="compose-fs-autosave-icon" :size="14"><CircleCheck /></el-icon>
+          <span class="compose-fs-footer-meta">{{ composeAutoSaveLabel }}</span>
         </div>
         <div class="compose-fs-footer-actions">
-          <el-button
-            text
-            class="compose-fs-btn-abandon"
-            :disabled="saving"
-            @click="abandonAiGeneration"
-          >
-            {{ composeAbandonLabel }}
-          </el-button>
           <el-button
             plain
             class="compose-fs-btn-edit"
@@ -8920,16 +9513,10 @@ watch(
             class="compose-fs-btn-draft"
             :loading="saving"
             :disabled="saving"
-            @click="saveAsNewDraft"
+            @click="saveDraft()"
           >
-            保存为草稿
+            保存草稿
           </el-button>
-          <span
-            v-if="composePublishBlockedByWarn"
-            class="compose-fs-publish-hint"
-          >
-            请先核对右侧指南冲突项
-          </span>
           <el-button
             type="primary"
             class="compose-fs-btn-publish"
@@ -8938,7 +9525,7 @@ watch(
             :disabled="saving || composePublishBlockedByWarn"
             @click="publishAiDraftDirectly"
           >
-            确认并发布
+            审核并发布
           </el-button>
         </div>
       </div>
@@ -9401,19 +9988,22 @@ watch(
 
 .care-plan--fullscreen {
   /* 第一阶段：全屏方案制定工作台视觉 token */
-  --compose-bg: var(--ink-35);
-  --compose-card: var(--white);
-  --compose-border: var(--ink-200);
-  --compose-text: var(--ink-800);
-  --compose-text-secondary: var(--ink-500);
-  --compose-text-muted: var(--ink-400);
-  --compose-primary: var(--blue-600);
-  --compose-primary-hover: var(--brand-800);
-  --compose-radius: 10px;
+  --compose-bg: #f6f8fa;
+  --compose-card: #ffffff;
+  --compose-border: #c6e2ff;
+  --compose-border-soft: #e8f3ff;
+  --compose-text: #0f172a;
+  --compose-text-secondary: #475569;
+  --compose-text-muted: #94a3b8;
+  --compose-primary: #1677ff;
+  --compose-primary-hover: #0958d9;
+  --compose-radius: 12px;
   --compose-radius-btn: 8px;
-  --compose-header-h: 56px;
+  --compose-header-h: auto;
   --compose-gap: 14px;
   --compose-pad: 16px;
+  --compose-nav-w: 236px;
+  --compose-aside-w: 376px;
 
   display: flex;
   flex-direction: column;
@@ -9442,6 +10032,142 @@ watch(
   flex-direction: column;
 }
 
+.compose-fs-chrome {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  z-index: 20;
+  background: var(--compose-card, #fff);
+  border-bottom: 1px solid var(--compose-border-soft, #e8f3ff);
+}
+
+.compose-fs-topnav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 44px;
+  padding: 0 20px;
+  background: #e8f3ff;
+  border-bottom: 1px solid #d6e8ff;
+  box-sizing: border-box;
+}
+
+.compose-fs-topnav-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.compose-fs-crumbs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+  color: #64748b;
+}
+
+.compose-fs-crumb {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+}
+
+.compose-fs-crumb.is-link {
+  cursor: pointer;
+  color: #334155;
+}
+
+.compose-fs-crumb.is-link:hover {
+  color: #1677ff;
+}
+
+.compose-fs-crumb.is-current {
+  color: #0f172a;
+  font-weight: 600;
+}
+
+.compose-fs-crumb-sep {
+  color: #94a3b8;
+}
+
+.compose-fs-topnav-user {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  color: #334155;
+}
+
+.compose-fs-user-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: #fff;
+  border: 1px solid #c6e2ff;
+  color: #1677ff;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.compose-fs-user-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.compose-fs-user-caret {
+  color: #94a3b8;
+}
+
+.compose-fs-titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  min-height: 72px;
+  padding: 12px 20px 14px;
+  background: #fff;
+  box-sizing: border-box;
+}
+
+.compose-fs-titlebar-left {
+  min-width: 0;
+  flex: 1 1 280px;
+}
+
+.compose-fs-status-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: #fff7e6;
+  color: #d46b08;
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.compose-fs-patient-line {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: #64748b;
+  line-height: 1.4;
+}
+
+.compose-fs-patient-sep {
+  margin: 0 8px;
+  color: #cbd5e1;
+}
+
 .compose-fs-header {
   display: flex;
   align-items: center;
@@ -9449,7 +10175,6 @@ watch(
   gap: 16px;
   flex-wrap: nowrap;
   min-height: var(--compose-header-h, 56px);
-  height: var(--compose-header-h, 56px);
   padding: 0 20px;
   background: var(--compose-card, var(--white));
   border-bottom: 0 solid var(--compose-border, var(--ink-200));
@@ -9475,11 +10200,12 @@ watch(
 }
 
 .compose-fs-page-title {
-  font-size: 16px;
-  font-weight: 650;
-  color: var(--compose-text, var(--ink-800));
-  letter-spacing: -0.01em;
-  line-height: 1.3;
+  margin: 0;
+  font-size: 22px;
+  font-weight: 750;
+  color: var(--compose-text, #0f172a);
+  letter-spacing: -0.02em;
+  line-height: 1.25;
   white-space: nowrap;
 }
 
@@ -9585,6 +10311,8 @@ watch(
 }
 
 .care-plan--fullscreen .compose-fs-grid--split {
+  gap: 14px;
+  padding: 0 14px 0 0;
   flex-direction: row;
   align-items: stretch;
   min-height: 0;
@@ -9618,9 +10346,206 @@ watch(
 }
 
 .care-plan--fullscreen .compose-fs-grid--split .compose-fs-main {
-  flex: 1 1 71%;
-  width: 71%;
-  max-width: 71%;
+  flex: 1 1 auto;
+  width: auto;
+  max-width: none;
+  min-width: 0;
+  margin: 14px 0;
+  border-radius: 12px;
+  background: transparent;
+}
+
+/* 左侧方案模块导航 */
+.compose-fs-nav {
+  display: none;
+}
+
+.care-plan--fullscreen .compose-fs-grid--split .compose-fs-nav {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 var(--compose-nav-w, 236px);
+  width: var(--compose-nav-w, 236px);
+  max-width: var(--compose-nav-w, 236px);
+  min-width: 220px;
+  align-self: stretch;
+  min-height: 0;
+  margin: 14px 0 14px 14px;
+  padding: 14px 10px 16px;
+  box-sizing: border-box;
+  background: var(--compose-card, #fff);
+  border: 1px solid var(--compose-border, #c6e2ff);
+  border-radius: 12px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  gap: 4px;
+  box-shadow: 0 1px 2px rgba(22, 119, 255, 0.04);
+}
+
+.compose-fs-nav-label {
+  margin: 0 8px 10px;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0;
+  color: var(--compose-text, #0f172a);
+  text-transform: none;
+}
+
+.compose-fs-nav-btn-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.compose-fs-nav-icon {
+  color: #64748b;
+  flex-shrink: 0;
+}
+
+.compose-fs-nav-btn.active .compose-fs-nav-icon {
+  color: #1677ff;
+}
+
+.compose-fs-nav-badge {
+  flex-shrink: 0;
+}
+
+.compose-fs-nav-badge--pending {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: #fff7e6;
+  color: #d46b08;
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 20px;
+  font-style: normal;
+}
+
+.compose-fs-nav-badge--ok {
+  color: #52c41a;
+}
+
+.compose-fs-nav-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  margin: 0;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--compose-text-secondary, var(--ink-600));
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease;
+}
+
+.compose-fs-nav-btn:hover {
+  background: var(--brand-a06, rgba(37, 99, 235, 0.06));
+  color: var(--brand-700, var(--ink-800));
+}
+
+.compose-fs-nav-btn {
+  position: relative;
+}
+
+.compose-fs-nav-btn.active {
+  background: #e8f3ff;
+  color: #1677ff;
+  font-weight: 700;
+}
+
+.compose-fs-nav-btn.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: #1677ff;
+}
+
+.compose-fs-nav-btn-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compose-fs-nav-dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--brand-500, #2c7ef8);
+}
+
+.compose-fs-nav-dot--warn {
+  background: var(--amber-500, #f59e0b);
+}
+
+/* 顶栏：工作台 / 文档视图 */
+.compose-fs-view-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 999px;
+  background: #f0f5ff;
+  border: 1px solid #c6e2ff;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.compose-fs-view-btn {
+  min-width: 84px;
+  padding: 7px 16px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #64748b;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.compose-fs-view-btn.active {
+  background: #1677ff;
+  color: #fff;
+  box-shadow: 0 1px 2px rgba(22, 119, 255, 0.25);
+}
+
+.compose-fs-view-btn:hover:not(.active) {
+  color: var(--ink-700, #334155);
+}
+
+.care-plan--fullscreen .compose-fs-header {
+  gap: 12px;
+}
+
+.care-plan--fullscreen .compose-fs-header-left {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.care-plan--fullscreen .compose-fs-header-actions {
+  flex: 0 0 auto;
+}
+
+.care-plan--fullscreen.care-plan--fs-doc .compose-fs-grid--doc .compose-fs-main {
+  flex: 1 1 auto;
 }
 
 .compose-fs-main-inner {
@@ -9631,7 +10556,7 @@ watch(
   max-width: none;
   width: 100%;
   margin: 0;
-  padding: 16px 20px 84px;
+  padding: 12px 16px 84px;
   box-sizing: border-box;
 }
 
@@ -9785,22 +10710,68 @@ watch(
 }
 
 .care-plan--fullscreen .compose-fs-aside {
-  flex: 0 0 29%;
-  width: 29%;
-  max-width: 29%;
+  flex: 0 0 var(--compose-aside-w, 376px);
+  width: var(--compose-aside-w, 376px);
+  max-width: 440px;
+  min-width: 400px;
   align-self: stretch;
   height: auto;
   max-height: 100%;
   min-height: 0;
   position: static;
   background: var(--compose-bg, var(--ink-35));
-  border-left: 0 solid var(--compose-border, var(--ink-200));
+  border-left: 1px solid var(--compose-border, var(--ink-200));
   overflow: hidden;
   padding: 0;
   box-sizing: border-box;
 }
 
-/* 右侧整栏独立滚动：患者摘要 → 核心指标 → 需关注 → AI 助手 */
+/* 右侧：上方上下文（可折）+ 下方 AI 助手占满剩余高度 */
+.compose-aside-stack {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  padding: 12px;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.compose-aside-context {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 28%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.compose-aside-stack > .compose-aside-card,
+.compose-aside-context > .compose-aside-card {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  margin: 0;
+  box-sizing: border-box;
+  align-self: stretch;
+  flex-shrink: 0;
+  background: var(--white) !important;
+  border: 1px solid var(--ink-200) !important;
+  border-radius: 12px !important;
+  box-shadow: none !important;
+  outline: none;
+}
+
+/* 兼容旧类名（非全屏或其它引用） */
 .compose-aside-scroll {
   flex: 1 1 auto;
   min-height: 0;
@@ -9809,30 +10780,11 @@ watch(
   height: 100%;
   overflow-x: hidden;
   overflow-y: auto;
-  -webkit-overflow-scrolling: touch;
-  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
-  align-items: stretch;
-  gap: 16px; /* gap-4 */
-  padding: 16px;
+  gap: 12px;
+  padding: 12px;
   box-sizing: border-box;
-}
-
-.compose-aside-scroll > .compose-aside-card {
-  width: 100%;
-  max-width: 100%;
-  min-width: 0;
-  margin: 0;
-  box-sizing: border-box;
-  align-self: stretch;
-  flex-shrink: 0;
-  /* 统一卡片轮廓：白底 + slate-200 边框 + rounded-xl，与灰底明确分离 */
-  background: var(--white) !important;
-  border: 1px solid var(--ink-200) !important; /* slate-200 */
-  border-radius: 12px !important; /* rounded-xl */
-  box-shadow: none !important;
-  outline: none;
 }
 
 .compose-aside-card {
@@ -9849,9 +10801,9 @@ watch(
 
 .compose-aside-card--copilot {
   flex: 1 1 auto;
-  min-height: 200px;
-  max-height: 42vh;
-  padding: 0;
+  min-height: 280px;
+  max-height: none;
+  padding: 0 !important;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -9859,7 +10811,7 @@ watch(
 
 .compose-aside-card--copilot :deep(.revise-panel) {
   flex: 1 1 auto;
-  min-height: 180px;
+  min-height: 0;
   height: 100%;
   width: 100%;
   max-width: 100%;
@@ -9873,7 +10825,87 @@ watch(
 
 .compose-aside-card--copilot :deep(.revise-panel__head) {
   background: var(--white);
-  border-bottom: 0 solid var(--ink-100);
+}
+
+.compose-aside-fold {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+
+.compose-aside-fold .compose-aside-title {
+  margin: 0;
+}
+
+.compose-aside-fold-action {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--ink-500, #64748b);
+  font-weight: 500;
+}
+
+.compose-aside-patient-body {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.compose-aside-tag-list--focus {
+  margin: 0;
+}
+
+.compose-aside-allergy-row {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-600);
+}
+
+.compose-aside-allergy-label {
+  flex-shrink: 0;
+  color: var(--ink-500);
+  font-weight: 600;
+}
+
+.compose-aside-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.compose-aside-link-btn {
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--brand-200, #bfdbfe);
+  background: var(--brand-50, #eaf2ff);
+  color: var(--brand-700, #174db0);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.compose-aside-link-btn:hover:not(:disabled) {
+  background: var(--brand-100, #d6e6ff);
+}
+
+.compose-aside-link-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.compose-aside-card--patient {
+  padding: 12px 14px;
 }
 
 .compose-aside-card--flush {
@@ -10475,9 +11507,14 @@ watch(
   z-index: 40;
   width: 100%;
   box-sizing: border-box;
-  background: var(--compose-card, var(--white));
-  border-top: 0 solid var(--compose-border, var(--ink-200));
-  box-shadow: none;
+  background: #fff;
+  border-top: 1px solid #c6e2ff;
+  box-shadow: 0 -4px 12px rgba(15, 23, 42, 0.03);
+}
+
+.compose-fs-autosave-icon {
+  color: #52c41a;
+  flex-shrink: 0;
 }
 
 .compose-fs-footer-inner {
@@ -11061,32 +12098,92 @@ watch(
   line-height: 1;
 }
 
+@media (max-width: 1280px) {
+  .care-plan--fullscreen .compose-fs-grid--split .compose-fs-nav {
+    flex-basis: 180px;
+    width: 180px;
+    max-width: 180px;
+  }
+  .care-plan--fullscreen .compose-fs-aside {
+    flex-basis: 400px;
+    width: 400px;
+    min-width: 360px;
+    max-width: 420px;
+  }
+}
+
+@media (max-width: 1200px) {
+  .care-plan--fullscreen .compose-fs-grid--split .compose-fs-nav {
+    flex-basis: 168px;
+    width: 168px;
+    max-width: 168px;
+    min-width: 148px;
+  }
+  .care-plan--fullscreen .compose-fs-aside {
+    flex-basis: 360px;
+    width: 360px;
+    min-width: 320px;
+    max-width: 400px;
+  }
+}
+
 @media (max-width: 960px) {
   .compose-fs-grid--split {
     flex-direction: column;
+  }
+  .care-plan--fullscreen .compose-fs-grid--split .compose-fs-nav {
+    flex: none;
+    flex-direction: row;
+    flex-wrap: wrap;
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+    border-right: 0;
+    border-bottom: 1px solid var(--compose-border, var(--ink-200));
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+  .compose-fs-nav-label {
+    width: 100%;
+    margin-bottom: 4px;
+  }
+  .compose-fs-nav-btn {
+    width: auto;
+    flex: 0 0 auto;
   }
   .care-plan--fullscreen .compose-fs-main,
   .care-plan--fullscreen .compose-fs-aside {
     flex: none;
     width: 100%;
     max-width: none;
+    min-width: 0;
     height: auto;
     max-height: none;
   }
   .care-plan--fullscreen .compose-fs-aside {
     border-left: 0;
-    border-top: 0 solid var(--ink-200);
+    border-top: 1px solid var(--ink-200);
     overflow: visible;
+  }
+  .compose-aside-stack {
+    max-height: none;
+    overflow: visible;
+  }
+  .compose-aside-context {
+    max-height: none;
   }
   .compose-aside-scroll {
     max-height: none;
   }
   .compose-aside-card--copilot {
-    min-height: 200px;
+    min-height: 320px;
     max-height: none;
   }
   .care-plan--fullscreen .compose-fs-grid {
     overflow-y: auto;
+  }
+  .compose-fs-view-switch {
+    order: 3;
   }
 }
 
@@ -15123,4 +16220,102 @@ watch(
   border: 1px solid var(--ink-200) !important;
   background: var(--white) !important;
 }
+
+.compose-aside-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.compose-aside-identity--hero {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.compose-aside-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: #e8f3ff;
+  color: #1677ff;
+  font-size: 18px;
+  font-weight: 750;
+  flex-shrink: 0;
+}
+.compose-aside-identity-text {
+  min-width: 0;
+}
+.compose-aside-id-line {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: #64748b;
+}
+.compose-aside-vitals {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0 0 12px;
+}
+.compose-aside-vital {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid #c6e2ff;
+  background: #fafcff;
+  text-align: left;
+  cursor: pointer;
+}
+.compose-aside-vital-label {
+  font-size: 11px;
+  color: #94a3b8;
+}
+.compose-aside-vital-value {
+  font-size: 15px;
+  font-weight: 700;
+  color: #0f172a;
+  font-variant-numeric: tabular-nums;
+}
+.compose-aside-pending {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fff2f0;
+  border: 1px solid #ffccc7;
+}
+.compose-aside-pending-title {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #cf1322;
+}
+.compose-aside-pending-list {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 12px;
+  color: #a8071a;
+  line-height: 1.5;
+}
+.compose-aside-card {
+  border: 1px solid #c6e2ff !important;
+  border-radius: 12px !important;
+  background: #fff !important;
+  box-shadow: 0 1px 2px rgba(22, 119, 255, 0.04);
+}
+.compose-aside-fold-action {
+  border: 0;
+  background: transparent;
+  color: #1677ff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0;
+}
+
 </style>

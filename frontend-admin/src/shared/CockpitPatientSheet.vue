@@ -40,13 +40,20 @@ const props = defineProps<{
   intakeStartModule?: string | null
   /** 管理方案抽屉是否显示「首诊问卷」入口 */
   showIntakeDetailEntry?: boolean
+  /** 首诊问卷嵌入时的返回按钮文案 */
+  intakeBackLabel?: string
 }>()
 
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
   /** 管理报告或管理方案在抽屉内发布成功 */
   published: []
+  /** 管理报告草稿跳过/作废（会话应收掉确认发布） */
+  'report-skipped': []
+  'report-voided': []
   'care-plan-published': []
+  /** 管理方案未发布草稿已丢弃 */
+  'care-plan-draft-discarded': []
   /** 随访抽屉内要求打开首诊问卷 */
   'open-intake': [opts: IntakeSheetOpts]
   /** 首诊问卷提交成功 */
@@ -107,6 +114,7 @@ const title = computed(() => {
     <template #header>
       <div class="sheet-header">
         <span class="sheet-title">{{ title }}</span>
+        <slot name="header-actions" />
         <button
           v-if="mode === 'care-plan' && showIntakeDetailEntry"
           type="button"
@@ -132,12 +140,15 @@ const title = computed(() => {
         v-else-if="mode === 'care-plan'"
         :people-id="peopleId"
         @published="emit('care-plan-published')"
+        @draft-discarded="emit('care-plan-draft-discarded')"
         @open-intake-detail="emit('open-intake-detail')"
       />
       <PatientHealthReportView
         v-else-if="mode === 'reports'"
         :people-id="peopleId"
         @published="emit('published')"
+        @skipped="emit('report-skipped')"
+        @voided="emit('report-voided')"
       />
       <PatientObservationLayout
         v-else-if="mode === 'observations'"
@@ -150,6 +161,7 @@ const title = computed(() => {
       <PatientIntakeView
         v-else-if="mode === 'intake'"
         embedded
+        :embedded-back-label="intakeBackLabel"
         :people-id="peopleId"
         :followup-record-id="intakeFollowupRecordId"
         :purpose="intakePurpose"

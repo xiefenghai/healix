@@ -18,6 +18,7 @@ DROP TABLE IF EXISTS followup_task;
 DROP TABLE IF EXISTS alert_ticket;
 DROP TABLE IF EXISTS health_report;
 DROP TABLE IF EXISTS audit_log;
+DROP TABLE IF EXISTS media_file;
 DROP TABLE IF EXISTS agent_interaction_log;
 DROP TABLE IF EXISTS agent_message;
 DROP TABLE IF EXISTS agent_session;

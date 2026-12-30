@@ -13,13 +13,17 @@ const emit = defineEmits<{
 
 const expanded = ref(false)
 
-const openLabel = computed(() =>
-  props.preview.status === 'ACTIVE' ? '查看管理方案' : '打开编辑器精修',
-)
+const openLabel = computed(() => {
+  if (props.preview.status === 'ACTIVE') return '查看管理方案'
+  if (props.preview.status === 'DISCARDED') return '重新打开方案'
+  return '打开编辑器精修'
+})
 
-const bannerLabel = computed(() =>
-  props.preview.status === 'ACTIVE' ? '管理方案已发布' : 'AI 已生成初步方案',
-)
+const bannerLabel = computed(() => {
+  if (props.preview.status === 'ACTIVE') return '管理方案已发布'
+  if (props.preview.status === 'DISCARDED') return '草稿已丢弃'
+  return 'AI 已生成初步方案'
+})
 
 const hasDetail = computed(() => {
   const p = props.preview

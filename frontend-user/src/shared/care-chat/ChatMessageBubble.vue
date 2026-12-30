@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ChatAttachment from './ChatAttachment.vue'
+import type { MediaFile } from './media'
 import ChatHealthMetricCard from './ChatHealthMetricCard.vue'
 import type { ChatRenderKind, ChatHealthMetricPayload } from './types'
 
@@ -11,6 +13,7 @@ withDefaults(
     timeLabel?: string
     text?: string
     metric?: ChatHealthMetricPayload | null
+    media?: MediaFile | null
   }>(),
   {
     kind: 'text',
@@ -20,19 +23,22 @@ withDefaults(
     timeLabel: '',
     text: '',
     metric: null,
+    media: null,
   },
 )
 </script>
 
 <template>
-  <div class="bubble" :class="{ mine: isMine, 'has-metric': kind === 'health_metric' && !!metric }">
+  <div class="bubble" :class="{ mine: isMine, 'has-metric': kind === 'health_metric' && !!metric, 'has-media': !!media?.kind }">
     <div v-if="showMeta" class="bubble-meta">
       <span>{{ senderLabel }}</span>
       <span>{{ timeLabel }}</span>
     </div>
 
+    <ChatAttachment v-if="media?.kind" :media="media" />
+
     <!-- 健康指标卡片 -->
-    <ChatHealthMetricCard v-if="kind === 'health_metric' && metric" :payload="metric" />
+    <ChatHealthMetricCard v-else-if="kind === 'health_metric' && metric" :payload="metric" />
 
     <!-- 以下类型仅架构占位，有真实 payload 时再渲染 -->
     <div v-else-if="kind === 'image'" class="bubble-placeholder">[图片消息]</div>

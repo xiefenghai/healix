@@ -163,18 +163,6 @@
         LIMIT 1
     </select>
 
-    <select id="findLatestClosedNudge" resultType="com.healix.core.worktask.domain.WorkspaceTask">
-        SELECT <include refid="cols"/>
-        FROM workspace_task
-        WHERE org_id = #{orgId}
-          AND people_id = #{peopleId}
-          AND task_type = 'PLAN_NUDGE'
-          AND status IN ('DONE', 'CANCELLED')
-          AND is_deleted = 0
-        ORDER BY done_at DESC, id DESC
-        LIMIT 1
-    </select>
-
     <select id="listOpenByPeople" resultType="com.healix.core.worktask.domain.WorkspaceTask">
         SELECT <include refid="cols"/>
         FROM workspace_task

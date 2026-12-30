@@ -481,7 +481,7 @@ public class MedicationService {
             EntityMeta.onUpdate(row);
             medicationMapper.update(row);
         }
-        syncVerifyTask(tenantId, peopleId);
+        syncVerifyTask(tenantId, peopleId, staffId);
         return toView(row);
     }
 
@@ -547,7 +547,7 @@ public class MedicationService {
                 oldJson,
                 toRevisionJson(row));
         if (isPatientOwned(row)) {
-            syncVerifyTask(tenantId, peopleId);
+            syncVerifyTask(tenantId, peopleId, staffId);
         }
         return toView(row);
     }
@@ -569,7 +569,7 @@ public class MedicationService {
                 orgId,
                 snapshot);
         if (isPatientOwned(row)) {
-            syncVerifyTask(tenantId, peopleId);
+            syncVerifyTask(tenantId, peopleId, staffId);
         }
     }
 
@@ -683,10 +683,14 @@ public class MedicationService {
     }
 
     private void syncVerifyTask(String tenantId, String peopleId) {
+        syncVerifyTask(tenantId, peopleId, null);
+    }
+
+    private void syncVerifyTask(String tenantId, String peopleId, String staffId) {
         List<String> names = medicationMapper.listPendingVerify(tenantId, peopleId).stream()
                 .map(PeopleMedication::getDrugName)
                 .toList();
-        workspaceTaskGenerator.syncMedicationVerify(tenantId, peopleId, names);
+        workspaceTaskGenerator.syncMedicationVerify(tenantId, peopleId, names, staffId);
     }
 
     private static boolean isPatientOwned(PeopleMedication row) {

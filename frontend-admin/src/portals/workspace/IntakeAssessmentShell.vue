@@ -6,7 +6,11 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import PatientIntakeView from './PatientIntakeView.vue'
-import { getIntakeStatus, type IntakeStatusView } from '../../shared/intake'
+import {
+  getIntakeStatus,
+  stripTrailingMeasureUnit,
+  type IntakeStatusView,
+} from '../../shared/intake'
 import type { ChatExtractReview } from '../../shared/chat-extract'
 
 type Stage = 'choose' | 'import' | 'fill'
@@ -155,6 +159,29 @@ const assessTypeLabel = computed(() =>
   isSupplement.value ? '待补问卷' : '首诊健康评估',
 )
 
+/** 第 1 步：选中「加载当前患者资料」时的档案字段摘要 */
+const archiveMatchedLabels = ref<string[]>([])
+
+function fallbackArchiveLabels(): string[] {
+  const labels: string[] = []
+  if ((props.patientName || '').trim()) labels.push('姓名')
+  const meta = props.patientMeta || ''
+  if (/男|女/.test(meta)) labels.push('性别')
+  if (/\d+\s*岁/.test(meta) || /\d{4}-\d{2}-\d{2}/.test(meta)) labels.push('出生年月')
+  return labels
+}
+
+function refreshArchivePreview() {
+  const fromForm = formRef.value?.listArchivePrefillLabels?.() || []
+  archiveMatchedLabels.value = fromForm.length ? fromForm : fallbackArchiveLabels()
+}
+
+const archivePreviewText = computed(() => {
+  const labels = archiveMatchedLabels.value
+  if (!labels.length) return '将按患者档案与体检记录预填可匹配字段'
+  return `已匹配基础档案：${labels.join('、')}`
+})
+
 /** matched = 已确认，可勾选填入；conflict/need = 待确认，不可填入 */
 type ParseCompare = 'same' | 'diff' | 'new' | 'written'
 type ParseItemView = {
@@ -176,9 +203,28 @@ const editDraftSys = ref('')
 const editDraftDia = ref('')
 
 function stripUnit(text: string) {
-  return String(text || '')
-    .replace(/\s*(mmHg|mm\s*Hg|kg|cm|%|mmol\/L|次\/分)\s*$/i, '')
-    .trim()
+  return stripTrailingMeasureUnit(text)
+}
+
+/** 展示用去重：去掉末尾重复单位，并把血压两侧单位收成末尾一次 */
+function normalizeParseDisplay(text: string, kind: 'single' | 'bp' = 'single') {
+  const raw = String(text || '').trim()
+  if (!raw || raw === '未给出值') return raw
+  if (kind === 'bp') {
+    const parts = raw.split(/\s*\/\s*/)
+    if (parts.length === 2) {
+      const sys = stripUnit(parts[0] || '')
+      const dia = stripUnit(parts[1] || '')
+      if (sys && dia) return `${sys} / ${dia} mmHg`
+      if (sys) return `${sys} mmHg`
+      if (dia) return `${dia} mmHg`
+    }
+  }
+  const unitMatch = raw.match(/\b(mmHg|kg|cm|%|mmol\/L|次\/分)\b/i)
+  const unit = unitMatch?.[1] || ''
+  const num = stripTrailingMeasureUnit(raw, unit)
+  if (!num) return raw
+  return unit ? `${num} ${unit}` : num
 }
 
 function rowCompare(row: ParseRow): ParseCompare {
@@ -210,12 +256,16 @@ function buildParseItems(rows: ParseRow[]): ParseItemView[] {
       for (const member of members) used.add(member.id)
       const sysVal = stripUnit(sys?.display || sys?.archiveValue || '')
       const diaVal = stripUnit(dia?.display || dia?.archiveValue || '')
-      const display =
-        sysVal && diaVal ? `${sysVal} / ${diaVal} mmHg` : sysVal ? `${sysVal} mmHg` : diaVal ? `${diaVal} mmHg` : '未给出值'
+      const display = normalizeParseDisplay(
+        sysVal && diaVal ? `${sysVal} / ${diaVal} mmHg` : sysVal ? `${sysVal} mmHg` : diaVal ? `${diaVal} mmHg` : '未给出值',
+        'bp',
+      )
       const curSys = stripUnit(sys?.current || '')
       const curDia = stripUnit(dia?.current || '')
-      const current =
-        curSys && curDia ? `${curSys} / ${curDia} mmHg` : curSys ? `${curSys} mmHg` : curDia ? `${curDia} mmHg` : ''
+      const current = normalizeParseDisplay(
+        curSys && curDia ? `${curSys} / ${curDia} mmHg` : curSys ? `${curSys} mmHg` : curDia ? `${curDia} mmHg` : '',
+        'bp',
+      )
       const compares = members.map(rowCompare)
       const compare: ParseCompare = compares.every((item) => item === 'written')
         ? 'written'
@@ -248,8 +298,8 @@ function buildParseItems(rows: ParseRow[]): ParseItemView[] {
       moduleTitle: row.moduleTitle || '未分组',
       label: row.label,
       members: [row],
-      display: row.display,
-      current: row.current,
+      display: normalizeParseDisplay(row.display),
+      current: normalizeParseDisplay(row.current),
       alert: '',
       compare: rowCompare(row),
     })
@@ -281,16 +331,23 @@ const parseSelectedCount = computed(
     ).length,
 )
 const parseFillableCount = computed(() => parseSelectedCount.value)
-const parseWrittenCount = computed(() => parseRows.value.filter((row) => row.written).length)
+const parseSelectableItems = computed(() => parseItems.value.filter((item) => canSelectItem(item)))
+const parseAllSelected = computed(
+  () =>
+    parseSelectableItems.value.length > 0 &&
+    parseSelectableItems.value.every((item) => itemSelected(item)),
+)
 const parseIdle = computed(
   () => !parsing.value && !parseError.value && !parseRows.value.length && !parseIgnored.value.length,
 )
 
-function parseTagLabel(compare: ParseCompare) {
-  if (compare === 'written') return '已填入'
-  if (compare === 'same') return '一致'
-  if (compare === 'diff') return '有差异'
-  return '新识别'
+/** 右侧只提示来源/差异，不展示「待确认」（避免与左侧勾选歧义） */
+function parseStatusHint(item: ParseItemView): { text: string; kind: 'same' | 'diff' | 'new' | 'written' } {
+  if (item.members.every((row) => row.written)) return { text: '已填入', kind: 'written' }
+  if (item.compare === 'same') return { text: '与档案一致', kind: 'same' }
+  if (item.compare === 'diff' && item.current) return { text: `原值: ${item.current}`, kind: 'diff' }
+  if (item.compare === 'diff') return { text: '有更新', kind: 'diff' }
+  return { text: '新识别', kind: 'new' }
 }
 
 function canSelectItem(item: ParseItemView) {
@@ -422,16 +479,14 @@ function toggleParseItem(item: ParseItemView, checked: boolean) {
 }
 
 function selectAllParse() {
-  const targets = parseItems.value.filter((item) => canSelectItem(item))
+  const targets = parseSelectableItems.value
   if (!targets.length) {
     ElMessage.info('没有可勾选的解析项')
     return
   }
-  if (targets.every((item) => itemSelected(item))) {
-    ElMessage.info('已全部勾选')
-    return
-  }
-  patchParseSelection(new Set(targets.flatMap((item) => item.members.map((row) => row.id))), true)
+  const ids = new Set(targets.flatMap((item) => item.members.map((row) => row.id)))
+  // 已全选 → 取消全选；否则全部勾选
+  patchParseSelection(ids, !parseAllSelected.value)
 }
 
 function ignoreParseItem(item: ParseItemView) {
@@ -487,6 +542,9 @@ function pickSource(next: Exclude<InitSource, ''>) {
   if (next === 'history' && !historyReady.value) return
   if (next === 'patient' && !patientReady.value) return
   source.value = next
+  if (next === 'archive') {
+    void nextTick(() => refreshArchivePreview())
+  }
 }
 
 function nextFromChoose() {
@@ -630,7 +688,12 @@ async function presentParseReview(review: ChatExtractReview) {
     ...(review.items || []).map((item) => item.quote || ''),
     ...(review.ignored || []).map((item) => item.quote || ''),
   ]
-  parseRows.value = ensureBloodPressureParseRows(rows, sourceBits.join('\n'))
+  parseRows.value = ensureBloodPressureParseRows(rows, sourceBits.join('\n')).map((row) => ({
+    ...row,
+    // 解析完成即默认勾选可回填项；未真正写入前不得标 written
+    selected: !!row.archiveValue.trim() && !row.written,
+    written: false,
+  }))
   parseIgnored.value = (review.ignored || []).map((item) => ({ quote: item.quote || '', reason: item.reason || '' }))
   parseDiffOnly.value = false
   cancelEditParse()
@@ -663,28 +726,21 @@ function settleParseReview(ok: boolean, writtenIds: string[] = [], discardedIds:
         written: true,
         selected: false,
         status: 'matched' as const,
-        display: loc?.proposedText || row.display,
-        current: loc?.proposedText || row.display,
+        display: normalizeParseDisplay(loc?.proposedText || row.display),
+        current: normalizeParseDisplay(loc?.proposedText || row.display),
       }
     })
-  // 填入后仍停留在信息导入；不跳转填写阶段
-  flowStage.value = 'import'
-  if (stage.value !== 'import') stage.value = 'import'
+}
+
+function collectSelectedParseRows() {
+  return parseRows.value.filter(
+    (row) => row.selected && !row.written && !!row.archiveValue.trim(),
+  )
 }
 
 function fillSelectedParse() {
-  // 右侧批量写入：已勾选且有值、尚未填入；不离开本页
-  const rows = parseRows.value.filter(
-    (row) => row.selected && !row.written && !!row.archiveValue.trim(),
-  )
-  if (!rows.length) {
-    if (parseWrittenCount.value && !parseSelectedCount.value) {
-      ElMessage.info('已勾选项都已填入，可继续勾选其他项或进入下一步')
-      return
-    }
-    ElMessage.info('请先勾选要填入的解析项')
-    return
-  }
+  const rows = collectSelectedParseRows()
+  if (!rows.length) return 0
   for (const row of rows) row.status = 'matched'
   emit(
     'applyExtract',
@@ -695,6 +751,28 @@ function fillSelectedParse() {
       discard: false,
     })),
   )
+  return rows.length
+}
+
+/** 右下角主按钮：有勾选则先回填，再进入填写问卷 */
+async function confirmFillAndNext() {
+  fillSelectedParse()
+  await goStage('fill')
+}
+
+async function appendIgnoredToStaffNote(quote: string, idx: number) {
+  const text = String(quote || '').trim()
+  if (!text) {
+    ElMessage.info('没有可写入的原文')
+    return
+  }
+  if (!formRef.value) await nextTick()
+  const ok = formRef.value?.appendStaffNote?.(text)
+  if (ok) {
+    parseIgnored.value = parseIgnored.value.filter((_, i) => i !== idx)
+    return
+  }
+  if (!formRef.value) ElMessage.info('问卷尚未就绪，请稍后再试')
 }
 
 function onFormReady(payload: {
@@ -725,6 +803,7 @@ function onFormReady(payload: {
   }
   void nextTick(() => {
     allowStageMotion.value = true
+    if (source.value === 'archive') refreshArchivePreview()
   })
 }
 
@@ -868,6 +947,10 @@ defineExpose({
                       <small>核对客户已交卷内容</small>
                     </button>
                   </div>
+                  <div v-if="source === 'archive'" class="archive-preview">
+                    <span>{{ archivePreviewText }}</span>
+                    <em v-if="archiveMatchedLabels.length">可进入下一步预填</em>
+                  </div>
                 </div>
 
                 <div v-else key="import" class="import-body">
@@ -909,7 +992,9 @@ defineExpose({
                         <span v-if="parseMatchedCount" class="result-count">{{ parseMatchedCount }} 项已匹配</span>
                       </div>
                       <div v-if="parseItems.length" class="import-side-tools">
-                        <button type="button" class="linkish" @click="selectAllParse">全部勾选</button>
+                        <button type="button" class="linkish" @click="selectAllParse">
+                          {{ parseAllSelected ? '取消全选' : '全部勾选' }}
+                        </button>
                         <span class="dot" aria-hidden="true" />
                         <button
                           type="button"
@@ -951,108 +1036,126 @@ defineExpose({
                           <li
                             v-for="item in group.rows"
                             :key="item.key"
-                            :class="[item.compare, { alert: !!item.alert, editing: editingKey === item.key }]"
+                            :class="[
+                              item.compare,
+                              {
+                                editing: editingKey === item.key,
+                                skipped: canSelectItem(item) && !itemSelected(item),
+                                written: item.members.every((row) => row.written),
+                              },
+                            ]"
                           >
-                            <input
-                              type="checkbox"
-                              :checked="itemSelected(item)"
-                              :disabled="!canSelectItem(item)"
-                              :title="item.members.every((row) => row.written) ? '已填入问卷' : '勾选后纳入本次填入'"
-                              @change="toggleParseItem(item, ($event.target as HTMLInputElement).checked)"
-                            />
-                            <div class="parse-meta">
-                              <div class="parse-label">{{ item.label }}</div>
-                              <template v-if="editingKey === item.key">
-                                <div v-if="item.kind === 'bp'" class="parse-edit-bp">
-                                  <label>
-                                    <span>收缩压</span>
-                                    <input v-model="editDraftSys" class="parse-edit" type="text" placeholder="高压" @keydown.enter.prevent="saveEditItem(item)" />
-                                  </label>
-                                  <label>
-                                    <span>舒张压</span>
-                                    <input v-model="editDraftDia" class="parse-edit" type="text" placeholder="低压" @keydown.enter.prevent="saveEditItem(item)" />
-                                  </label>
-                                </div>
-                                <select
-                                  v-else-if="rowHasEnumOptions(item.members[0])"
-                                  v-model="editDraft"
-                                  class="parse-edit"
-                                >
-                                  <option disabled value="">请选择</option>
-                                  <option
-                                    v-for="opt in item.members[0].options || []"
-                                    :key="opt.code"
-                                    :value="opt.code"
-                                  >
-                                    {{ opt.label }}
-                                  </option>
-                                </select>
+                            <div class="parse-row-main">
+                              <label class="parse-col-label">
                                 <input
-                                  v-else
-                                  v-model="editDraft"
-                                  class="parse-edit"
-                                  type="text"
-                                  placeholder="修改识别值"
-                                  @keydown.enter.prevent="saveEditItem(item)"
+                                  type="checkbox"
+                                  :checked="itemSelected(item) || item.members.every((row) => row.written)"
+                                  :disabled="!canSelectItem(item)"
+                                  :title="item.members.every((row) => row.written) ? '已填入问卷' : '勾选后纳入本次回填'"
+                                  @change="toggleParseItem(item, ($event.target as HTMLInputElement).checked)"
                                 />
-                                <div class="parse-edit-actions">
-                                  <button type="button" class="parse-act primary" @click="saveEditItem(item)">保存</button>
-                                  <button type="button" class="parse-act" @click="cancelEditParse">取消</button>
-                                  <button type="button" class="parse-act muted" @click="ignoreParseItem(item)">忽略</button>
-                                </div>
-                              </template>
-                              <template v-else>
-                                <div class="parse-value-row">
-                                  <strong>{{ item.display }}</strong>
-                                  <em v-if="item.alert" class="parse-alert">{{ item.alert }}</em>
-                                </div>
-                                <p v-if="item.current && item.compare !== 'written'" class="parse-current">原值: {{ item.current }}</p>
-                              </template>
-                            </div>
-                            <div class="parse-trail">
-                              <em class="parse-tag" :class="item.compare">{{ parseTagLabel(item.compare) }}</em>
-                              <button
-                                v-if="!item.members.every((row) => row.written)"
-                                type="button"
-                                class="parse-edit-btn"
-                                :title="editingKey === item.key ? '编辑中' : '编辑'"
-                                @click="editingKey === item.key ? cancelEditParse() : beginEditItem(item)"
-                              >
-                                <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                                  <path d="M12.2 4.4 15.6 7.8 7.3 16.1H3.9v-3.4L12.2 4.4Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
-                                  <path d="M10.8 5.8 14.2 9.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-                                </svg>
-                              </button>
-                              <button
-                                v-else
-                                type="button"
-                                class="parse-edit-btn"
-                                title="去问卷修改"
-                                @click="goStage('fill')"
-                              >
-                                <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                                  <path d="M7 5h8v10H7" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
-                                  <path d="M5 10h8M10 7l3 3-3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-                                </svg>
-                              </button>
+                                <span>{{ item.label }}</span>
+                              </label>
+
+                              <div class="parse-col-value">
+                                <template v-if="editingKey === item.key">
+                                  <div v-if="item.kind === 'bp'" class="parse-edit-bp">
+                                    <label>
+                                      <span>收缩压</span>
+                                      <input v-model="editDraftSys" class="parse-edit" type="text" placeholder="高压" @keydown.enter.prevent="saveEditItem(item)" />
+                                    </label>
+                                    <label>
+                                      <span>舒张压</span>
+                                      <input v-model="editDraftDia" class="parse-edit" type="text" placeholder="低压" @keydown.enter.prevent="saveEditItem(item)" />
+                                    </label>
+                                  </div>
+                                  <select
+                                    v-else-if="rowHasEnumOptions(item.members[0])"
+                                    v-model="editDraft"
+                                    class="parse-edit"
+                                  >
+                                    <option disabled value="">请选择</option>
+                                    <option
+                                      v-for="opt in item.members[0].options || []"
+                                      :key="opt.code"
+                                      :value="opt.code"
+                                    >
+                                      {{ opt.label }}
+                                    </option>
+                                  </select>
+                                  <input
+                                    v-else
+                                    v-model="editDraft"
+                                    class="parse-edit"
+                                    type="text"
+                                    placeholder="修改识别值"
+                                    @keydown.enter.prevent="saveEditItem(item)"
+                                  />
+                                  <div class="parse-edit-actions">
+                                    <button type="button" class="parse-act primary" @click="saveEditItem(item)">保存</button>
+                                    <button type="button" class="parse-act" @click="cancelEditParse">取消</button>
+                                    <button type="button" class="parse-act muted" @click="ignoreParseItem(item)">忽略</button>
+                                  </div>
+                                </template>
+                                <template v-else>
+                                  <div class="parse-value-inline">
+                                    <strong :class="{ alert: !!item.alert }">{{ item.display }}</strong>
+                                    <em v-if="item.alert" class="parse-alert">{{ item.alert }}</em>
+                                  </div>
+                                </template>
+                              </div>
+
+                              <div class="parse-col-trail">
+                                <span class="parse-hint" :class="parseStatusHint(item).kind">
+                                  {{ parseStatusHint(item).text }}
+                                </span>
+                                <button
+                                  v-if="!item.members.every((row) => row.written)"
+                                  type="button"
+                                  class="parse-edit-btn"
+                                  :title="editingKey === item.key ? '编辑中' : '编辑识别值'"
+                                  @click="editingKey === item.key ? cancelEditParse() : beginEditItem(item)"
+                                >
+                                  <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                                    <path d="M12.2 4.4 15.6 7.8 7.3 16.1H3.9v-3.4L12.2 4.4Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+                                    <path d="M10.8 5.8 14.2 9.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                                  </svg>
+                                </button>
+                                <button
+                                  v-else
+                                  type="button"
+                                  class="parse-edit-btn"
+                                  title="去问卷修改"
+                                  @click="goStage('fill')"
+                                >
+                                  <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                                    <path d="M7 5h8v10H7" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+                                    <path d="M5 10h8M10 7l3 3-3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                                  </svg>
+                                </button>
+                              </div>
                             </div>
                           </li>
                         </ul>
                       </div>
 
-                      <ul v-if="parseIgnored.length && !parseDiffOnly" class="parse-ignored">
-                        <li v-for="(item, idx) in parseIgnored" :key="idx">
-                          未匹配：{{ item.quote || item.reason || '这句话没有对应题目' }}
-                        </li>
-                      </ul>
+                      <div v-if="parseIgnored.length && !parseDiffOnly" class="parse-ignored">
+                        <div v-for="(item, idx) in parseIgnored" :key="idx" class="parse-ignored-row">
+                          <span>未匹配到固定题目：{{ item.quote || item.reason || '这句话没有对应题目' }}</span>
+                          <button
+                            type="button"
+                            class="parse-ignored-btn"
+                            @click="appendIgnoredToStaffNote(item.quote || item.reason || '', idx)"
+                          >
+                            + 写入面诊补充
+                          </button>
+                        </div>
+                      </div>
                       <p v-if="parseDiffOnly && !parseVisibleItems.length" class="parse-empty-filter">当前没有差异或新识别项</p>
                     </div>
 
                     <div v-if="parseItems.length" class="parse-bar">
-                      <span>已选 {{ parseFillableCount }} 项 · 点击填入后将自动同步至对应题目</span>
-                      <button type="button" class="solid" :disabled="!parseFillableCount" @click="fillSelectedParse">
-                        确认填入问卷（{{ parseFillableCount }}）
-                      </button>
+                      已勾选 {{ parseFillableCount }} 项 · 将自动回填并定位至待补全题目
                     </div>
                   </aside>
                 </div>
@@ -1065,7 +1168,9 @@ defineExpose({
 
             <footer v-show="flowStage === 'import'" class="import-foot">
               <button type="button" class="btn outline" :disabled="stageAnimating" @click="goStage('choose')">上一步</button>
-              <button type="button" class="btn primary" :disabled="stageAnimating" @click="goStage('fill')">下一步：填写问卷 →</button>
+              <button type="button" class="btn primary" :disabled="stageAnimating" @click="confirmFillAndNext">
+                确认填入并下一步（{{ parseFillableCount }}） →
+              </button>
             </footer>
           </div>
         </Transition>
@@ -1102,38 +1207,33 @@ defineExpose({
 <style scoped>
 .assess-shell {
   position: relative;
-  display: grid;
-  place-items: center;
-  height: 100%;
-  min-height: 0;
-  padding: 28px 24px;
-  overflow: auto;
-  color: var(--ink-800);
-}
-.assess-shell.is-fill {
   display: flex;
   flex-direction: column;
-  place-items: stretch;
+  height: 100%;
+  min-height: 0;
   padding: 0;
   overflow: hidden;
+  color: var(--ink-800);
+  background: #fff;
+}
+.assess-shell.is-fill {
+  place-items: stretch;
 }
 .assess-frame {
   display: flex;
   flex-direction: column;
-  width: min(1360px, calc(100vw - 40px));
-  height: min(800px, 90vh);
-  max-height: 90vh;
-  background: rgba(255, 255, 255, 0.94);
-  border-radius: 20px;
-  box-shadow: 0 18px 50px rgba(15, 23, 42, 0.12);
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  background: #fff;
+  border-radius: 0;
+  box-shadow: none;
   overflow: hidden;
 }
 .assess-frame.is-fill {
   width: 100%;
   height: 100%;
   max-height: none;
-  border-radius: 0;
-  box-shadow: none;
 }
 .assess-head {
   display: grid;
@@ -1496,6 +1596,26 @@ defineExpose({
   font-size: 13px;
   line-height: 1.5;
 }
+.archive-preview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 20px;
+  padding: 16px;
+  border: 1px solid rgba(191, 219, 254, 0.8);
+  border-radius: 12px;
+  background: rgba(239, 246, 255, 0.5);
+  color: #475569;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.archive-preview em {
+  flex-shrink: 0;
+  font-style: normal;
+  color: #2563eb;
+  font-weight: 600;
+}
 .choose-foot {
   display: flex;
   justify-content: flex-end;
@@ -1649,8 +1769,9 @@ defineExpose({
   overflow: hidden;
 }
 .import-side {
-  background: #f7faff;
-  border-color: #e2ecf8;
+  background: #fff;
+  border-color: #e2e8f0;
+  padding: 14px 0 0;
 }
 .import-main h3 {
   margin: 0;
@@ -1748,7 +1869,8 @@ defineExpose({
   justify-content: space-between;
   gap: 10px;
   flex-shrink: 0;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
+  padding: 0 16px;
 }
 .import-side-title {
   display: flex;
@@ -1866,132 +1988,152 @@ defineExpose({
   flex: 1;
   min-height: 0;
   overflow: auto;
-  margin: 0 -4px;
-  padding: 0 4px 4px;
+  margin: 0;
+  padding: 0 0 4px;
 }
 .parse-group + .parse-group {
   margin-top: 10px;
 }
 .parse-group h4 {
   margin: 0;
-  padding: 6px 10px;
-  border-radius: 8px;
-  background: #eaf2fb;
-  color: #64748b;
+  padding: 6px 16px;
+  border-radius: 0;
+  background: rgba(248, 250, 252, 0.9);
+  color: #94a3b8;
   font-size: 12px;
-  font-weight: 650;
+  font-weight: 500;
 }
-.parse-list,
-.parse-ignored {
+.parse-list {
   margin: 0;
   padding: 0;
   list-style: none;
 }
 .parse-list li {
-  display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) auto;
-  gap: 10px;
-  align-items: center;
-  padding: 10px 8px;
+  margin: 0;
+  padding: 0;
   border: 0;
-  border-bottom: 1px solid #edf2f7;
+  border-bottom: 1px solid #f1f5f9;
   border-radius: 0;
-  background: transparent;
+  background: #fff;
+  transition: background 0.15s ease;
 }
 .parse-list li:last-child {
   border-bottom: 0;
 }
-.parse-list li.alert {
-  margin: 2px -4px;
-  padding: 10px 12px;
-  border: 0;
-  border-radius: 10px;
-  background: #fff7ed;
+.parse-list li:hover {
+  background: rgba(248, 250, 252, 0.7);
+}
+.parse-list li.skipped {
+  opacity: 0.5;
+  background: rgba(248, 250, 252, 0.5);
+}
+.parse-list li.skipped:hover {
+  background: rgba(248, 250, 252, 0.65);
 }
 .parse-list li.editing {
-  align-items: start;
+  opacity: 1;
   background: #fff;
-  border: 1px solid #dbe7f5;
-  border-radius: 10px;
-  margin: 4px 0;
-  padding: 10px;
+  box-shadow: inset 0 0 0 1px #dbe7f5;
 }
-.parse-list li input[type='checkbox'] {
+.parse-list li.written {
+  opacity: 0.72;
+}
+.parse-row-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+}
+.parse-list li.editing .parse-row-main {
+  align-items: flex-start;
+}
+.parse-col-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: 38%;
+  min-width: 0;
+  margin: 0;
+  color: #475569;
+  font-size: 13px;
+  line-height: 1.35;
+  cursor: pointer;
+}
+.parse-col-label span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.parse-col-label input[type='checkbox'] {
   width: 15px;
   height: 15px;
   margin: 0;
+  flex-shrink: 0;
   accent-color: var(--brand-500);
 }
-.parse-list li input[type='checkbox']:disabled {
+.parse-col-label input[type='checkbox']:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
-.parse-meta {
+.parse-col-value {
+  flex: 1 1 auto;
   min-width: 0;
 }
-.parse-label {
-  color: #64748b;
-  font-size: 12px;
-  line-height: 1.3;
-}
-.parse-value-row {
+.parse-value-inline {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  margin-top: 2px;
+  gap: 6px 8px;
 }
-.parse-value-row strong {
-  color: var(--ink-800);
-  font-size: 14px;
-  font-weight: 700;
+.parse-value-inline strong {
+  color: #0f172a;
+  font-size: 13px;
+  font-weight: 600;
   line-height: 1.35;
+}
+.parse-value-inline strong.alert {
+  color: #d97706;
+  font-weight: 650;
 }
 .parse-alert {
   display: inline-flex;
   align-items: center;
-  padding: 0 6px;
+  padding: 1px 6px;
   border-radius: 999px;
-  background: #ffedd5;
-  color: #c2410c;
+  background: #fff7ed;
+  color: #d97706;
   font-style: normal;
   font-size: 11px;
   font-weight: 650;
+  line-height: 1.3;
 }
-.parse-current {
-  margin: 2px 0 0;
-  color: #94a3b8;
+.parse-hint {
+  max-width: 148px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 12px;
   line-height: 1.35;
 }
-.parse-tag {
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-style: normal;
-  font-size: 11px;
-  font-weight: 650;
-  line-height: 1.4;
-  white-space: nowrap;
+.parse-hint.same {
+  color: #94a3b8;
 }
-.parse-tag.same {
-  background: #f1f5f9;
-  color: #64748b;
+.parse-hint.diff {
+  color: #d97706;
 }
-.parse-tag.diff {
-  background: #fff4e5;
-  color: #b45309;
+.parse-hint.new {
+  color: rgba(37, 99, 235, 0.8);
 }
-.parse-tag.new {
-  background: #e8f1ff;
-  color: #2563eb;
-}
-.parse-tag.written {
-  background: #e8f7ef;
+.parse-hint.written {
   color: var(--success-600);
+  font-weight: 600;
 }
-.parse-trail {
+.parse-col-trail {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
   flex-shrink: 0;
 }
@@ -2005,6 +2147,13 @@ defineExpose({
   background: transparent;
   color: #94a3b8;
   cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+.parse-list li:hover .parse-edit-btn,
+.parse-list li.editing .parse-edit-btn,
+.parse-edit-btn:focus-visible {
+  opacity: 1;
 }
 .parse-edit-btn:hover {
   background: #eef4fb;
@@ -2076,12 +2225,40 @@ defineExpose({
   box-shadow: none;
 }
 .parse-ignored {
-  margin-top: 12px;
-  color: var(--ink-500);
-  font-size: 12px;
+  display: grid;
+  gap: 8px;
+  margin: 12px 16px 12px;
 }
-.parse-ignored li {
-  padding: 4px 0;
+.parse-ignored-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  border: 1px dashed #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.parse-ignored-row span {
+  min-width: 0;
+}
+.parse-ignored-btn {
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 6px;
+  padding: 4px 8px;
+  background: transparent;
+  color: #2563eb;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.parse-ignored-btn:hover {
+  background: #eff6ff;
 }
 .parse-empty-filter {
   margin: 24px 0;
@@ -2090,33 +2267,15 @@ defineExpose({
   text-align: center;
 }
 .parse-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
   flex-shrink: 0;
-  margin-top: 10px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: white;
-  border: 1px solid #e2ecf8;
-  color: var(--ink-600);
+  margin-top: 0;
+  padding: 10px 16px;
+  border-top: 1px solid #f1f5f9;
+  border-radius: 0;
+  background: rgba(248, 250, 252, 0.8);
+  color: #64748b;
   font-size: 12px;
-}
-.parse-bar button.solid {
-  border: 0;
-  border-radius: 8px;
-  padding: 8px 14px;
-  background: var(--brand-500);
-  color: white;
-  font-size: 13px;
-  font-weight: 650;
-  cursor: pointer;
-}
-.parse-bar button.solid:disabled {
-  opacity: 0.45;
-  cursor: default;
+  line-height: 1.45;
 }
 .import-foot {
   display: flex;
@@ -2190,12 +2349,12 @@ defineExpose({
     width: 100%;
     justify-content: center;
   }
-  .parse-list li {
-    grid-template-columns: 16px minmax(0, 1fr) auto;
+  .parse-col-label {
+    width: 34%;
   }
   .assess-frame {
-    width: min(860px, calc(100vw - 24px));
-    height: min(800px, 90vh);
+    width: 100%;
+    height: 100%;
   }
   .assess-head {
     grid-template-columns: 1fr auto;

@@ -2,7 +2,7 @@
   "code": "GOALS_PREFERENCE",
   "version": 4,
   "title": "诉求与目标",
-  "script": "先锁定这次最想解决什么与管理方向；数字目标由健管师按需补。执行阻力会直接写进方案话术。",
+  "script": "这次您最想先解决什么？比如减重、血糖、血压，或者别的困扰，按您自己的想法说就行。也可以告诉我希望体重到多少、大概多久看到变化，以及平时真正做起来，最大的困难是什么。",
   "items": [
     {
       "field": "goal.primaryAppeal",
@@ -61,25 +61,6 @@
           "planEffect": "按当前身高计算，目标体重对应 BMI < 18.5，请先补身高或上调目标体重"
         }
       ]
-    },
-    {
-      "field": "goal.targetDate",
-      "label": "希望多久达到体重目标？",
-      "level": "FIRST_VISIT",
-      "showIf": {
-        "all": [
-          {
-            "field": "goal.careTracks",
-            "intersects": [
-              "WEIGHT_LOSS"
-            ]
-          },
-          {
-            "field": "goal.mode",
-            "eq": "LOSS"
-          }
-        ]
-      }
     },
     {
       "field": "goal.targetWaistCm",
@@ -152,6 +133,25 @@
         "field": "goal.careTracks",
         "intersects": [
           "HYPERTENSION"
+        ]
+      }
+    },
+    {
+      "field": "goal.targetDate",
+      "label": "希望多久达到体重目标？",
+      "level": "FIRST_VISIT",
+      "showIf": {
+        "all": [
+          {
+            "field": "goal.careTracks",
+            "intersects": [
+              "WEIGHT_LOSS"
+            ]
+          },
+          {
+            "field": "goal.mode",
+            "eq": "LOSS"
+          }
         ]
       }
     },

@@ -18,7 +18,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
 /**
- * B 端灵犀只读工具：焦点患者快照、机构优先名单，供通用对话接地气。
+ * B 端健管智能体只读工具：焦点患者快照、机构优先名单，供通用对话接地气。
  */
 @Slf4j
 @Component
@@ -307,7 +307,7 @@ public class StaffBizTools {
                 var top = teamTask != null ? teamTask : focus.getOpenTasks().get(0);
                 appendTaskCloseActions(out, peopleId, top);
                 String type = top.getTaskType();
-                if (!needTeam && ("FOLLOW_UP".equals(type) || "PLAN_NUDGE".equals(type))) {
+                if (!needTeam && "FOLLOW_UP".equals(type)) {
                     out.add(AgentAction.createFollowupTask("一键创建随访待办", peopleId, "ROUTINE"));
                 } else if ("PLAN_CREATE".equals(type) || "PLAN_REVIEW".equals(type)) {
                     if (Boolean.TRUE.equals(focus.getIntakeAwaitingStaffConfirm())
@@ -362,7 +362,7 @@ public class StaffBizTools {
     /**
      * 为 OPEN 待办挂「确认办结」或打开业务页。
      * 驾驶舱「立即处理」池内任务已归属当前健管师，不挂「领取」。
-     * PLAN_NUDGE / METRIC_ALERT / FOLLOW_UP → COMPLETE_TASK（前端打开与工作台一致的填单弹窗）。
+     * METRIC_ALERT / FOLLOW_UP → COMPLETE_TASK（前端打开与工作台一致的填单弹窗）。
      */
     private static boolean appendTaskCloseActions(
             List<AgentAction> out, String peopleId, CockpitFocusDto.OpenTaskBrief top) {
@@ -372,7 +372,7 @@ public class StaffBizTools {
         String type = top.getTaskType() == null ? "" : top.getTaskType();
         String typeLabel =
                 StringUtils.hasText(top.getTaskTypeLabel()) ? top.getTaskTypeLabel() : type;
-        if ("PLAN_NUDGE".equals(type) || "METRIC_ALERT".equals(type) || "FOLLOW_UP".equals(type)) {
+        if ("METRIC_ALERT".equals(type) || "FOLLOW_UP".equals(type)) {
             // 首诊走问卷工作台，文案用「开始首诊」而非「确认办结」
             boolean onboarding = "ONBOARDING".equalsIgnoreCase(
                     StringUtils.hasText(top.getFollowupType()) ? top.getFollowupType() : "");
@@ -409,7 +409,7 @@ public class StaffBizTools {
                     peopleId));
             return true;
         }
-        if ("ASSESSMENT_ESCALATION".equals(type) || "QUESTIONNAIRE_EXPIRED".equals(type)) {
+        if ("ASSESSMENT_ESCALATION".equals(type)) {
             Map<String, Object> ack = new LinkedHashMap<>();
             ack.put("taskId", top.getId());
             out.add(AgentAction.callApi(
@@ -420,16 +420,6 @@ public class StaffBizTools {
             if (!hasOpenSheet(out, "assessments", peopleId)) {
                 out.add(AgentAction.openSheet("查看评估", "assessments", peopleId));
             }
-            return true;
-        }
-        if ("ASSESSMENT_SUSPECTED".equals(type)) {
-            Map<String, Object> ack = new LinkedHashMap<>();
-            ack.put("taskId", top.getId());
-            out.add(AgentAction.openSheet(
-                    "去评估建档「" + typeLabel + "」" + summarySuffix(top.getSummary(), typeLabel),
-                    "assessments",
-                    peopleId));
-            out.add(AgentAction.callApi("暂不建档，办结", "ACK_TASK", peopleId, ack));
             return true;
         }
         return false;

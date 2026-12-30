@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { showConfirmDialog, showToast } from 'vant'
+import { showToast } from 'vant'
 import { api, getStaffId } from '../shared/http'
 import { formatDateTime, isOverdue } from '../shared/format'
 import { submitWithRetry } from '../shared/retry'
@@ -11,12 +11,16 @@ import {
   FOLLOWUP_METHOD_OPTIONS,
   LIFESTYLE_LEVEL_OPTIONS,
   NUDGE_CHANNEL_OPTIONS,
-  NUDGE_RESULT_OPTIONS,
   PLAN_SATISFACTION_OPTIONS,
+  buildPlanAdherencePayload,
   buildRoutineFollowupPayload,
+  emptyPlanAdherenceSection,
+  hydratePlanAdherenceSection,
+  validatePlanAdherenceSection,
   formatTaskStatus,
   validateRoutineForm,
 } from '../shared/labels'
+import PlanAdherenceFields from '../shared/PlanAdherenceFields.vue'
 
 interface TaskDetail {
   id: string
@@ -78,7 +82,6 @@ const canRelease = computed(
   () => task.value?.status === 'OPEN' && !!task.value.assigneeStaffId && isMineOpen.value,
 )
 const canAssign = computed(() => task.value?.status === 'OPEN')
-const isNudge = computed(() => task.value?.taskType === 'PLAN_NUDGE')
 const isAlert = computed(() => task.value?.taskType === 'METRIC_ALERT')
 const isFollowUp = computed(() => task.value?.taskType === 'FOLLOW_UP')
 const isExercise = computed(() => task.value?.taskType === 'EXERCISE_ALERT')
@@ -86,19 +89,9 @@ const isTeamAssign = computed(() => task.value?.taskType === 'TEAM_ASSIGN')
 const isPlanCreate = computed(() => task.value?.taskType === 'PLAN_CREATE')
 const isReportReview = computed(() => task.value?.taskType === 'REPORT_REVIEW')
 const isPlanReview = computed(() => task.value?.taskType === 'PLAN_REVIEW')
-const isSelfReport = computed(() => task.value?.taskType === 'ARCHIVE_SELF_REPORT')
 const isProfileLink = computed(() => task.value?.taskType === 'PROFILE_LINK')
 const isAssessmentEscalation = computed(() => task.value?.taskType === 'ASSESSMENT_ESCALATION')
-const isAssessmentSuspected = computed(() => task.value?.taskType === 'ASSESSMENT_SUSPECTED')
-const isQuestionnaireExpired = computed(() => task.value?.taskType === 'QUESTIONNAIRE_EXPIRED')
-const isAssessmentLoop = computed(
-  () => isAssessmentEscalation.value || isAssessmentSuspected.value || isQuestionnaireExpired.value,
-)
-const selfReportChanges = computed(() => {
-  const changes = task.value?.payload?.changes
-  if (!Array.isArray(changes)) return []
-  return changes as Array<{ label?: string; currentText?: string | null; newText?: string | null }>
-})
+const isAssessmentLoop = computed(() => isAssessmentEscalation.value)
 const assessmentAdvice = computed(() => {
   const p = task.value?.payload
   if (!p) return ''
@@ -106,15 +99,10 @@ const assessmentAdvice = computed(() => {
   if (typeof p.reason === 'string' && p.reason.trim()) return p.reason.trim()
   return ''
 })
-const assessmentDiseaseCode = computed(() => {
-  const code = task.value?.payload?.diseaseCode
-  return typeof code === 'string' ? code : ''
-})
 const canFillForm = computed(
-  () => isMineOpen.value && (isNudge.value || isAlert.value || isFollowUp.value || isExercise.value),
+  () => isMineOpen.value && (isAlert.value || isFollowUp.value || isExercise.value),
 )
 const formTitle = computed(() => {
-  if (isNudge.value) return '打卡跟进'
   if (isAlert.value) return '指标异常处理'
   if (isExercise.value) return '运动不适处理'
   if (isFollowUp.value) return task.value?.taskTypeLabel || '定期随访'
@@ -150,11 +138,7 @@ const exerciseEvents = computed<ExerciseEvent[]>(() => {
 /** EXERCISE_ALERT */
 const disposition = ref('')
 
-/** PLAN_NUDGE */
-const contactChannel = ref('PHONE')
-const contactResult = ref('REACHED')
-const informedCheckin = ref(true)
-const patientFeedback = ref('')
+const contactChannel = ref('')
 const note = ref('')
 
 /** METRIC_ALERT / FOLLOW_UP */
@@ -167,10 +151,21 @@ const lifestyleLevel = ref('FAIR')
 const planSatisfaction = ref('SATISFIED')
 const lifestyleNote = ref('')
 const unsatisfiedReason = ref('')
+const planSection = ref(emptyPlanAdherenceSection())
+const followupType = ref('')
+const isPlanAdherence = computed(() => isFollowUp.value && followupType.value === 'PLAN_ADHERENCE')
+
+function planAdherenceBody() {
+  return buildPlanAdherencePayload({
+    contactTarget: contactTarget.value,
+    followupMethod: followupMethod.value,
+    guidance: guidance.value,
+    section: planSection.value,
+  })
+}
 
 type PickerField =
   | 'contactChannel'
-  | 'contactResult'
   | 'contactTarget'
   | 'followupMethod'
   | 'lifestyleLevel'
@@ -187,9 +182,6 @@ const picker = ref<{
 const fieldSetters: Record<PickerField, (v: string) => void> = {
   contactChannel: (v) => {
     contactChannel.value = v
-  },
-  contactResult: (v) => {
-    contactResult.value = v
   },
   contactTarget: (v) => {
     contactTarget.value = v
@@ -248,11 +240,12 @@ function hydrateFromContent(content: Record<string, unknown>) {
   if (typeof content.guidance === 'string') guidance.value = content.guidance
   if (typeof content.abnormalReason === 'string') abnormalReason.value = content.abnormalReason
   if (typeof content.contactChannel === 'string') contactChannel.value = content.contactChannel
-  if (typeof content.contactResult === 'string') contactResult.value = content.contactResult
-  if (typeof content.informedCheckin === 'boolean') informedCheckin.value = content.informedCheckin
-  if (typeof content.patientFeedback === 'string') patientFeedback.value = content.patientFeedback
   if (typeof content.note === 'string') note.value = content.note
   const section = content.section as Record<string, unknown> | undefined
+  if (typeof content.followupType === 'string' && content.followupType) {
+    followupType.value = content.followupType
+  }
+  planSection.value = hydratePlanAdherenceSection(section)
   if (section) {
     if (typeof section.adherenceNote === 'string') adherenceNote.value = section.adherenceNote
     if (typeof section.lifestyleLevel === 'string') lifestyleLevel.value = section.lifestyleLevel
@@ -274,15 +267,6 @@ function buildBody(): Record<string, unknown> | null {
       note: note.value.trim() || undefined,
     }
   }
-  if (isNudge.value) {
-    return {
-      contactChannel: contactChannel.value,
-      contactResult: contactResult.value,
-      informedCheckin: contactResult.value === 'REACHED' ? informedCheckin.value : undefined,
-      patientFeedback: patientFeedback.value.trim() || undefined,
-      note: note.value.trim() || undefined,
-    }
-  }
   if (isAlert.value) {
     return {
       contactTarget: contactTarget.value,
@@ -290,6 +274,14 @@ function buildBody(): Record<string, unknown> | null {
       abnormalReason: abnormalReason.value.trim() || undefined,
       guidance: guidance.value.trim() || undefined,
     }
+  }
+  if (isPlanAdherence.value) {
+    const planErr = validatePlanAdherenceSection(planSection.value)
+    if (planErr) {
+      showToast(planErr)
+      return null
+    }
+    return planAdherenceBody()
   }
   const err = validateRoutineForm({
     contactTarget: contactTarget.value,
@@ -320,10 +312,13 @@ async function load() {
   try {
     const res = await api<{ data: TaskDetail }>(`/api/b/v1/workspace/tasks/${taskId.value}`)
     task.value = res.data
+    const payloadType = res.data.payload?.followupType
+    followupType.value = typeof payloadType === 'string' ? payloadType : ''
     const openFu = (res.data.followups || []).find((f) => f.status === 'OPEN' && f.content)
     if (openFu?.content && typeof openFu.content === 'object') {
       hydrateFromContent(openFu.content)
     }
+    if (res.data.payload?.checkinFollowup === true) followupType.value = 'PLAN_ADHERENCE'
   } catch (e) {
     showToast(e instanceof Error ? e.message : '加载失败')
   } finally {
@@ -409,15 +404,9 @@ async function saveDraft() {
         abnormalReason: abnormalReason.value.trim() || undefined,
         guidance: guidance.value.trim() || undefined,
       }
-    : isNudge.value
-      ? {
-          contactChannel: contactChannel.value,
-          contactResult: contactResult.value,
-          informedCheckin: contactResult.value === 'REACHED' ? informedCheckin.value : undefined,
-          patientFeedback: patientFeedback.value.trim() || undefined,
-          note: note.value.trim() || undefined,
-        }
-      : buildRoutineFollowupPayload({
+    : isPlanAdherence.value
+    ? planAdherenceBody()
+    : buildRoutineFollowupPayload({
           contactTarget: contactTarget.value,
           followupMethod: followupMethod.value,
           guidance: guidance.value,
@@ -500,25 +489,6 @@ async function decideLink(approve: boolean) {
   }
 }
 
-async function ackSelfReport() {
-  if (!task.value) return
-  submitting.value = true
-  try {
-    const ok = await submitWithRetry(
-      () =>
-        api(`/api/b/v1/workspace/tasks/${taskId.value}/ack`, {
-          method: 'POST',
-        }),
-      { title: '办结失败' },
-    )
-    if (!ok) return
-    showToast('已核对办结')
-    await router.replace('/tasks')
-  } finally {
-    submitting.value = false
-  }
-}
-
 async function ackAssessmentTask() {
   if (!task.value) return
   submitting.value = true
@@ -531,43 +501,11 @@ async function ackAssessmentTask() {
       { title: '办结失败' },
     )
     if (!ok) return
-    showToast(isAssessmentSuspected.value ? '已办结（暂未建档）' : '已办结')
+    showToast('已办结')
     await router.replace('/tasks')
   } finally {
     submitting.value = false
   }
-}
-
-async function createArchiveFromTask() {
-  if (!task.value?.peopleId || !assessmentDiseaseCode.value) {
-    showToast('缺少病种信息，请到评估页处理')
-    return
-  }
-  try {
-    await showConfirmDialog({
-      title: '确认建档',
-      message: '确认患者已患病并建立病种档案？建档后将切换严重等级分层，并自动关闭本任务。',
-    })
-  } catch {
-    return
-  }
-  submitting.value = true
-  try {
-    await api(
-      `/api/b/v1/patients/${task.value.peopleId}/assessments/disease-archives/${assessmentDiseaseCode.value}`,
-      { method: 'POST' },
-    )
-    showToast('已建档并办结')
-    await router.replace('/tasks')
-  } catch (e) {
-    showToast(e instanceof Error ? e.message : '建档失败')
-  } finally {
-    submitting.value = false
-  }
-}
-
-function goAdjustPlan() {
-  void router.push(`/tasks/${taskId.value}/care-plan`)
 }
 
 function goAssessments() {
@@ -639,51 +577,18 @@ onMounted(load)
         <van-button block round plain type="primary" :loading="submitting" @click="decideLink(false)">不是同一人</van-button>
       </div>
 
-      <section v-if="isSelfReport" class="hits hx-surface">
-        <h3>请核对是否调整方案</h3>
-        <p class="hx-muted self-report-lead">
-          患者在评估问卷里改了档案，系统已按患者填写更新。方案还合适就办结；要改方案先去调整，再回来办结。
-        </p>
-        <div v-for="(c, i) in selfReportChanges" :key="i" class="hit">
-          <strong>{{ c.label || '档案项' }}</strong>
-          <span>{{ c.currentText || '未填写' }} → {{ c.newText || '未填写' }}</span>
-        </div>
-        <p v-if="!selfReportChanges.length" class="hx-muted">{{ task.summary || '请到档案里核对本次更新' }}</p>
-      </section>
-
-      <div v-if="isMineOpen && isSelfReport" class="actions stack">
-        <van-button block type="primary" round :loading="submitting" @click="ackSelfReport">
-          无需调整，办结
-        </van-button>
-        <van-button block round plain type="primary" @click="goAdjustPlan">去调整方案</van-button>
-      </div>
-
       <section v-if="isAssessmentLoop" class="hits hx-surface">
         <h3>{{ task.taskTypeLabel || '评估待办' }}</h3>
         <p v-if="assessmentAdvice">{{ assessmentAdvice }}</p>
         <p v-else class="hx-muted">{{ task.summary || '请到评估页查看详情' }}</p>
-        <p v-if="isAssessmentEscalation" class="hx-muted">
+        <p class="hx-muted">
           等级已升高。跟进后办结；等级回落时系统也会自动关单。
         </p>
-        <p v-else-if="isAssessmentSuspected" class="hx-muted">
-          可确认建档关单，或暂不建档先办结。
-        </p>
-        <p v-else class="hx-muted">问卷已过期，提醒或补录后可办结。</p>
       </section>
 
       <div v-if="isMineOpen && isAssessmentLoop" class="actions stack">
-        <van-button
-          v-if="isAssessmentSuspected && assessmentDiseaseCode"
-          block
-          type="primary"
-          round
-          :loading="submitting"
-          @click="createArchiveFromTask"
-        >
-          确认建档
-        </van-button>
         <van-button block type="primary" round :loading="submitting" @click="ackAssessmentTask">
-          {{ isAssessmentSuspected ? '暂不建档，办结' : '已跟进，办结' }}
+          已跟进，办结
         </van-button>
         <van-button block round plain type="primary" @click="goAssessments">查看评估</van-button>
       </div>
@@ -725,31 +630,6 @@ onMounted(load)
           <van-field v-model="note" rows="2" autosize type="textarea" label="备注" maxlength="500" />
         </template>
 
-        <template v-else-if="isNudge">
-          <van-cell
-            title="联系渠道"
-            is-link
-            :value="optionLabel(NUDGE_CHANNEL_OPTIONS, contactChannel)"
-            @click="openPicker('contactChannel', '联系渠道', NUDGE_CHANNEL_OPTIONS)"
-          />
-          <van-cell
-            title="联系结果"
-            is-link
-            :value="optionLabel(NUDGE_RESULT_OPTIONS, contactResult)"
-            @click="openPicker('contactResult', '联系结果', NUDGE_RESULT_OPTIONS)"
-          />
-          <van-cell title="已告知打卡">
-            <template #value>
-              <van-radio-group v-model="informedCheckin" direction="horizontal">
-                <van-radio :name="true">是</van-radio>
-                <van-radio :name="false">否</van-radio>
-              </van-radio-group>
-            </template>
-          </van-cell>
-          <van-field v-model="patientFeedback" rows="2" autosize type="textarea" label="患者反馈" />
-          <van-field v-model="note" rows="2" autosize type="textarea" label="备注" />
-        </template>
-
         <template v-else-if="isAlert">
           <van-cell
             title="联系对象"
@@ -788,36 +668,39 @@ onMounted(load)
             :value="optionLabel(FOLLOWUP_METHOD_OPTIONS, followupMethod)"
             @click="openPicker('followupMethod', '随访方式', FOLLOWUP_METHOD_OPTIONS)"
           />
-          <van-field
-            v-model="adherenceNote"
-            rows="2"
-            autosize
-            type="textarea"
-            label="打卡概况"
-            required
-          />
-          <van-cell
-            title="生活习惯"
-            is-link
-            :value="optionLabel(LIFESTYLE_LEVEL_OPTIONS, lifestyleLevel)"
-            @click="openPicker('lifestyleLevel', '生活习惯', LIFESTYLE_LEVEL_OPTIONS)"
-          />
-          <van-cell
-            title="方案满意度"
-            is-link
-            :value="optionLabel(PLAN_SATISFACTION_OPTIONS, planSatisfaction)"
-            @click="openPicker('planSatisfaction', '方案满意度', PLAN_SATISFACTION_OPTIONS)"
-          />
-          <van-field
-            v-if="planSatisfaction === 'UNSATISFIED'"
-            v-model="unsatisfiedReason"
-            rows="2"
-            autosize
-            type="textarea"
-            label="不满意原因"
-            required
-          />
-          <van-field v-model="lifestyleNote" rows="2" autosize type="textarea" label="生活备注" />
+          <PlanAdherenceFields v-if="isPlanAdherence" v-model="planSection" />
+          <template v-else>
+            <van-field
+              v-model="adherenceNote"
+              rows="2"
+              autosize
+              type="textarea"
+              label="打卡概况"
+              required
+            />
+            <van-cell
+              title="生活习惯"
+              is-link
+              :value="optionLabel(LIFESTYLE_LEVEL_OPTIONS, lifestyleLevel)"
+              @click="openPicker('lifestyleLevel', '生活习惯', LIFESTYLE_LEVEL_OPTIONS)"
+            />
+            <van-cell
+              title="方案满意度"
+              is-link
+              :value="optionLabel(PLAN_SATISFACTION_OPTIONS, planSatisfaction)"
+              @click="openPicker('planSatisfaction', '方案满意度', PLAN_SATISFACTION_OPTIONS)"
+            />
+            <van-field
+              v-if="planSatisfaction === 'UNSATISFIED'"
+              v-model="unsatisfiedReason"
+              rows="2"
+              autosize
+              type="textarea"
+              label="不满意原因"
+              required
+            />
+            <van-field v-model="lifestyleNote" rows="2" autosize type="textarea" label="生活备注" />
+          </template>
           <van-field v-model="guidance" rows="2" autosize type="textarea" label="指导建议" />
         </template>
 

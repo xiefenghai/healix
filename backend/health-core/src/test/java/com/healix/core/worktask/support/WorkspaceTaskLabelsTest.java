@@ -18,6 +18,18 @@ class WorkspaceTaskLabelsTest {
     }
 
     @Test
+    void checkinFollowupLabel() {
+        assertEquals(
+                "打卡跟进",
+                WorkspaceTaskLabels.of(
+                        WorkspaceTaskType.FOLLOW_UP,
+                        "{\"followupType\":\"PLAN_ADHERENCE\",\"checkinFollowup\":true}"));
+        assertEquals(
+                "方案执行随访",
+                WorkspaceTaskLabels.of(WorkspaceTaskType.FOLLOW_UP, "{\"followupType\":\"PLAN_ADHERENCE\"}"));
+    }
+
+    @Test
     void followUpFallsBackWithoutSubtype() {
         assertEquals("定期随访", WorkspaceTaskLabels.of(WorkspaceTaskType.FOLLOW_UP, null));
         assertEquals("定期随访", WorkspaceTaskLabels.of(WorkspaceTaskType.FOLLOW_UP, "{}"));

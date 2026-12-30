@@ -99,6 +99,7 @@ public final class StaffAgentTurnContext {
         }
         try {
             AgentCapability cap = AgentCapability.valueOf(capability.trim());
+            // INTENT_CLARIFY 也算主结果，避免同轮 answerGeneralChat 覆盖澄清卡
             return cap != AgentCapability.GENERAL_CHAT;
         } catch (IllegalArgumentException e) {
             return false;

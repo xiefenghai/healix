@@ -1,17 +1,24 @@
 package com.healix.web.carechat;
 
+import com.healix.core.carechat.dto.CareChatMessageDto;
 import com.healix.core.carechat.realtime.CareChatRealtimeEvent;
 import com.healix.core.carechat.realtime.CareChatRealtimePublisher;
+import com.healix.core.carechat.service.CareChatScopeService;
+import com.healix.core.media.MediaFileDto;
 import java.io.IOException;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.BeanUtils;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -26,13 +33,18 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
  */
 @Slf4j
 @Component
+@RequiredArgsConstructor
 public class CareChatSseHub implements CareChatRealtimePublisher {
 
     private static final long TIMEOUT_MS = 30L * 60L * 1000L;
     private static final long HEARTBEAT_SEC = 15L;
 
+    private final CareChatScopeService scopeService;
+
     private final ConcurrentHashMap<String, CopyOnWriteArrayList<SseEmitter>> orgEmitters =
             new ConcurrentHashMap<>();
+    /** B 端连接对应的员工，用于按可见范围推送 */
+    private final ConcurrentHashMap<SseEmitter, String> emitterStaff = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, CopyOnWriteArrayList<SseEmitter>> accountEmitters =
             new ConcurrentHashMap<>();
     /** 全量 emitter，供单 ticker 心跳（避免每连接一个 ScheduledFuture） */
@@ -45,12 +57,12 @@ public class CareChatSseHub implements CareChatRealtimePublisher {
                 return t;
             });
 
-    public SseEmitter subscribeOrg(String tenantId, String orgId) {
-        return subscribe(orgEmitters, key(tenantId, orgId));
+    public SseEmitter subscribeOrg(String tenantId, String orgId, String staffId) {
+        return subscribe(orgEmitters, key(tenantId, orgId), staffId);
     }
 
     public SseEmitter subscribeAccount(String tenantId, String accountId) {
-        return subscribe(accountEmitters, key(tenantId, accountId));
+        return subscribe(accountEmitters, key(tenantId, accountId), null);
     }
 
     @Override
@@ -59,26 +71,47 @@ public class CareChatSseHub implements CareChatRealtimePublisher {
             return;
         }
         if (StringUtils.hasText(event.getTenantId()) && StringUtils.hasText(event.getOrgId())) {
-            fanOut(orgEmitters.get(key(event.getTenantId(), event.getOrgId())), event);
+            fanOutToStaff(orgEmitters.get(key(event.getTenantId(), event.getOrgId())), forPortal(event, "b"));
         }
         List<String> accounts = event.getPatientAccountIds();
         if (accounts != null && StringUtils.hasText(event.getTenantId())) {
+            CareChatRealtimeEvent forPatient = forPortal(event, "c");
             for (String accountId : accounts) {
                 if (!StringUtils.hasText(accountId)) {
                     continue;
                 }
-                fanOut(accountEmitters.get(key(event.getTenantId(), accountId)), event);
+                fanOut(accountEmitters.get(key(event.getTenantId(), accountId)), forPatient);
             }
         }
     }
 
-    private SseEmitter subscribe(ConcurrentHashMap<String, CopyOnWriteArrayList<SseEmitter>> map, String key) {
+    /** 本地存储的读取地址区分 B/C 端，推送前换成接收方的地址。 */
+    private static CareChatRealtimeEvent forPortal(CareChatRealtimeEvent event, String portal) {
+        CareChatMessageDto msg = event.getMessage();
+        if (msg == null || msg.getMedia() == null || !msg.getMedia().isAuthRequired()) {
+            return event;
+        }
+        MediaFileDto media = new MediaFileDto();
+        BeanUtils.copyProperties(msg.getMedia(), media);
+        media.setUrl("/api/" + portal + "/v1/media/" + media.getFileId() + "/content");
+        CareChatMessageDto copy = new CareChatMessageDto();
+        BeanUtils.copyProperties(msg, copy);
+        copy.setMedia(media);
+        return event.toBuilder().message(copy).build();
+    }
+
+    private SseEmitter subscribe(
+            ConcurrentHashMap<String, CopyOnWriteArrayList<SseEmitter>> map, String key, String staffId) {
         ensureHeartbeat();
         SseEmitter emitter = new SseEmitter(TIMEOUT_MS);
+        if (staffId != null) {
+            emitterStaff.put(emitter, staffId);
+        }
         map.computeIfAbsent(key, k -> new CopyOnWriteArrayList<>()).add(emitter);
 
         Runnable cleanup = () -> {
             emitterCleanups.remove(emitter);
+            emitterStaff.remove(emitter);
             CopyOnWriteArrayList<SseEmitter> list = map.get(key);
             if (list != null) {
                 list.remove(emitter);
@@ -128,17 +161,50 @@ public class CareChatSseHub implements CareChatRealtimePublisher {
                 TimeUnit.SECONDS);
     }
 
+    /** 只推给能看到该患者的员工，并带上各自范围内的未读合计。 */
+    private void fanOutToStaff(CopyOnWriteArrayList<SseEmitter> list, CareChatRealtimeEvent event) {
+        if (list == null || list.isEmpty()) {
+            return;
+        }
+        Set<String> staffIds = new HashSet<>();
+        for (SseEmitter emitter : list) {
+            String staffId = emitterStaff.get(emitter);
+            if (staffId != null) {
+                staffIds.add(staffId);
+            }
+        }
+        Map<String, Long> audience;
+        try {
+            audience = scopeService.audience(event, staffIds);
+        } catch (RuntimeException e) {
+            // 范围算不出来时宁可不推，前端仍有轮询兜底
+            log.warn("care-chat sse audience resolve failed orgId={}", event.getOrgId(), e);
+            return;
+        }
+        for (SseEmitter emitter : list) {
+            String staffId = emitterStaff.get(emitter);
+            Long total = staffId == null ? null : audience.get(staffId);
+            if (total != null) {
+                send(emitter, event.toBuilder().staffUnreadTotal(total).build());
+            }
+        }
+    }
+
     private void fanOut(CopyOnWriteArrayList<SseEmitter> list, CareChatRealtimeEvent event) {
         if (list == null || list.isEmpty()) {
             return;
         }
-        String name = StringUtils.hasText(event.getType()) ? event.getType() : "message";
         for (SseEmitter emitter : list) {
-            try {
-                emitter.send(SseEmitter.event().name(name).data(event, MediaType.APPLICATION_JSON));
-            } catch (Exception e) {
-                dropEmitter(emitter, e);
-            }
+            send(emitter, event);
+        }
+    }
+
+    private void send(SseEmitter emitter, CareChatRealtimeEvent event) {
+        String name = StringUtils.hasText(event.getType()) ? event.getType() : "message";
+        try {
+            emitter.send(SseEmitter.event().name(name).data(event, MediaType.APPLICATION_JSON));
+        } catch (Exception e) {
+            dropEmitter(emitter, e);
         }
     }
 

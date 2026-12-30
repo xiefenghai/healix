@@ -19,7 +19,8 @@ class AgentToolPolicyTest {
     private static List<AgentToolDefinition> definitions;
     private static List<AgentToolDefinition> withCareProbe;
 
-    private static final Set<String> ORG_TOOLS = Set.of("createArchiveDraft", "answerGeneralChat", "orgBrief");
+    private static final Set<String> ORG_TOOLS =
+            Set.of("createArchiveDraft", "answerGeneralChat", "askUserClarify", "orgBrief");
     private static final Set<String> PATIENT_NO_IMAGE = Set.of(
             "createArchiveDraft",
             "extractChatRecords",
@@ -28,6 +29,7 @@ class AgentToolPolicyTest {
             "generateReportSummary",
             "reviseReportSummary",
             "answerGeneralChat",
+            "askUserClarify",
             "patientContext",
             "orgBrief");
     private static final Set<String> OCR = Set.of("ocrLab", "ocrExam", "ocrMed", "ocrAutoClassify");

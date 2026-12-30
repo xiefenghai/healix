@@ -57,6 +57,20 @@ public class GlobalExceptionHandler {
         return ApiResult.fail(msg);
     }
 
+    /** 上传超过体积上限。 */
+    @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
+    @ResponseStatus(HttpStatus.PAYLOAD_TOO_LARGE)
+    public ApiResult<Void> handleUploadTooLarge(org.springframework.web.multipart.MaxUploadSizeExceededException ex) {
+        return ApiResult.fail(413, "文件过大，请压缩后重新上传");
+    }
+
+    @ExceptionHandler(org.springframework.web.multipart.support.MissingServletRequestPartException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public ApiResult<Void> handleMissingPart(
+            org.springframework.web.multipart.support.MissingServletRequestPartException ex) {
+        return ApiResult.fail(400, "请选择要上传的文件");
+    }
+
     /** 缺少必填 Query/Form 参数。 */
     @ExceptionHandler(MissingServletRequestParameterException.class)
     @ResponseStatus(HttpStatus.BAD_REQUEST)

@@ -13,16 +13,12 @@ export const TASK_TYPE_OPTIONS = [
   { value: 'TEAM_ASSIGN', label: '分配健管组' },
   { value: 'PLAN_CREATE', label: '制定方案' },
   { value: 'PLAN_REVIEW', label: '方案复核' },
-  { value: 'PLAN_NUDGE', label: '打卡跟进' },
   { value: 'METRIC_ALERT', label: '指标异常' },
   { value: 'EXERCISE_ALERT', label: '运动不适' },
   { value: 'FOLLOW_UP', label: '定期随访' },
   { value: 'REPORT_REVIEW', label: '报告审阅' },
   { value: 'MED_VERIFY', label: '用药核对' },
   { value: 'ASSESSMENT_ESCALATION', label: '评估升级' },
-  { value: 'ASSESSMENT_SUSPECTED', label: '疑似患病' },
-  { value: 'ARCHIVE_SELF_REPORT', label: '患者自报更新' },
-  { value: 'QUESTIONNAIRE_EXPIRED', label: '问卷未完成' },
 ] as const
 
 export const EXERCISE_DISPOSITION_OPTIONS = [
@@ -67,13 +63,6 @@ export const NUDGE_CHANNEL_OPTIONS = [
   { label: '电话', value: 'PHONE' },
   { label: '企微', value: 'WECOM' },
   { label: '当面', value: 'IN_PERSON' },
-  { label: '其他', value: 'OTHER' },
-] as const
-
-export const NUDGE_RESULT_OPTIONS = [
-  { label: '已联系到', value: 'REACHED' },
-  { label: '未接通', value: 'NO_ANSWER' },
-  { label: '拒接/拒绝', value: 'REFUSED' },
   { label: '其他', value: 'OTHER' },
 ] as const
 
@@ -168,4 +157,69 @@ export function validateRoutineForm(input: {
     return '不满意时请填写原因'
   }
   return null
+}
+
+/** 方案执行随访 / 打卡跟进：主要未完成原因 */
+export const PLAN_BLOCKER_OPTIONS = [
+  { label: '没时间', value: 'NO_TIME' },
+  { label: '忘记', value: 'FORGOT' },
+  { label: '难度大', value: 'TOO_HARD' },
+  { label: '身体不适', value: 'DISCOMFORT' },
+  { label: '缺动力', value: 'NO_MOTIVATION' },
+  { label: '环境限制', value: 'ENV_LIMIT' },
+  { label: '其他', value: 'OTHER' },
+] as const
+
+export interface PlanAdherenceSection {
+  selfRatePct: string
+  mainBlocker: string
+  blockerNote: string
+  planChange: string
+}
+
+export function emptyPlanAdherenceSection(): PlanAdherenceSection {
+  return { selfRatePct: '', mainBlocker: '', blockerNote: '', planChange: '' }
+}
+
+export function hydratePlanAdherenceSection(raw: unknown): PlanAdherenceSection {
+  const s = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const text = (v: unknown) => (typeof v === 'string' ? v : '')
+  return {
+    selfRatePct: s.selfRatePct == null ? '' : String(s.selfRatePct),
+    mainBlocker: text(s.mainBlocker),
+    blockerNote: text(s.blockerNote),
+    planChange: text(s.planChange),
+  }
+}
+
+export function validatePlanAdherenceSection(s: PlanAdherenceSection): string | null {
+  const raw = String(s.selfRatePct ?? '').trim()
+  const rate = Number(raw)
+  if (!raw || !Number.isInteger(rate) || rate < 0 || rate > 100) return '请填写 0-100 的自评执行率'
+  if (!s.mainBlocker) return '请选择主要未完成原因'
+  if (s.mainBlocker === 'OTHER' && !s.blockerNote.trim()) return '选择「其他」时请说明原因'
+  if (!s.planChange.trim()) return '请填写拟调整项'
+  return null
+}
+
+export function buildPlanAdherencePayload(input: {
+  contactTarget: string
+  followupMethod: string
+  guidance?: string
+  section: PlanAdherenceSection
+}) {
+  const s = input.section
+  const section: Record<string, unknown> = {}
+  const raw = String(s.selfRatePct ?? '').trim()
+  if (raw) section.selfRatePct = Number(raw)
+  if (s.mainBlocker) section.mainBlocker = s.mainBlocker
+  if (s.blockerNote.trim()) section.blockerNote = s.blockerNote.trim()
+  if (s.planChange.trim()) section.planChange = s.planChange.trim()
+  return {
+    followupType: 'PLAN_ADHERENCE',
+    contactTarget: input.contactTarget,
+    followupMethod: input.followupMethod,
+    guidance: input.guidance?.trim() || undefined,
+    section,
+  }
 }

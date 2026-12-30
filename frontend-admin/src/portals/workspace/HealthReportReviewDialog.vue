@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../../shared/http'
+import { emitAgentReportDraftSettled } from '../../shared/agent-events'
 import HealthReportBody from '../../shared/HealthReportBody.vue'
 import { resolveDisplayComment } from '../../shared/health-report-labels'
 import { printReport } from '../../shared/health-report-print'
@@ -44,14 +45,18 @@ const props = defineProps<{
   reportId: string | null
   /** 审阅模式：可刷新/发布/跳过；只读则仅看 */
   mode?: 'review' | 'readonly'
-  /** 灵犀对话带入的点评预填（不落库，人确认后发布） */
+  /** 健管智能体对话带入的点评预填（不落库，人确认后发布） */
   aiPrefill?: ReportAiPrefill | null
+  /** 患者 id 兜底（接口详情偶发未带 peopleId 时仍能通知驾驶舱） */
+  peopleId?: string | null
 }>()
 
 const emit = defineEmits<{
   closed: []
   changed: []
   published: []
+  /** 跳过本周期（驾驶舱应收掉确认发布气泡） */
+  skipped: []
 }>()
 
 const open = ref(false)
@@ -256,7 +261,7 @@ function applyAiPrefill(p?: ReportAiPrefill | null) {
     setExtras(p.insights || insightDraft.value, p.highlights?.length ? p.highlights : null)
     extrasDirty.value = true
   }
-  aiNote.value = p.note || '已从灵犀填入点评草稿，请核对后发布'
+  aiNote.value = p.note || '已从健管智能体填入点评草稿，请核对后发布'
 }
 
 watch(
@@ -375,6 +380,14 @@ async function publish() {
     )
     report.value = res.data
     ElMessage.success('已发布')
+    const pid = String(report.value.peopleId || props.peopleId || '').trim()
+    if (pid) {
+      emitAgentReportDraftSettled({
+        peopleId: pid,
+        reason: 'published',
+        reportId: report.value.id,
+      })
+    }
     emit('changed')
     emit('published')
     open.value = false
@@ -390,12 +403,22 @@ async function skip() {
   if (!report.value) return
   submitting.value = true
   try {
-    await api(`/api/b/v1/health-reports/${report.value.id}/skip`, {
+    const rid = report.value.id
+    const pid = String(report.value.peopleId || props.peopleId || '').trim()
+    await api(`/api/b/v1/health-reports/${rid}/skip`, {
       method: 'POST',
       body: JSON.stringify({ reason: null }),
     })
     ElMessage.success('已跳过本周期')
+    if (pid) {
+      emitAgentReportDraftSettled({
+        peopleId: pid,
+        reason: 'skipped',
+        reportId: rid,
+      })
+    }
     emit('changed')
+    emit('skipped')
     open.value = false
     emit('closed')
   } catch (e) {

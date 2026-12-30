@@ -59,6 +59,11 @@ const props = defineProps<{
   defaultCareTeamId?: string | null
   defaultCareTeamName?: string | null
   /**
+   * 父页面已经拿到的健管组（驾驶舱左栏「我的患者」）。
+   * 有值时直接渲染，避免再等一次接口时下拉只剩「暂不分组」。
+   */
+  careTeams?: Array<{ id?: string | null; name?: string | null }> | null
+  /**
    * 局部挂载点：CSS 选择器或 HTMLElement（如驾驶舱中间栏）。
    * 有值且已解析到节点时，遮罩/弹窗仅覆盖该容器；否则挂 body。
    */
@@ -132,12 +137,6 @@ watch(visible, (open) => {
   if (open) syncDialogAppendTo()
 })
 
-const IDENTITY_OPTIONS = [
-  { value: 'ID_CARD', label: '身份证' },
-  { value: 'PASSPORT', label: '护照' },
-  { value: 'OTHER', label: '其他' },
-]
-
 function emptyForm() {
   return {
     name: '',
@@ -197,7 +196,94 @@ const dialogTitle = computed(() =>
   step.value === 'assign' ? '分配健管组' : '患者建档',
 )
 
-const formHintTeam = computed(() => (props.defaultCareTeamName || '').trim())
+/** 建档表单里「暂不分组」的选项值，不对应真实健管组 */
+const POOL_TEAM_VALUE = '__POOL__'
+/** 建档表单自己的组列表，不跟分配步的 teams 混用（分配步会清空 teams） */
+const archiveTeams = ref<CareTeamListItem[]>([])
+const archiveTeamId = ref(POOL_TEAM_VALUE)
+const archiveTeamTouched = ref(false)
+const loadingArchiveTeams = ref(false)
+const archiveTeamOptions = computed<CareTeamListItem[]>(() => [
+  ...archiveTeams.value,
+  { id: POOL_TEAM_VALUE, name: '暂不分组' },
+])
+let archiveTeamLoadSeq = 0
+let applyingArchiveTeamDefault = false
+
+function normalizeArchiveTeams(
+  list: Array<{ id?: string | null; name?: string | null; careTeamId?: string | null; careTeamName?: string | null }> | null | undefined,
+) {
+  const seen = new Set<string>()
+  const out: CareTeamListItem[] = []
+  for (const item of list || []) {
+    const id = String(item?.id || item?.careTeamId || '').trim()
+    const name = String(item?.name || item?.careTeamName || '').trim()
+    if (!id || id === POOL_TEAM_VALUE || seen.has(id)) continue
+    seen.add(id)
+    out.push({ id, name: name || '未命名组' })
+  }
+  return out
+}
+
+function pickDefaultArchiveTeam(list: CareTeamListItem[]) {
+  const preset = (props.defaultCareTeamId || '').trim()
+  if (preset && list.some((t) => t.id === preset)) return preset
+  if (list[0]?.id) return list[0].id
+  return POOL_TEAM_VALUE
+}
+
+function applyArchiveTeamDefault() {
+  if (archiveTeamTouched.value) return
+  applyingArchiveTeamDefault = true
+  archiveTeamId.value = pickDefaultArchiveTeam(archiveTeams.value)
+  void nextTick(() => {
+    applyingArchiveTeamDefault = false
+  })
+}
+
+function seedArchiveTeamsFromProps() {
+  const fromProps = normalizeArchiveTeams(props.careTeams)
+  if (!fromProps.length) return
+  archiveTeams.value = fromProps
+  applyArchiveTeamDefault()
+}
+
+function onArchiveTeamUserChange() {
+  if (applyingArchiveTeamDefault) return
+  archiveTeamTouched.value = true
+}
+
+async function loadArchiveTeams() {
+  const seq = ++archiveTeamLoadSeq
+  loadingArchiveTeams.value = true
+  try {
+    const res = await api<{ data?: CareTeamListItem[] } | CareTeamListItem[]>(
+      '/api/b/v1/care-teams?assignableOnly=true',
+    )
+    if (seq !== archiveTeamLoadSeq) return
+    const raw = Array.isArray(res) ? res : res?.data
+    const list = normalizeArchiveTeams(raw)
+    if (list.length) {
+      archiveTeams.value = list
+      applyArchiveTeamDefault()
+    } else if (!archiveTeams.value.length) {
+      archiveTeamId.value = POOL_TEAM_VALUE
+    }
+  } catch (e) {
+    if (seq !== archiveTeamLoadSeq) return
+    if (!archiveTeams.value.length) {
+      archiveTeamId.value = POOL_TEAM_VALUE
+      ElMessage.error(e instanceof Error ? e.message : '加载健管组失败')
+    }
+  } finally {
+    if (seq === archiveTeamLoadSeq) loadingArchiveTeams.value = false
+  }
+}
+
+function setGender(value: 'MALE' | 'FEMALE') {
+  if (archiveParsed.value || submitting.value) return
+  form.value.gender = value
+}
 
 async function joinCareTeam(peopleId: string, careTeamId: string): Promise<boolean> {
   try {
@@ -618,6 +704,9 @@ function applyPreset() {
   birthdayEstimated.value = false
   duplicates.value = []
   duplicateVisible.value = false
+  archiveTeamTouched.value = false
+  seedArchiveTeamsFromProps()
+  if (!archiveTeams.value.length) archiveTeamId.value = POOL_TEAM_VALUE
   resetAssignState()
   nextTick(() => formRef.value?.clearValidate())
 }
@@ -628,11 +717,21 @@ watch(
     if (open) {
       applyPreset()
       emit('phase', 'form')
+      void loadArchiveTeams()
       if (birthdayInputMode.value === 'date') bindBirthdayNativeInput()
     } else {
       unbindBirthdayNativeInput()
     }
   },
+)
+
+watch(
+  () => props.careTeams,
+  () => {
+    if (!props.modelValue) return
+    seedArchiveTeamsFromProps()
+  },
+  { deep: true },
 )
 
 watch(step, (s) => {
@@ -831,23 +930,6 @@ async function loadTeamsForAssign() {
   }
 }
 
-async function tryAutoJoinSingleTeam(peopleId: string): Promise<string | null> {
-  try {
-    const res = await api<{ data: CareTeamListItem[] }>(
-      '/api/b/v1/care-teams?assignableOnly=true',
-    )
-    const list = res.data || []
-    if (list.length !== 1 || !list[0]?.id) return null
-    await api(`/api/b/v1/patients/${peopleId}/care-team`, {
-      method: 'PUT',
-      body: JSON.stringify({ careTeamId: list[0].id }),
-    })
-    return list[0].id
-  } catch {
-    return null
-  }
-}
-
 function matchesTeamQuery(t: CareTeamListItem, query: string) {
   const q = query.trim().toLowerCase()
   if (!q) return true
@@ -996,30 +1078,27 @@ async function createArchive(
     if (birthdayEstimated.value) markBirthdayEstimated(peopleId)
     createdPeopleId.value = peopleId
     createdDisplayName.value = displayName
-    // 从指定组「+」进入：直接入该组
-    const presetTeamId = (props.defaultCareTeamId || '').trim()
-    if (presetTeamId) {
-      const ok = await joinCareTeam(peopleId, presetTeamId)
+    const chosenTeamId =
+      archiveTeamId.value && archiveTeamId.value !== POOL_TEAM_VALUE
+        ? archiveTeamId.value.trim()
+        : ''
+    if (chosenTeamId) {
+      const ok = await joinCareTeam(peopleId, chosenTeamId)
       if (ok) {
-        ElMessage.success(
-          props.defaultCareTeamName?.trim()
-            ? `已加入「${props.defaultCareTeamName.trim()}」`
-            : '已分配健管组',
-        )
-        emitCreatedAndClose(true, presetTeamId)
+        const teamName =
+          archiveTeams.value.find((t) => t.id === chosenTeamId)?.name?.trim() ||
+          (chosenTeamId === (props.defaultCareTeamId || '').trim()
+            ? (props.defaultCareTeamName || '').trim()
+            : '')
+        ElMessage.success(teamName ? `已加入「${teamName}」` : '已分配健管组')
+        emitCreatedAndClose(true, chosenTeamId)
         return
       }
       ElMessage.warning('建档成功，但自动入组失败，请手动分配')
       await enterAssignStep(peopleId, displayName)
       return
     }
-    // 仅 1 个健管组时自动入组，跳过分配步
-    const autoTeamId = await tryAutoJoinSingleTeam(peopleId)
-    if (autoTeamId) {
-      emitCreatedAndClose(true, autoTeamId)
-      return
-    }
-    await enterAssignStep(peopleId, displayName)
+    emitCreatedAndClose(false)
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : '建档失败')
   } finally {
@@ -1069,8 +1148,7 @@ async function saveOptionalHeight(peopleId: string, raw: string) {
 <template>
   <el-dialog
     v-model="visible"
-    :title="dialogTitle"
-    width="560px"
+    width="520px"
     align-center
     destroy-on-close
     :append-to="dialogAppendTo"
@@ -1080,16 +1158,24 @@ async function saveOptionalHeight(peopleId: string, raw: string) {
     :modal-class="dialogModalClass"
     :close-on-click-modal="true"
     :before-close="beforeClose"
+    :show-close="false"
   >
+    <template #header="{ titleId }">
+      <div class="dialog-head">
+        <img class="dialog-mark" src="/images/care-teams/kpi-icon-patients.png" alt="" />
+        <div class="dialog-head-copy">
+          <h2 :id="titleId" class="dialog-title">{{ dialogTitle }}</h2>
+          <p v-if="step === 'form'" class="dialog-sub">填写基础信息以建立患者健康档案</p>
+        </div>
+        <button type="button" class="dialog-close" aria-label="关闭此对话框" @click="requestClose">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" />
+          </svg>
+        </button>
+      </div>
+    </template>
     <div class="dialog-body">
       <template v-if="step === 'form'">
-        <div class="form-hint">
-          <p class="form-hint-main">请填写必填信息完成建档。</p>
-          <p v-if="formHintTeam" class="form-hint-team">
-            创建后将自动加入组：
-            <span class="form-hint-team-tag">{{ formHintTeam }}</span>
-          </p>
-        </div>
         <el-form
           ref="formRef"
           :model="form"
@@ -1107,12 +1193,37 @@ async function saveOptionalHeight(peopleId: string, raw: string) {
               placeholder="请输入姓名"
             />
           </el-form-item>
-          <div class="pair-row">
+          <div
+            class="pair-row"
+            :class="{
+              'has-note':
+                (birthdayInputMode === 'age' && (!!ageError || !!estimatedBirthdayPreview)) ||
+                (birthdayInputMode === 'date' && birthdayEstimated && !!form.birthday),
+            }"
+          >
             <el-form-item label="性别" prop="gender" required class="field-gender">
-              <el-select v-model="form.gender" :disabled="!!archiveParsed" style="width: 100%">
-                <el-option label="男" value="MALE" />
-                <el-option label="女" value="FEMALE" />
-              </el-select>
+              <div class="gender-seg" role="radiogroup" aria-label="性别">
+                <button
+                  type="button"
+                  class="gender-seg-btn"
+                  :class="{ on: form.gender === 'MALE' }"
+                  :disabled="!!archiveParsed || submitting"
+                  :aria-pressed="form.gender === 'MALE'"
+                  @click="setGender('MALE')"
+                >
+                  男
+                </button>
+                <button
+                  type="button"
+                  class="gender-seg-btn"
+                  :class="{ on: form.gender === 'FEMALE' }"
+                  :disabled="!!archiveParsed || submitting"
+                  :aria-pressed="form.gender === 'FEMALE'"
+                  @click="setGender('FEMALE')"
+                >
+                  女
+                </button>
+              </div>
             </el-form-item>
             <el-form-item prop="birthday" required class="field-birthday">
               <template #label>
@@ -1135,7 +1246,7 @@ async function saveOptionalHeight(peopleId: string, raw: string) {
                   v-model="form.birthday"
                   type="date"
                   value-format="YYYY-MM-DD"
-                  placeholder="选择或输入日期"
+                  placeholder="如 19900101"
                   :editable="true"
                   :disabled="!!archiveParsed"
                   :disabled-date="disabledBirthdayDate"
@@ -1197,68 +1308,64 @@ async function saveOptionalHeight(peopleId: string, raw: string) {
                 class="age-preview"
               >
                 <el-tag size="small" effect="plain" class="birthday-est-tag">估算</el-tag>
-                <span class="birthday-est-hint">由年龄推算，建议补录证件后核对</span>
-              </p>
-              <p v-else-if="birthdayInputMode === 'date'" class="birthday-kb-hint">
-                支持键盘输入(如19900101)
+                <span class="birthday-est-hint">由年龄推算，建议后续核对</span>
               </p>
             </el-form-item>
           </div>
           <el-form-item label="联系电话（患者本人）" prop="mobile" required class="field-mobile">
             <el-input v-model="form.mobile" maxlength="11" placeholder="请输入手机号" />
           </el-form-item>
-          <el-form-item label="身高（选填）" prop="heightCm" class="field-height">
-            <el-input
-              v-model="form.heightCm"
-              inputmode="decimal"
-              maxlength="5"
-              placeholder="如 170，单位 cm"
-              :disabled="submitting"
-            >
-              <template #suffix>
-                <span class="age-suffix">cm</span>
-              </template>
-            </el-input>
-            <div class="form-tip">有身高后可提前算 BMI / 热量；问卷体测仍会再采一次</div>
-          </el-form-item>
-
-          <el-button
-            v-if="!showIdentity"
-            link
-            type="primary"
-            class="id-toggle"
-            :disabled="submitting"
-            @click="showIdentity = true"
-          >
-            + 补充证件信息（选填）
-          </el-button>
-          <Transition name="id-panel">
-            <div v-if="showIdentity" class="id-panel">
-              <el-form-item label="证件类型">
-                <el-select v-model="form.identityType" style="width: 100%">
-                  <el-option
-                    v-for="opt in IDENTITY_OPTIONS"
-                    :key="opt.value"
-                    :label="opt.label"
-                    :value="opt.value"
-                  />
-                </el-select>
-              </el-form-item>
-              <el-form-item label="证件号码" prop="identityValue">
-                <el-input v-model="form.identityValue" placeholder="选填，可以后再补" />
-                <div class="form-tip">填写身份证会自动带出性别和出生日期</div>
-              </el-form-item>
-              <el-button
-                link
-                type="primary"
-                class="id-toggle"
+          <div class="pair-row">
+            <el-form-item label="身高（选填）" prop="heightCm" class="field-height">
+              <el-input
+                v-model="form.heightCm"
+                inputmode="decimal"
+                maxlength="5"
+                placeholder="如 170"
                 :disabled="submitting"
-                @click="showIdentity = false"
               >
-                收起证件信息
-              </el-button>
-            </div>
-          </Transition>
+                <template #suffix>
+                  <span class="unit-suffix">cm</span>
+                </template>
+              </el-input>
+            </el-form-item>
+            <el-form-item label="所属健管组" class="field-care-team">
+              <el-select
+                v-model="archiveTeamId"
+                teleported
+                fit-input-width
+                :show-arrow="false"
+                :offset="6"
+                popper-class="create-archive-team-popper"
+                style="width: 100%"
+                :disabled="submitting"
+                :loading="loadingArchiveTeams && !archiveTeams.length"
+                placeholder="请选择健管组"
+                @change="onArchiveTeamUserChange"
+              >
+                <el-option
+                  v-for="t in archiveTeamOptions"
+                  :key="t.id"
+                  :label="t.name"
+                  :value="t.id"
+                >
+                  <span class="team-opt">
+                    <span class="team-opt-name">{{ t.name }}</span>
+                    <span v-if="t.id === POOL_TEAM_VALUE" class="team-opt-hint">放入公共池</span>
+                    <svg
+                      v-if="t.id === archiveTeamId"
+                      class="team-opt-check"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      <path d="M3.5 8.2l3 3 6-6.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </span>
+                </el-option>
+              </el-select>
+            </el-form-item>
+          </div>
         </el-form>
       </template>
 
@@ -1333,7 +1440,7 @@ async function saveOptionalHeight(peopleId: string, raw: string) {
       <div class="footer" v-if="step === 'form'">
         <el-button :disabled="submitting" @click="requestClose">取消</el-button>
         <el-button type="primary" :loading="submitting" @click="submit">
-          {{ submitting ? '创建中...' : '确认创建' }}
+          {{ submitting ? '建档中...' : '确认建档' }}
         </el-button>
       </div>
       <div class="footer" v-else>
@@ -1384,41 +1491,95 @@ async function saveOptionalHeight(peopleId: string, raw: string) {
   font-weight: 400;
   color: var(--ink-400, var(--gray-400));
 }
-.form-hint {
-  margin: 0 0 16px;
+.dialog-head {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
+  align-items: center;
+  gap: 12px;
 }
-.form-hint-main {
+.dialog-mark {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  object-fit: cover;
+}
+.dialog-head-copy {
+  flex: 1;
+  min-width: 0;
+}
+.dialog-title {
   margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: #0f172a;
+}
+.dialog-sub {
+  margin: 3px 0 0;
   font-size: 13px;
   line-height: 1.45;
-  color: var(--gray-999);
-  font-weight: 400;
+  color: #64748b;
 }
-.form-hint-team {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--gray-999);
+.dialog-close {
+  flex: none;
+  align-self: flex-start;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin: -4px -8px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: #64748b;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.dialog-close svg {
+  width: 16px;
+  height: 16px;
+}
+.dialog-close:hover {
+  background: #e3edfb;
+  color: #1e293b;
+}
+.dialog-close:focus-visible,
+.gender-seg-btn:focus-visible,
+.birthday-mode-mini:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 2px;
+}
+.team-opt {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
+  height: 100%;
 }
-.form-hint-team-tag {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 8px;
-  border-radius: 4px;
-  background: var(--gray-100);
-  border: 1px solid var(--gray-200);
-  color: var(--ink-650);
+.team-opt-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.team-opt-hint {
+  flex: none;
   font-size: 12px;
-  font-weight: 500;
-  line-height: 1;
+  font-weight: 400;
+  color: #64748b;
+}
+.team-opt-check {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: #2563eb;
+}
+.unit-suffix {
+  font-size: 12px;
+  color: #64748b;
+  user-select: none;
+  pointer-events: none;
 }
 .assign-banner {
   margin: 0 0 18px;
@@ -1462,9 +1623,6 @@ async function saveOptionalHeight(peopleId: string, raw: string) {
 }
 .dialog-body {
   min-height: 0;
-}
-.form {
-  padding-right: 2px;
 }
 .pair-row {
   display: flex;
@@ -1513,22 +1671,59 @@ async function saveOptionalHeight(peopleId: string, raw: string) {
 }
 .birthday-control {
   width: 100%;
-  height: 36px;
+  height: 42px;
 }
 .birthday-control :deep(.el-date-editor),
 .birthday-control :deep(.el-input) {
   width: 100%;
-  height: 36px;
+  height: 42px;
 }
-.birthday-control :deep(.el-input__wrapper) {
-  min-height: 36px;
-  height: 36px;
+.gender-seg {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  width: 100%;
+  height: 42px;
 }
-.birthday-control :deep(.age-input-error .el-input__wrapper) {
-  box-shadow: 0 0 0 1px var(--el-color-danger) inset;
+.gender-seg-btn {
+  flex: 1 1 0;
+  box-sizing: border-box;
+  height: 42px;
+  margin: 0;
+  padding: 0 12px;
+  border: 1px solid #dbe4f0;
+  border-radius: 12px;
+  background: #f8fafc;
+  color: #475569;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+.gender-seg-btn.on {
+  background: #eff6ff;
+  border: 1.5px solid #3b82f6;
+  color: #2563eb;
+  font-weight: 600;
+}
+/* 1 倍屏会把 1.5px 边框取整为 1px，用内阴影补足 */
+@media (max-resolution: 1.5dppx) {
+  .gender-seg-btn.on {
+    box-shadow: inset 0 0 0 0.5px #3b82f6;
+  }
+}
+.gender-seg-btn:hover:not(:disabled):not(.on) {
+  border-color: #bfdbfe;
+  color: #1e293b;
+}
+.gender-seg-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.72;
 }
 .age-suffix {
-  color: var(--gray-999);
+  color: #64748b;
   font-size: 13px;
   line-height: 1;
   padding-right: 2px;
@@ -1539,8 +1734,7 @@ async function saveOptionalHeight(peopleId: string, raw: string) {
   position: relative;
 }
 .field-birthday .age-error,
-.field-birthday .age-preview,
-.field-birthday .birthday-kb-hint {
+.field-birthday .age-preview {
   position: absolute;
   left: 0;
   right: 0;
@@ -1548,7 +1742,7 @@ async function saveOptionalHeight(peopleId: string, raw: string) {
   margin: 0;
   font-size: 12px;
   line-height: 1.35;
-  color: var(--gray-999);
+  color: #64748b;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1560,12 +1754,9 @@ async function saveOptionalHeight(peopleId: string, raw: string) {
 .field-birthday .age-error {
   color: var(--el-color-danger);
 }
-.field-birthday.is-error .birthday-kb-hint {
-  display: none;
-}
 .birthday-est-hint {
   font-size: 12px;
-  color: var(--gray-999);
+  color: #64748b;
   line-height: 1.4;
 }
 .birthday-est-tag {
@@ -1577,37 +1768,50 @@ async function saveOptionalHeight(peopleId: string, raw: string) {
   font-size: 11px;
   font-weight: 600;
 }
-.form-tip {
-  margin-top: 6px;
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--ink-400, var(--gray-400));
-}
-.id-toggle {
-  margin-top: 4px;
-  margin-bottom: 4px;
-  padding: 0;
-  height: auto;
-}
-.id-panel {
-  overflow: hidden;
-}
-.id-panel-enter-active,
-.id-panel-leave-active {
-  transition:
-    opacity 180ms ease,
-    transform 180ms ease;
-}
-.id-panel-enter-from,
-.id-panel-leave-to {
-  opacity: 0;
-  transform: translateY(-6px);
-}
 .footer {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 12px;
   width: 100%;
+}
+.footer :deep(.el-button) {
+  height: 40px;
+  margin: 0;
+  padding: 0 20px;
+  border-radius: 12px !important;
+  font-size: 14px;
+  font-weight: 600;
+}
+.footer :deep(.el-button:not(.el-button--primary)) {
+  border: 1px solid #dbe4f0;
+  background: #fff;
+  color: #475569;
+}
+.footer :deep(.el-button:not(.el-button--primary):hover:not(.is-disabled)) {
+  background: #f8fafc;
+  border-color: #bfdbfe;
+  color: #2563eb;
+}
+.footer :deep(.el-button--primary) {
+  min-width: 112px;
+  border: 0;
+  background: linear-gradient(135deg, #2563eb, #3b82f6);
+  color: #fff;
+  box-shadow: 0 6px 14px rgb(37 99 235 / 0.22);
+  transition: filter 0.15s ease, box-shadow 0.15s ease;
+}
+.footer :deep(.el-button--primary:hover:not(.is-disabled)) {
+  background: linear-gradient(135deg, #2563eb, #3b82f6);
+  filter: brightness(1.06);
+  box-shadow: 0 8px 18px rgb(37 99 235 / 0.28);
+}
+.footer :deep(.el-button--primary.is-disabled),
+.footer :deep(.el-button--primary.is-loading) {
+  background: linear-gradient(135deg, #2563eb, #3b82f6);
+  color: #fff;
+  opacity: 0.6;
+  box-shadow: none;
 }
 .dup-tip {
   margin: 0 0 12px;
@@ -1644,6 +1848,13 @@ async function saveOptionalHeight(peopleId: string, raw: string) {
 </style>
 
 <style>
+/* 遮罩：与创建健管组弹窗同一套通透暗色微毛玻璃 */
+.el-overlay.create-archive-dialog-overlay {
+  background-color: rgb(15 23 42 / 0.35) !important;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  transition: opacity 0.3s ease;
+}
 /* 遮罩层：视口内水平+垂直居中（默认挂 body） */
 .el-overlay.create-archive-dialog-overlay .el-overlay-dialog {
   display: flex !important;
@@ -1669,56 +1880,52 @@ async function saveOptionalHeight(peopleId: string, raw: string) {
 .create-archive-dialog.el-dialog {
   display: flex;
   flex-direction: column;
-  width: min(560px, calc(100% - 48px));
-  max-width: 560px;
-  max-height: min(85vh, calc(100% - 48px));
+  width: min(520px, calc(100% - 32px));
+  max-width: 520px;
+  max-height: calc(100% - 32px);
   margin: auto !important;
-  border-radius: 12px;
+  padding: 0;
+  border-radius: 20px !important;
+  border: 0;
   overflow: hidden;
   position: relative;
-  box-shadow: 0 10px 30px var(--black-a10);
+  box-shadow: 0 24px 60px rgb(15 23 42 / 0.16);
 }
 .create-archive-dialog .el-dialog__header {
   flex-shrink: 0;
   margin-right: 0;
-  padding: 32px 32px 12px !important;
-}
-.create-archive-dialog .el-dialog__title {
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--ink-900, var(--ink-950));
-  line-height: 1.4;
-}
-.create-archive-dialog .el-dialog__headerbtn {
-  top: 28px;
-  right: 24px;
-  width: 28px;
-  height: 28px;
+  padding: 22px 28px 18px !important;
+  border-bottom: 1px solid #e6effa;
+  background: linear-gradient(135deg, #eef6ff 0%, #f8fbff 100%);
 }
 .create-archive-dialog .el-dialog__body {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 8px 32px 8px !important;
+  padding: 22px 28px 26px !important;
 }
 .create-archive-dialog .el-dialog__footer {
   flex: none;
   flex-shrink: 0;
-  position: sticky;
-  bottom: 0;
-  z-index: 2;
-  border-top: 0 solid var(--ink-100, var(--gray-200));
-  background: var(--white);
-  padding: 16px 32px 32px !important;
+  border-top: 1px solid #edf2f7;
+  background: #fafcff;
+  padding: 16px 28px !important;
 }
 .create-archive-dialog .form .el-form-item {
-  margin-bottom: 24px;
+  margin-bottom: 18px;
 }
 .create-archive-dialog .form .pair-row {
-  margin-bottom: 24px;
-  /* 预留键盘提示 / 绝对定位报错，避免压住下一行 */
-  padding-bottom: 22px;
+  margin-bottom: 18px;
+}
+.create-archive-dialog .form > .pair-row:last-child,
+.create-archive-dialog .form > .el-form-item:last-child {
+  margin-bottom: 0;
+}
+/* 年龄估算 / 报错为绝对定位，出现时才给下一行让位 */
+.create-archive-dialog .form .pair-row.has-note,
+.create-archive-dialog .form .pair-row:has(.is-error) {
+  padding-bottom: 20px;
 }
 .create-archive-dialog .form .pair-row > .el-form-item {
   margin-bottom: 0;
@@ -1732,18 +1939,16 @@ async function saveOptionalHeight(peopleId: string, raw: string) {
   line-height: 1.35;
   z-index: 2;
 }
-.create-archive-dialog .form .field-gender .el-select,
-.create-archive-dialog .form .field-gender .el-select__wrapper {
-  width: 100%;
-  min-height: 36px;
-  height: 36px;
+.create-archive-dialog .form .field-birthday .el-date-editor {
+  min-height: 42px;
+  height: 42px;
 }
 .create-archive-dialog .form .el-form-item__label {
-  margin-bottom: 6px !important;
+  margin-bottom: 8px !important;
   padding: 0 !important;
   font-size: 13px;
-  font-weight: 500;
-  color: var(--ink-500, var(--gray-500));
+  font-weight: 600 !important;
+  color: #334155 !important;
   line-height: 1.4;
   height: auto !important;
   display: inline-flex !important;
@@ -1781,16 +1986,6 @@ async function saveOptionalHeight(peopleId: string, raw: string) {
 .create-archive-dialog .form .pair-row > .el-form-item.is-error .el-form-item__content {
   margin-bottom: 0;
 }
-/* 报错后与「补充证件」拉开呼吸感 */
-.create-archive-dialog .form .field-mobile {
-  margin-bottom: 8px;
-}
-.create-archive-dialog .form .field-mobile.is-error {
-  margin-bottom: 4px;
-}
-.create-archive-dialog .form .field-mobile + .id-toggle {
-  margin-top: 18px;
-}
 .create-archive-dialog .form .el-input__inner,
 .create-archive-dialog .form .el-select__selected-item,
 .create-archive-dialog .form .el-select__placeholder,
@@ -1801,13 +1996,50 @@ async function saveOptionalHeight(peopleId: string, raw: string) {
 }
 .create-archive-dialog .form .el-input__wrapper,
 .create-archive-dialog .form .el-select__wrapper {
-  min-height: 36px;
-  background-color: var(--white) !important;
-  box-shadow: 0 0 0 1px var(--ink-200) inset !important;
+  box-sizing: border-box;
+  min-height: 42px;
+  height: 42px;
+  padding: 0 14px;
+  border: 1px solid #dbe4f0;
+  border-radius: 12px !important;
+  background-color: #f8fafc !important;
+  box-shadow: none !important;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+.create-archive-dialog .form .el-input__wrapper:hover,
+.create-archive-dialog .form .el-select__wrapper.is-hovering:not(.is-disabled):not(.is-focused) {
+  border-color: #bfdbfe;
 }
 .create-archive-dialog .form .el-input__wrapper.is-focus,
 .create-archive-dialog .form .el-select__wrapper.is-focused {
-  box-shadow: 0 0 0 1px var(--ink-a20) inset !important;
+  border-color: #3b82f6;
+  background-color: #fff !important;
+  box-shadow: 0 0 0 3px rgb(59 130 246 / 0.14) !important;
+}
+.create-archive-dialog .form .el-form-item.is-error .el-input__wrapper,
+.create-archive-dialog .form .el-form-item.is-error .el-select__wrapper,
+.create-archive-dialog .form .age-input-error .el-input__wrapper {
+  border-color: var(--el-color-danger);
+}
+.create-archive-dialog .form .el-form-item.is-error .el-input__wrapper.is-focus,
+.create-archive-dialog .form .el-form-item.is-error .el-select__wrapper.is-focused,
+.create-archive-dialog .form .age-input-error .el-input__wrapper.is-focus {
+  box-shadow: 0 0 0 3px rgb(239 68 68 / 0.12) !important;
+}
+.create-archive-dialog .form .field-gender.is-error .gender-seg-btn:not(.on) {
+  border-color: var(--el-color-danger);
+}
+.create-archive-dialog .form .el-input.is-disabled .el-input__wrapper,
+.create-archive-dialog .form .el-select__wrapper.is-disabled {
+  border-color: #e2e8f0;
+  background-color: #f1f5f9 !important;
+}
+.create-archive-dialog .form .el-input__inner::placeholder,
+.create-archive-dialog .form .el-select__placeholder.is-transparent {
+  color: #64748b;
+}
+.create-archive-dialog .form .el-select__caret {
+  color: #7c8ba1;
 }
 /* 出生日期：仅日期模式下日历图标靠右；年龄模式使用正常 suffix */
 .create-archive-dialog .field-birthday .el-date-editor.el-input {
@@ -1815,12 +2047,17 @@ async function saveOptionalHeight(peopleId: string, raw: string) {
 }
 .create-archive-dialog .field-birthday .el-date-editor .el-input__wrapper {
   position: relative;
-  padding-left: 12px;
-  padding-right: 56px;
+  padding-left: 14px;
+  padding-right: 38px;
+}
+/* 有值时才为清空按钮让位 */
+.create-archive-dialog .field-birthday .el-date-editor .el-input__wrapper:has(.el-input__inner:not(:placeholder-shown)) {
+  padding-right: 58px;
 }
 .create-archive-dialog .field-birthday .el-date-editor .el-input__prefix {
   position: absolute;
-  right: 10px;
+  right: 12px;
+  color: #7c8ba1;
   left: auto;
   top: 50%;
   transform: translateY(-50%);
@@ -1830,12 +2067,15 @@ async function saveOptionalHeight(peopleId: string, raw: string) {
   display: inline-flex;
   align-items: center;
 }
+.create-archive-dialog .field-birthday .el-date-editor .el-input__prefix-inner > :last-child {
+  margin-right: 0;
+}
 .create-archive-dialog .field-birthday .el-date-editor .el-input__suffix {
   position: absolute;
-  right: 32px;
+  right: 36px;
   top: 50%;
   transform: translateY(-50%);
-  margin-right: 8px;
+  margin-right: 0;
 }
 .create-archive-dialog .field-birthday .el-date-editor .el-input__suffix .el-input__clear,
 .create-archive-dialog .field-birthday .el-date-editor .el-input__suffix .clear-icon {
@@ -1849,17 +2089,43 @@ async function saveOptionalHeight(peopleId: string, raw: string) {
 .create-archive-dialog .field-birthday .age-input-row {
   width: 100%;
 }
-.create-archive-dialog .field-birthday .age-input-row .el-input__wrapper {
-  padding-left: 12px;
-  padding-right: 12px;
-}
 .create-archive-dialog .field-birthday .age-input-row .el-input__inner {
   cursor: text;
 }
 /* 日历面板：挂到 body，优先向上弹出，层级高于弹窗 */
 .create-archive-date-popper,
 .create-archive-date-popper.el-popper,
-.el-picker__popper.create-archive-date-popper {
+.el-picker__popper.create-archive-date-popper,
+.create-archive-team-popper.el-popper,
+.create-archive-team-popper {
   z-index: 5200 !important;
+}
+/* 所属健管组下拉菜单 */
+.create-archive-team-popper.el-popper {
+  border: 1px solid #e2e8f0 !important;
+  border-radius: 14px !important;
+  background: #fff !important;
+  box-shadow: 0 12px 32px rgb(15 23 42 / 0.1) !important;
+  overflow: hidden;
+}
+.create-archive-team-popper .el-select-dropdown__list {
+  padding: 6px;
+}
+.create-archive-team-popper .el-select-dropdown__item {
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 8px;
+  color: #1e293b;
+  font-size: 13.5px;
+  line-height: 36px;
+}
+.create-archive-team-popper .el-select-dropdown__item.is-hovering,
+.create-archive-team-popper .el-select-dropdown__item:hover {
+  background: #f5f8fc;
+}
+.create-archive-team-popper .el-select-dropdown__item.is-selected {
+  background: #eff6ff;
+  color: #2563eb;
+  font-weight: 600;
 }
 </style>

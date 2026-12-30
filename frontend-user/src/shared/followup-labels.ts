@@ -13,7 +13,7 @@ const FOLLOWUP_TYPE_LABELS: Record<string, string> = {
 const RECORD_TYPE_LABELS: Record<string, string> = {
   PERIODIC: '定期随访',
   METRIC_REVIEW: '指标异常处理',
-  PLAN_NUDGE: '打卡跟进',
+  EXERCISE_REVIEW: '运动不适处理',
 }
 
 const METHOD_LABELS: Record<string, string> = {

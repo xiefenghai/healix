@@ -169,6 +169,8 @@ const props = withDefaults(
     resetKey?: string | number | null
     /** 全屏确认页：去掉顶栏 Tab，章节全部展开为卡片平铺 */
     stacked?: boolean
+    /** 模块导航外置到父级左侧时，隐藏内置顶栏 Tab */
+    externalNav?: boolean
     /**
      * 是否展示「生成依据」（仅健管师审阅用）。
      * 默认关闭：方案详情/C 端预览只看 goalSummary + 方案总结，避免与首诊案头总结重复扫读。
@@ -185,6 +187,7 @@ const props = withDefaults(
     fillHeight: false,
     resetKey: null,
     stacked: false,
+    externalNav: false,
     showStaffRationale: false,
     editable: false,
     aiHighlightSections: () => [],
@@ -261,6 +264,8 @@ const emit = defineEmits<{
   editSampleMeal: [payload: { day: string; slot: CarePlanSampleMealSlot }]
   /** 从模块入口进入手动编辑，并切到对应章节 */
   requestEdit: [section: string]
+  /** 当前模块切换（供外置左侧导航同步高亮） */
+  'section-change': [section: string]
 }>()
 
 function patchField(
@@ -698,6 +703,38 @@ const dietSwapLines = computed(() => {
   return lines.slice(0, 6)
 })
 
+const overviewStatusLabel = computed(() => {
+  const s = String(props.data?.status || '').toUpperCase()
+  if (s === 'DRAFT') return '草稿'
+  if (s === 'ACTIVE') return '已发布'
+  if (s === 'REVIEWED') return '已审阅'
+  if (s === 'COMMUNICATING') return '沟通中'
+  return s || '—'
+})
+
+const overviewCycleLabel = computed(() => {
+  const horizon = props.data?.execution?.horizonDays
+  if (horizon && horizon > 0) return `${horizon} 天`
+  return healthGoalsHorizon.value || '—'
+})
+
+/** 阶段管理重点：来自真实健康目标，横向标签+短说明 */
+const phaseFocusItems = computed(() => {
+  return healthGoalItems.value.slice(0, 4).map((item, index) => {
+    const title = String(item.goalName || item.goalCategory || item.metric || `重点 ${index + 1}`).trim()
+    const evidence = overviewPlain(String(item.evidence || ''))
+    const target = formatGoalTarget(item)
+    const status = goalStatusLabel(item)
+    let brief = evidence
+    if (!brief && target && target !== '—' && !target.includes('待') && target !== '暂无数值靶') {
+      brief = target
+    }
+    if (!brief) brief = status === '进行中' ? '持续跟进与评估' : status
+    if (brief.length > 28) brief = `${brief.slice(0, 28)}…`
+    return { key: item.goalId || `focus-${index}`, title, brief }
+  })
+})
+
 const overviewModuleCards = computed(() => {
   const goals = healthGoalItems.value
   const doctorCount = goals.filter((item) => goalNeedsDoctor(item)).length
@@ -730,51 +767,49 @@ const overviewModuleCards = computed(() => {
       : '未设置'
   const tasks = props.data?.execution?.tasks || []
   const horizon = props.data?.execution?.horizonDays
-  const freqLabels = [
-    ...new Set(tasks.map((task) => formatCarePlanFrequency(task.frequency)).filter(Boolean)),
-  ].slice(0, 2)
   return [
     {
       key: 'healthGoals',
       title: '健康目标',
+      status: goalStatus,
+      summary: goalNames.length ? goalNames.join('、') : '尚未配置健康目标',
       facts: [
         { k: '数量', v: goals.length ? `${goals.length} 项` : '未配置' },
         { k: '状态', v: goalStatus },
-        { k: '指标', v: goalNames.length ? goalNames.join('、') : '暂无' },
       ],
     },
     {
       key: 'exercise',
       title: '运动方案',
+      status: typeNames.length ? '已配置' : '未配置',
+      summary: typeNames.length
+        ? `${typeNames.join('、')} · ${ex ? `每周约 ${ex.sessions} 次` : durationText}`
+        : '尚未配置运动安排',
       facts: [
         { k: '类型', v: typeNames.length ? typeNames.join('、') : '未配置' },
         { k: '频率', v: ex ? `每周约 ${ex.sessions} 次` : exercisePrograms.value.length ? `${exercisePrograms.value.reduce((sum, item) => sum + item.sessions, 0)} 次/周` : '未设置' },
-        { k: '时长', v: durationText },
       ],
     },
     {
       key: 'diet',
       title: '饮食方案',
+      status: dietPrinciples.value.length || previewEnergy.value?.energyKcal ? '已配置' : '未配置',
+      summary: dietDaily !== '未设置' ? `每日 ${dietDaily}` : dietPrinciples.value.length ? `${dietPrinciples.value.length} 条饮食原则` : '尚未填写饮食要点',
       facts: [
         { k: '原则', v: dietPrinciples.value.length ? `${dietPrinciples.value.length} 条` : '未填写' },
         { k: '每日', v: dietDaily },
-        {
-          k: '限制',
-          v: props.data?.diet?.allergensAvoid?.length
-            ? `避开 ${props.data.diet.allergensAvoid.length} 项过敏原`
-            : props.data?.diet?.limited?.length
-              ? `${props.data.diet.limited.length} 项限制`
-              : '无额外限制',
-        },
       ],
     },
     {
       key: 'execution',
       title: '执行计划',
+      status: tasks.length ? '已配置' : '未配置',
+      summary: tasks.length
+        ? `${horizon && horizon > 0 ? `${horizon} 天 · ` : ''}${tasks.length} 项任务`
+        : '尚未配置执行任务',
       facts: [
         { k: '周期', v: horizon && horizon > 0 ? `${horizon} 天` : '未设置' },
         { k: '任务', v: tasks.length ? `${tasks.length} 项` : '暂无' },
-        { k: '频率', v: freqLabels.length ? freqLabels.join('、') : '未设置' },
       ],
     },
   ]
@@ -813,6 +848,87 @@ const pendingItems = computed(() => {
     })
   }
   return rows.slice(0, 6)
+})
+
+const overviewKeyStats = computed(() => {
+  const goals = healthGoalItems.value.length
+  const tasks = props.data?.execution?.tasks?.length || 0
+  const programs = exercisePrograms.value.length
+  const interventions = tasks + programs
+  const configured = overviewModuleCards.value.filter((c) => c.status !== '未配置').length
+  const progressPct = Math.round((configured / 4) * 100)
+  const pending = pendingItems.value.length
+  return [
+    {
+      k: '健康目标',
+      v: String(goals),
+      unit: '项',
+      hint: pending ? `待核对 ${pending}` : '',
+      tone: pending ? 'warn' : 'ok',
+      icon: 'goal',
+    },
+    { k: '干预措施', v: String(interventions), unit: '项', hint: '', tone: 'ok', icon: 'intervention' },
+    {
+      k: '执行周期',
+      v: overviewCycleLabel.value === '—' ? '未设' : String(props.data?.execution?.horizonDays || healthGoalsHorizon.value || '—').replace(/\s*天$/, ''),
+      unit: overviewCycleLabel.value === '—' ? '' : '天',
+      hint: '',
+      tone: 'ok',
+      icon: 'cycle',
+    },
+    {
+      k: '完成进度',
+      v: String(progressPct),
+      unit: '%',
+      hint: '',
+      tone: 'ok',
+      icon: 'progress',
+      progress: progressPct,
+    },
+  ]
+})
+
+const overviewThemeTitle = computed(() => String(props.data?.title || '').trim() || '健康管理方案')
+const overviewThemeLead = computed(() => {
+  const goal = overviewPlain(String(props.data?.goalSummary || ''))
+  if (goal) return goal.length > 96 ? `${goal.slice(0, 96)}…` : goal
+  const summary = overviewPlain(String(props.data?.summary || ''))
+  if (summary) return summary.length > 96 ? `${summary.slice(0, 96)}…` : summary
+  return '围绕患者当前风险与目标，统筹健康目标、运动、饮食与执行计划。'
+})
+
+const keyGoalRows = computed(() => {
+  return healthGoalItems.value.slice(0, 3).map((item, index) => {
+    const name = String(item.goalName || item.goalCategory || item.metric || `目标 ${index + 1}`).trim()
+    const status = goalStatusLabel(item)
+    const unit = String(item.metricSpec?.unit || item.unit || '').trim()
+    const baseline = item.metricSpec?.baselineValue ?? item.baseline
+    const target = item.metricSpec?.targetValue ?? item.target
+    const from =
+      baseline != null
+        ? `${baseline}${unit ? ` ${unit}` : ''}`
+        : formatGoalBaseline(item).replace(/^基线\s*/, '') || '—'
+    let to = '—'
+    if (target != null) to = `${target}${unit ? ` ${unit}` : ''}`
+    else {
+      const formatted = formatGoalTarget(item)
+      if (formatted && !formatted.includes('待') && !formatted.includes('缺基线') && formatted !== '暂无数值靶') {
+        to = formatted.replace(/^目标\s*/, '')
+      }
+    }
+    const horizon =
+      healthGoalsHorizon.value ||
+      (props.data?.execution?.horizonDays ? `${props.data.execution.horizonDays} 天` : '')
+    return {
+      key: item.goalId || `kg-${index}`,
+      name,
+      status,
+      pending: status !== '进行中',
+      from,
+      to,
+      horizon: horizon || '—',
+    }
+  })
 })
 
 const revisionNotes = computed(() => {
@@ -1016,6 +1132,7 @@ async function removeExerciseProgram(program: (typeof exercisePrograms.value)[nu
 
 function openSection(name: string) {
   activeSections.value = [name]
+  emit('section-change', name)
 }
 
 function scrollToSection(name: string) {
@@ -1146,11 +1263,16 @@ watch(
 
 defineExpose({
   selectSection,
+  activeSection,
 })
 </script>
 
 <template>
-  <div v-if="data" class="preview-shell" :class="{ fill: fillHeight, stacked }">
+  <div
+    v-if="data"
+    class="preview-shell"
+    :class="{ fill: fillHeight, stacked, 'external-nav': stacked && externalNav }"
+  >
         <nav v-if="!stacked" class="preview-nav" aria-label="方案章节导航">
           <button
             v-for="item in anchorItems"
@@ -1163,7 +1285,7 @@ defineExpose({
             {{ item.label }}
           </button>
         </nav>
-        <nav v-else class="preview-tabs" aria-label="方案模块切换">
+        <nav v-else-if="!externalNav" class="preview-tabs" aria-label="方案模块切换">
           <button
             v-for="item in stackedTabItems"
             :key="item.key"
@@ -1189,7 +1311,7 @@ defineExpose({
             />
           </button>
         </nav>
-        <p v-if="stacked" class="workspace-mode">
+        <p v-if="stacked && !externalNav" class="workspace-mode">
           <strong>{{ editable ? '手动编辑' : '浏览草稿' }}</strong>
           <span v-if="editable">添加、修改和删除都写入这份草稿，底部统一保存或发布。</span>
           <span v-else-if="aiHighlightSections?.length">AI 已写入高亮模块。核对后，再保存或发布这份草稿。</span>
@@ -1214,6 +1336,11 @@ defineExpose({
             <el-icon><Collection /></el-icon>
             当前版本 {{ displayVersion.toUpperCase() }}
           </span>
+          <span v-if="stacked" class="meta-item">状态 {{ overviewStatusLabel }}</span>
+          <span v-if="stacked && overviewCycleLabel !== '—'" class="meta-item">
+            <el-icon><Calendar /></el-icon>
+            周期 {{ overviewCycleLabel }}
+          </span>
           <span v-if="data.publishedAt" class="meta-item">
             <el-icon><Clock /></el-icon>
             {{ formatDateTime(data.publishedAt) }}
@@ -1225,7 +1352,7 @@ defineExpose({
           class="goal-summary-edit"
           :model-value="data.goalSummary || ''"
           :min-height="72"
-          placeholder="目标摘要"
+          placeholder="方案摘要（一句话说明阶段重点）"
           @update:model-value="patchField('goalSummary', $event)"
         />
         <details
@@ -1272,63 +1399,174 @@ defineExpose({
           <template #title>
             <div class="section-head section-head--summary">
               <span class="section-icon"><el-icon><Document /></el-icon></span>
-              <span class="section-name">方案总结</span>
+              <span class="section-name">{{ stacked ? '方案总览' : '方案总结' }}</span>
               <span v-if="isAiHighlighted('summary')" class="sec-ai-badge">AI 已更新</span>
             </div>
           </template>
           <div id="preview-sec-summary" class="section-body">
-            <h4 v-if="stacked" class="workspace-block-title">方案总结</h4>
-            <p v-if="!editable && data.summary" class="section-lead">{{ data.summary }}</p>
-            <p v-else-if="!editable" class="section-lead muted">（未填写）</p>
-            <AutosizeTextarea
-              v-else
-              :model-value="data.summary || ''"
-              :min-height="120"
-              :rows="4"
-              placeholder="方案总结"
-              @update:model-value="patchField('summary', $event)"
-            />
+            <template v-if="stacked">
+              <div class="overview-banner" aria-label="方案主题">
+                <div class="overview-banner__main">
+                  <span class="overview-banner__icon" aria-hidden="true">
+                    <el-icon :size="28"><Aim /></el-icon>
+                  </span>
+                  <div class="overview-banner__copy">
+                    <h3 class="overview-banner__title">{{ overviewThemeTitle }}</h3>
+                    <p class="overview-banner__lead">{{ overviewThemeLead }}</p>
+                  </div>
+                </div>
+                <div class="overview-banner__art" aria-hidden="true">
+                  <svg viewBox="0 0 180 120" xmlns="http://www.w3.org/2000/svg">
+                    <defs>
+                      <linearGradient id="ovBannerG" x1="0" y1="0" x2="1" y2="1">
+                        <stop offset="0%" stop-color="#91caff" stop-opacity="0.9"/>
+                        <stop offset="100%" stop-color="#1677ff" stop-opacity="0.35"/>
+                      </linearGradient>
+                    </defs>
+                    <ellipse cx="118" cy="62" rx="52" ry="40" fill="url(#ovBannerG)"/>
+                    <path d="M48 68h18l8-18 10 36 10-24 8 12h30" fill="none" stroke="#1677FF" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+                    <path d="M112 42c0-10 8-18 18-18s18 8 18 18c0 16-18 30-18 30s-18-14-18-30z" fill="#1677FF" opacity="0.22"/>
+                    <path d="M112 42c0-10 8-18 18-18s18 8 18 18c0 16-18 30-18 30s-18-14-18-30z" fill="none" stroke="#1677FF" stroke-width="2"/>
+                    <circle cx="148" cy="28" r="10" fill="#fff" opacity="0.7"/>
+                    <path d="M143 28h10M148 23v10" stroke="#1677FF" stroke-width="2" stroke-linecap="round"/>
+                  </svg>
+                </div>
+              </div>
 
-            <div v-if="stacked" class="overview-mod-row" aria-label="方案模块">
-              <article
-                v-for="card in overviewModuleCards"
-                :key="card.key"
-                class="overview-mod-card"
-              >
-                <header class="overview-mod-card__head">
-                  <h4 class="overview-mod-card__title">{{ card.title }}</h4>
-                  <button type="button" class="overview-mod-card__edit" @click="requestEdit(card.key)">
-                    编辑
+              <div class="overview-stats" aria-label="关键管理信息">
+                <div
+                  v-for="stat in overviewKeyStats"
+                  :key="stat.k"
+                  class="overview-stat"
+                  :data-icon="stat.icon"
+                >
+                  <div class="overview-stat__icon" aria-hidden="true">
+                    <el-icon v-if="stat.icon === 'goal'" :size="18"><Aim /></el-icon>
+                    <el-icon v-else-if="stat.icon === 'intervention'" :size="18"><Collection /></el-icon>
+                    <el-icon v-else-if="stat.icon === 'cycle'" :size="18"><Calendar /></el-icon>
+                    <el-icon v-else :size="18"><CircleCheck /></el-icon>
+                  </div>
+                  <div class="overview-stat__body">
+                    <div class="overview-stat__label-row">
+                      <span class="overview-stat__label">{{ stat.k }}</span>
+                      <span v-if="stat.hint" class="overview-stat__hint" :data-tone="stat.tone">{{ stat.hint }}</span>
+                    </div>
+                    <div class="overview-stat__value-row">
+                      <strong class="overview-stat__value">{{ stat.v }}</strong>
+                      <span v-if="stat.unit" class="overview-stat__unit">{{ stat.unit }}</span>
+                    </div>
+                    <div v-if="stat.progress != null" class="overview-stat__bar" aria-hidden="true">
+                      <i :style="{ width: `${stat.progress}%` }" />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="overview-mod-nav" aria-label="方案模块导航">
+                <span class="overview-mod-nav__label">方案模块导航</span>
+                <div class="overview-mod-nav__list" role="tablist">
+                  <button
+                    v-for="item in stackedTabItems"
+                    :key="item.key"
+                    type="button"
+                    role="tab"
+                    class="overview-mod-nav__btn"
+                    :class="{ active: activeSection === item.key }"
+                    :aria-selected="activeSection === item.key"
+                    @click="selectSection(item.key)"
+                  >
+                    {{ item.label }}
+                  </button>
+                </div>
+              </div>
+
+              <article class="overview-card">
+                <header class="overview-card__head">
+                  <div class="overview-card__title-wrap">
+                    <span class="overview-card__doc-icon" aria-hidden="true">
+                      <el-icon :size="16"><Document /></el-icon>
+                    </span>
+                    <h4 class="overview-card__title">方案总览</h4>
+                    <span class="overview-card__status">已生成</span>
+                  </div>
+                  <button type="button" class="overview-card__ai" @click="requestEdit('__ai__')">
+                    AI 修订
                   </button>
                 </header>
-                <dl class="overview-mod-card__facts">
-                  <div v-for="fact in card.facts" :key="fact.k">
-                    <dt>{{ fact.k }}</dt>
-                    <dd>{{ fact.v }}</dd>
-                  </div>
-                </dl>
-                <button type="button" class="overview-mod-card__cta" @click="selectSection(card.key)">
-                  查看
-                </button>
+                <div class="overview-card__body">
+                  <h3 class="overview-card__plan-name">{{ overviewThemeTitle }}</h3>
+                  <p v-if="data.goalSummary || data.summary" class="overview-card__summary">
+                    {{ data.goalSummary || data.summary }}
+                  </p>
+                  <p v-else class="overview-card__summary is-muted">暂无方案摘要</p>
+
+                  <section v-if="phaseFocusItems.length" class="overview-focus">
+                    <h5 class="overview-focus__title">本阶段管理重点</h5>
+                    <div class="overview-focus-row">
+                      <div v-for="item in phaseFocusItems" :key="item.key" class="overview-focus-chip">
+                        <span class="overview-focus-chip__tag">{{ item.title }}</span>
+                        <span class="overview-focus-chip__text">{{ item.brief }}</span>
+                      </div>
+                    </div>
+                  </section>
+                  <p v-else class="section-lead muted">暂无健康目标可提炼为阶段重点</p>
+
+                  <section v-if="keyGoalRows.length" class="overview-key-goals">
+                    <h5 class="overview-key-goals__title">关键目标</h5>
+                    <div
+                      v-for="row in keyGoalRows"
+                      :key="row.key"
+                      class="overview-key-goal"
+                    >
+                      <div class="overview-key-goal__left">
+                        <span class="overview-key-goal__name">{{ row.name }}</span>
+                        <span
+                          v-if="row.pending"
+                          class="overview-key-goal__badge"
+                        >{{ row.status === '待医生确认' ? '待核对' : row.status }}</span>
+                      </div>
+                      <div class="overview-key-goal__values">
+                        <strong>{{ row.from }}</strong>
+                        <span class="overview-key-goal__arrow" aria-hidden="true">→</span>
+                        <strong>{{ row.to }}</strong>
+                      </div>
+                      <div class="overview-key-goal__meta">
+                        <span class="overview-key-goal__meta-label">评估周期</span>
+                        <span>{{ row.horizon }}</span>
+                      </div>
+                    </div>
+                  </section>
+
+                  <details v-if="editable" class="overview-summary-edit">
+                    <summary>详细方案总结（可选）</summary>
+                    <AutosizeTextarea
+                      :model-value="data?.summary || ''"
+                      :min-height="96"
+                      :rows="3"
+                      placeholder="补充详细方案总结（可选，勿与上方摘要重复）"
+                      @update:model-value="patchField('summary', $event)"
+                    />
+                  </details>
+
+                  <p v-if="revisionNotes.length" class="overview-card__rev-note">
+                    {{ revisionNotes[0] }}
+                  </p>
+                </div>
               </article>
-            </div>
-            <div v-if="stacked" class="overview-extra">
-              <section>
-                <h4 class="workspace-block-title">待处理事项</h4>
-                <ul v-if="pendingItems.length" class="overview-extra-list">
-                  <li v-for="item in pendingItems" :key="item.key">
-                    <button type="button" @click="selectSection(item.section)">{{ item.text }}</button>
-                  </li>
-                </ul>
-                <p v-else class="section-lead muted">当前没有待处理事项</p>
-              </section>
-              <section>
-                <h4 class="workspace-block-title">方案修改记录</h4>
-                <ul class="overview-extra-list overview-extra-list--static">
-                  <li v-for="(line, index) in revisionNotes" :key="index">{{ line }}</li>
-                </ul>
-              </section>
-            </div>
+            </template>
+            <template v-else>
+              <h4 class="workspace-block-title">方案总结</h4>
+              <p v-if="!editable && data?.summary" class="section-lead">{{ data.summary }}</p>
+              <p v-else-if="!editable" class="section-lead muted">（未填写）</p>
+              <AutosizeTextarea
+                v-else
+                :model-value="data?.summary || ''"
+                :min-height="120"
+                :rows="4"
+                placeholder="方案总结"
+                @update:model-value="patchField('summary', $event)"
+              />
+            </template>
           </div>
         </el-collapse-item>
 
@@ -2130,18 +2368,14 @@ defineExpose({
 }
 
 .preview-shell.stacked .summary-header {
-  padding: 12px 16px 16px;
-  margin-bottom: 12px;
-  border-radius: 12px;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
+  display: none;
 }
 
 .plan-sections--stacked :deep(.el-collapse-item) {
   margin-bottom: 16px;
-  border: 1px solid #e2e8f0;
+  border: 1px solid #c6e2ff;
   border-radius: 12px;
-  background: #f8fafc;
+  background: #fff;
   overflow: hidden;
 }
 
@@ -2235,106 +2469,395 @@ defineExpose({
   box-shadow: 0 0 0 2px rgba(247, 114, 52, 0.18);
 }
 
-.overview-mod-row {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  margin-top: 14px;
-}
-@media (min-width: 1100px) {
-  .overview-mod-row {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-}
-.overview-mod-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-height: 148px;
-  padding: 12px 14px;
-  border: 1px solid #e2e8f0;
-  border-radius: 12px;
-  background: #fff;
-}
-.overview-mod-card__head {
+.overview-banner {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 16px;
+  min-height: 120px;
+  margin: 0 0 14px;
+  padding: 18px 22px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #e8f3ff 0%, #f0f7ff 55%, #e6f4ff 100%);
+  border: 1px solid #c6e2ff;
+  overflow: hidden;
 }
-.overview-mod-card__title {
-  margin: 0;
-  font-size: 14px;
+.overview-banner__main {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.overview-banner__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  background: rgba(22, 119, 255, 0.12);
+  color: #1677ff;
+  flex-shrink: 0;
+}
+.overview-banner__title {
+  margin: 0 0 6px;
+  font-size: 20px;
   font-weight: 700;
-  color: #1e293b;
+  color: #0f172a;
+  line-height: 1.3;
 }
-.overview-mod-card__edit,
-.workspace-text-btn,
-.overview-mod-card__cta,
-.overview-extra-list button {
+.overview-banner__lead {
   margin: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: #1d4ed8;
   font-size: 13px;
+  line-height: 1.55;
+  color: #64748b;
+  max-width: 520px;
+}
+.overview-banner__art {
+  flex: 0 0 160px;
+  width: 160px;
+  height: 96px;
+  opacity: 0.95;
+}
+.overview-banner__art svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.overview-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0 0 16px;
+}
+.overview-stat {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px 14px 12px;
+  border-radius: 12px;
+  border: 1px solid #c6e2ff;
+  background: #fff;
+  text-align: left;
+  box-shadow: 0 1px 2px rgba(22, 119, 255, 0.04);
+}
+.overview-stat__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: #e8f3ff;
+  color: #1677ff;
+  flex-shrink: 0;
+}
+.overview-stat__body {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.overview-stat__label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.overview-stat__label {
+  font-size: 12px;
+  color: #64748b;
+  font-weight: 500;
+}
+.overview-stat__hint {
+  font-size: 11px;
+  font-weight: 600;
+  color: #d46b08;
+  background: #fff7e6;
+  border-radius: 999px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+.overview-stat__value-row {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+.overview-stat__value {
+  font-size: 24px;
+  font-weight: 750;
+  color: #0f172a;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+.overview-stat__unit {
+  font-size: 12px;
+  color: #94a3b8;
+  font-weight: 600;
+}
+.overview-stat__bar {
+  margin-top: 8px;
+  height: 6px;
+  border-radius: 999px;
+  background: #e8f3ff;
+  overflow: hidden;
+}
+.overview-stat__bar > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #69b1ff, #1677ff);
+}
+
+.overview-mod-nav {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 14px;
+  flex-wrap: wrap;
+}
+.overview-mod-nav__label {
+  font-size: 13px;
+  font-weight: 650;
+  color: #334155;
+  white-space: nowrap;
+}
+.overview-mod-nav__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.overview-mod-nav__btn {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid #91caff;
+  background: #fff;
+  color: #1677ff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.overview-mod-nav__btn:hover {
+  background: #e8f3ff;
+}
+.overview-mod-nav__btn.active {
+  background: #1677ff;
+  border-color: #1677ff;
+  color: #fff;
+}
+
+.overview-card {
+  margin: 0 0 8px;
+  border-radius: 12px;
+  border: 1px solid #c6e2ff;
+  background: #fff;
+  overflow: hidden;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+.overview-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid #e8f3ff;
+  background: #fafcff;
+}
+.overview-card__title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.overview-card__doc-icon {
+  display: inline-flex;
+  color: #1677ff;
+}
+.overview-card__title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: #0f172a;
+}
+.overview-card__status {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: #f6ffed;
+  color: #389e0d;
+  font-size: 12px;
+  font-weight: 650;
+}
+.overview-card__ai {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid #91caff;
+  background: #fff;
+  color: #1677ff;
+  font-size: 12px;
   font-weight: 650;
   cursor: pointer;
 }
-.overview-mod-card__edit:hover,
-.workspace-text-btn:hover,
-.overview-mod-card__cta:hover,
-.overview-extra-list button:hover {
-  color: #1e3a8a;
-  text-decoration: underline;
+.overview-card__ai:hover {
+  background: #e8f3ff;
 }
-.overview-mod-card__edit:focus-visible,
-.workspace-text-btn:focus-visible,
-.overview-mod-card__cta:focus-visible,
-.overview-extra-list button:focus-visible,
-.preview-tab:focus-visible {
-  outline: 2px solid #1677ff;
-  outline-offset: 2px;
+.overview-card__body {
+  padding: 16px 18px 18px;
 }
-.workspace-text-btn:disabled {
+.overview-card__plan-name {
+  margin: 0 0 8px;
+  font-size: 18px;
+  font-weight: 700;
+  color: #0f172a;
+  line-height: 1.35;
+}
+.overview-card__summary {
+  margin: 0 0 16px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: #475569;
+}
+.overview-card__summary.is-muted {
   color: #94a3b8;
-  cursor: not-allowed;
-  text-decoration: none;
 }
-.workspace-text-btn--danger {
-  color: #b91c1c;
-}
-.overview-mod-card__facts,
-.exec-facts {
-  display: grid;
-  gap: 6px;
-  margin: 0;
-}
-.overview-mod-card__facts div,
-.exec-facts div {
-  display: grid;
-  grid-template-columns: 36px minmax(0, 1fr);
-  gap: 8px;
-  align-items: baseline;
-}
-.overview-mod-card__facts dt,
-.exec-facts dt {
-  margin: 0;
-  color: #64748b;
+.overview-card__rev-note {
+  margin: 14px 0 0;
   font-size: 12px;
+  color: #64748b;
+  line-height: 1.5;
+}
+
+.overview-focus {
+  margin: 0 0 16px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #e8f3ff;
+  border: 1px solid #c6e2ff;
+}
+.overview-focus__title {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #1d39c4;
+}
+.overview-focus-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+.overview-focus-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.overview-focus-chip__tag {
+  flex-shrink: 0;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: #1677ff;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 24px;
+}
+.overview-focus-chip__text {
+  font-size: 13px;
+  color: #334155;
+  line-height: 1.4;
+}
+
+.overview-key-goals {
+  margin: 0;
+}
+.overview-key-goals__title {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #0f172a;
+}
+.overview-key-goal {
+  display: grid;
+  grid-template-columns: minmax(120px, 1.1fr) minmax(160px, 1.4fr) auto;
+  gap: 12px 16px;
+  align-items: center;
+  padding: 14px 16px;
+  margin-bottom: 10px;
+  border-radius: 12px;
+  border: 1px solid #c6e2ff;
+  background: #fafcff;
+}
+.overview-key-goal:last-child {
+  margin-bottom: 0;
+}
+.overview-key-goal__left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.overview-key-goal__name {
+  font-size: 14px;
+  font-weight: 650;
+  color: #0f172a;
+}
+.overview-key-goal__badge {
+  flex-shrink: 0;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: #fff7e6;
+  color: #d46b08;
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 22px;
+}
+.overview-key-goal__values {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 22px;
+  font-weight: 750;
+  color: #0f172a;
+  font-variant-numeric: tabular-nums;
+}
+.overview-key-goal__arrow {
+  color: #94a3b8;
+  font-size: 16px;
   font-weight: 600;
 }
-.overview-mod-card__facts dd,
-.exec-facts dd {
-  margin: 0;
-  color: #1e293b;
+.overview-key-goal__meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
   font-size: 13px;
-  line-height: 1.45;
+  color: #334155;
+  white-space: nowrap;
 }
-.overview-mod-card__cta {
-  align-self: flex-start;
-  margin-top: auto;
+.overview-key-goal__meta-label {
+  font-size: 11px;
+  color: #94a3b8;
 }
+
+.plan-sections--tabbed .sec-item-summary {
+  border: 0 !important;
+  background: transparent !important;
+  margin-bottom: 0 !important;
+}
+.plan-sections--tabbed .sec-item-summary :deep(.el-collapse-item__content) {
+  padding: 0 !important;
+}
+
 .overview-extra {
   display: grid;
   grid-template-columns: 1fr 1fr;

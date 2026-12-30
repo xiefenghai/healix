@@ -34,4 +34,8 @@ public class AgentInteractionLog extends BaseEntity {
     private Integer promptTokens;
     /** 补全 Token 数 */
     private Integer completionTokens;
+    /** 本次交互总耗时（毫秒），含上下文准备 */
+    private Integer elapsedMs;
+    /** 其中模型调用耗时（毫秒） */
+    private Integer llmElapsedMs;
 }

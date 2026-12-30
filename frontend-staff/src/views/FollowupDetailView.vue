@@ -5,6 +5,7 @@ import { showToast } from 'vant'
 import { api } from '../shared/http'
 import { formatDateTime } from '../shared/format'
 import {
+  PLAN_BLOCKER_OPTIONS,
   formatFollowupContactTarget,
   formatFollowupMethod,
   formatFollowupStatus,
@@ -15,6 +16,7 @@ interface FollowupDetail {
   id: string
   peopleId?: string
   recordType?: string
+  source?: string
   recordTypeLabel?: string
   status?: string
   title?: string
@@ -80,6 +82,7 @@ onMounted(load)
       <section class="hero hx-surface">
         <div class="chips">
           <span class="hx-chip">{{
+            (detail.source === 'CHECKIN_MISS' && contentText('followupType') === 'PLAN_ADHERENCE' && '打卡跟进') ||
             formatFollowupType(contentText('followupType')) ||
             detail.recordTypeLabel ||
             '随访'
@@ -119,6 +122,25 @@ onMounted(load)
         <div v-if="contentText('abnormalReason')" class="row">
           <span>异常说明</span>
           <strong>{{ contentText('abnormalReason') }}</strong>
+        </div>
+        <div v-if="sectionText('mainBlocker')" class="row">
+          <span>未完成原因</span>
+          <strong>{{
+            PLAN_BLOCKER_OPTIONS.find((o) => o.value === sectionText('mainBlocker'))?.label ||
+            sectionText('mainBlocker')
+          }}</strong>
+        </div>
+        <div v-if="sectionText('blockerNote')" class="row">
+          <span>原因说明</span>
+          <strong>{{ sectionText('blockerNote') }}</strong>
+        </div>
+        <div v-if="sectionText('selfRatePct')" class="row">
+          <span>自评执行率</span>
+          <strong>{{ sectionText('selfRatePct') }}%</strong>
+        </div>
+        <div v-if="sectionText('planChange')" class="row">
+          <span>拟调整项</span>
+          <strong>{{ sectionText('planChange') }}</strong>
         </div>
         <div v-if="sectionText('adherenceNote')" class="row">
           <span>打卡概况</span>

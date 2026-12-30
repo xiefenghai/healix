@@ -2,6 +2,7 @@ package com.healix.web.b.workspace;
 
 import com.healix.common.result.ApiResult;
 import com.healix.common.result.PageResult;
+import com.healix.core.adherence.service.AdherenceQueryService;
 import com.healix.core.care.domain.CareTeamMember;
 import com.healix.core.workspace.dto.CareTeamDeleteImpact;
 import com.healix.core.workspace.dto.CareTeamListItem;
@@ -37,6 +38,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class BWorkspaceController {
 
     private final OrgWorkspaceService orgWorkspaceService;
+    private final AdherenceQueryService adherenceQueryService;
 
     /** 查询当前机构下单个患者摘要（档案页页头：姓名、性别、生日、照护团队等）。 */
     @GetMapping("/patients/{peopleId}")
@@ -111,6 +113,7 @@ public class BWorkspaceController {
                 request.displayName(),
                 request.mobile(),
                 request.title(),
+                request.gender(),
                 request.roleCode(),
                 accountId));
     }
@@ -246,11 +249,17 @@ public class BWorkspaceController {
             @RequestParam(required = false) Boolean unassigned,
             @RequestParam(required = false) Boolean watched,
             @RequestParam(required = false) String diseaseCode,
+            @RequestParam(required = false) Boolean highRisk,
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "10") int size) {
         String orgId = SecurityUtils.requireCurrentOrgId();
+        java.util.Collection<String> restrictPeopleIds = null;
+        if (Boolean.TRUE.equals(highRisk)) {
+            restrictPeopleIds = adherenceQueryService.listHighRiskPeopleIds(
+                    SecurityUtils.requireTenantId(), orgId);
+        }
         return ApiResult.ok(orgWorkspaceService.pageOrgPatients(
-                orgId, keyword, careTeamId, unassigned, watched, diseaseCode, page, size));
+                orgId, keyword, careTeamId, unassigned, watched, diseaseCode, restrictPeopleIds, page, size));
     }
 
     /** 患者列表顶栏 KPI（在管 / 未入组 / 关注 / 本月与今日新增）。 */
@@ -319,6 +328,7 @@ public class BWorkspaceController {
             @NotBlank String displayName,
             String mobile,
             String title,
+            String gender,
             @NotBlank String roleCode) {
     }
 

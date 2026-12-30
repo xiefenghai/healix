@@ -190,7 +190,8 @@ public class StaffAgentGateway {
             if (orgSession
                     && response != null
                     && !AgentCapability.GENERAL_CHAT.name().equals(response.capability())
-                    && !AgentCapability.CREATE_ARCHIVE.name().equals(response.capability())) {
+                    && !AgentCapability.CREATE_ARCHIVE.name().equals(response.capability())
+                    && !AgentCapability.INTENT_CLARIFY.name().equals(response.capability())) {
                 response = new AgentResponse(
                         sessionId,
                         AgentCapability.GENERAL_CHAT.name(),

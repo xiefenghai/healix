@@ -93,7 +93,8 @@ public class CCareChatController {
                 SecurityUtils.requireContext().getAccountId(),
                 threadId,
                 body.getContent(),
-                body.getClientMsgId()));
+                body.getClientMsgId(),
+                body.getMediaFileId()));
     }
 
     @PostMapping("/threads/{threadId}/read")

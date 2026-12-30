@@ -287,6 +287,24 @@ public class StaffReActRunner {
             AgentResponse structured = StaffAgentTurnContext.require().consumeStructured();
             if (structured != null) {
                 captureGuardSkipped("STRUCTURED_PLANNER_RESULT");
+                // 澄清回合：保留工具给出的点选 actions，允许模型最终文案覆盖默认问句
+                if (AgentCapability.INTENT_CLARIFY.name().equals(structured.capability())
+                        && StringUtils.hasText(content)) {
+                    String clarifyReply = AgentReplyPlainText.sanitize(content);
+                    if (StringUtils.hasText(clarifyReply)) {
+                        clarifyReply = applyStaffReplyRuleCaptured(clarifyReply);
+                        return withSession(
+                                sessionId,
+                                new AgentResponse(
+                                        sessionId,
+                                        structured.capability(),
+                                        structured.intent(),
+                                        clarifyReply,
+                                        structured.actions(),
+                                        structured.safetyFlags(),
+                                        structured.extracted()));
+                    }
+                }
                 return withSession(sessionId, structured);
             }
             String reply = StringUtils.hasText(content)

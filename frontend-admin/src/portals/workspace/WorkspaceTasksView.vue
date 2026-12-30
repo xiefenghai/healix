@@ -11,6 +11,7 @@ import CarePlanPreviewDialog, {
   type CarePlanPreviewData,
 } from '../../shared/CarePlanPreviewDialog.vue'
 import { openInNewTab } from '../../shared/open-route'
+import { notifyCockpitTasksPossiblyChanged } from '../../shared/cockpit-tasks-refresh'
 
 interface CareTeamListItem {
   id: string
@@ -55,17 +56,13 @@ type Pool = 'PUBLIC' | 'MINE' | 'DONE' | 'ALL'
 const TASK_TYPES = [
   { value: 'TEAM_ASSIGN', label: '分配健管组' },
   { value: 'PLAN_CREATE', label: '制定方案' },
-  { value: 'PLAN_NUDGE', label: '打卡跟进' },
   { value: 'METRIC_ALERT', label: '指标异常' },
   { value: 'EXERCISE_ALERT', label: '运动不适' },
   { value: 'FOLLOW_UP', label: '随访' },
   { value: 'REPORT_REVIEW', label: '报告审阅' },
   { value: 'MED_VERIFY', label: '用药核对' },
   { value: 'ASSESSMENT_ESCALATION', label: '评估升级' },
-  { value: 'ASSESSMENT_SUSPECTED', label: '疑似患病' },
-  { value: 'ARCHIVE_SELF_REPORT', label: '患者自报更新' },
   { value: 'PROFILE_LINK', label: '关联就诊人' },
-  { value: 'QUESTIONNAIRE_EXPIRED', label: '问卷未完成' },
 ]
 
 const route = useRoute()
@@ -380,7 +377,6 @@ function taskTypeTone(taskType?: string): string {
       return 'assign'
     case 'PLAN_CREATE':
       return 'plan'
-    case 'PLAN_NUDGE':
     case 'FOLLOW_UP':
       return 'followup'
     case 'REPORT_REVIEW':
@@ -391,10 +387,7 @@ function taskTypeTone(taskType?: string): string {
     case 'MED_VERIFY':
       return 'alert'
     case 'ASSESSMENT_ESCALATION':
-    case 'ASSESSMENT_SUSPECTED':
       return 'assess'
-    case 'QUESTIONNAIRE_EXPIRED':
-    case 'ARCHIVE_SELF_REPORT':
     case 'PROFILE_LINK':
       return 'intake'
     default:
@@ -406,7 +399,6 @@ function taskTypeTone(taskType?: string): string {
 function taskTypeIcon(taskType?: string): 'doc' | 'phone' | 'edit' | 'clock' | 'book' | 'upload' | 'user' {
   switch (taskType) {
     case 'FOLLOW_UP':
-    case 'PLAN_NUDGE':
       return 'phone'
     case 'PLAN_CREATE':
       return 'edit'
@@ -419,11 +411,7 @@ function taskTypeIcon(taskType?: string): 'doc' | 'phone' | 'edit' | 'clock' | '
     case 'MED_FEEDBACK':
     case 'MED_VERIFY':
     case 'ASSESSMENT_ESCALATION':
-    case 'ASSESSMENT_SUSPECTED':
       return 'clock'
-    case 'QUESTIONNAIRE_EXPIRED':
-      return 'upload'
-    case 'ARCHIVE_SELF_REPORT':
     case 'PROFILE_LINK':
       return 'user'
     default:
@@ -619,11 +607,8 @@ function canProcess(row: WorkspaceTaskItem) {
       row.taskType === 'REPORT_REVIEW' ||
       row.taskType === 'MED_FEEDBACK' ||
       row.taskType === 'MED_VERIFY' ||
-      row.taskType === 'ARCHIVE_SELF_REPORT' ||
       row.taskType === 'PROFILE_LINK' ||
-      row.taskType === 'ASSESSMENT_ESCALATION' ||
-      row.taskType === 'ASSESSMENT_SUSPECTED' ||
-      row.taskType === 'QUESTIONNAIRE_EXPIRED')
+      row.taskType === 'ASSESSMENT_ESCALATION')
   )
 }
 
@@ -633,19 +618,11 @@ function openJoinTeam(row: WorkspaceTaskItem) {
 }
 
 async function processTask(row: WorkspaceTaskItem) {
-  if (row.taskType === 'ARCHIVE_SELF_REPORT') {
-    openSelfReport(row)
-    return
-  }
   if (row.taskType === 'PROFILE_LINK') {
     openLinkReview(row)
     return
   }
-  if (
-    row.taskType === 'ASSESSMENT_ESCALATION' ||
-    row.taskType === 'ASSESSMENT_SUSPECTED' ||
-    row.taskType === 'QUESTIONNAIRE_EXPIRED'
-  ) {
+  if (row.taskType === 'ASSESSMENT_ESCALATION') {
     openAssessmentTask(row)
     return
   }
@@ -903,11 +880,15 @@ async function confirmAssign() {
   }
 }
 
-const FORM_TASK_TYPES = new Set(['PLAN_NUDGE', 'METRIC_ALERT', 'EXERCISE_ALERT', 'FOLLOW_UP'])
+const FORM_TASK_TYPES = new Set(['METRIC_ALERT', 'EXERCISE_ALERT', 'FOLLOW_UP'])
 
 const followupDetailId = ref<string | null>(null)
 const healthReportDetailId = ref<string | null>(null)
 const healthReportMode = ref<'review' | 'readonly'>('readonly')
+const healthReportPeopleIdRef = ref('')
+function healthReportPeopleId() {
+  return healthReportPeopleIdRef.value
+}
 const planPreviewVisible = ref(false)
 const planPreviewData = ref<CarePlanPreviewData | null>(null)
 
@@ -926,81 +907,18 @@ interface WorkspaceTaskDetail {
     carePlanVersionId?: string
     carePlanId?: string
     healthReportId?: string
-    changes?: SelfReportChange[]
     engineCode?: string
-    diseaseCode?: string
     advice?: string
-    reason?: string
     tier?: string
     level?: string
   } | null
 }
-
-interface SelfReportChange {
-  label?: string
-  currentText?: string | null
-  newText?: string | null
-}
-
-const selfReportOpen = ref(false)
-const selfReportLoading = ref(false)
-const selfReportBusy = ref(false)
-const selfReportTask = ref<WorkspaceTaskItem | null>(null)
-const selfReportChanges = ref<SelfReportChange[]>([])
 
 const assessmentOpen = ref(false)
 const assessmentLoading = ref(false)
 const assessmentBusy = ref(false)
 const assessmentTask = ref<WorkspaceTaskItem | null>(null)
 const assessmentPayload = ref<NonNullable<WorkspaceTaskDetail['payload']>>({})
-
-const assessmentDialogTitle = computed(() => {
-  const t = assessmentTask.value?.taskType
-  if (t === 'ASSESSMENT_SUSPECTED') return '疑似患病'
-  if (t === 'QUESTIONNAIRE_EXPIRED') return '问卷未完成'
-  return '评估升级'
-})
-
-function openSelfReport(row: WorkspaceTaskItem) {
-  selfReportTask.value = row
-  selfReportChanges.value = []
-  selfReportOpen.value = true
-  selfReportLoading.value = true
-  void api<{ data: WorkspaceTaskDetail }>(`/api/b/v1/workspace/tasks/${row.id}`)
-    .then((res) => {
-      const changes = res.data.payload?.changes
-      selfReportChanges.value = Array.isArray(changes) ? changes : []
-    })
-    .catch((e) => {
-      ElMessage.error(e instanceof Error ? e.message : '加载变更失败')
-    })
-    .finally(() => {
-      selfReportLoading.value = false
-    })
-}
-
-async function ackSelfReport() {
-  const row = selfReportTask.value
-  if (!row) return
-  selfReportBusy.value = true
-  try {
-    await api(`/api/b/v1/workspace/tasks/${row.id}/ack`, { method: 'POST' })
-    ElMessage.success('已核对办结')
-    selfReportOpen.value = false
-    void load()
-  } catch (e) {
-    ElMessage.error(e instanceof Error ? e.message : '办结失败')
-  } finally {
-    selfReportBusy.value = false
-  }
-}
-
-function goAdjustPlan() {
-  const row = selfReportTask.value
-  if (!row?.peopleId) return
-  selfReportOpen.value = false
-  router.push(`/workspace/patients/${row.peopleId}/care-plan`)
-}
 
 function openAssessmentTask(row: WorkspaceTaskItem) {
   assessmentTask.value = row
@@ -1025,44 +943,11 @@ async function ackAssessmentTask() {
   assessmentBusy.value = true
   try {
     await api(`/api/b/v1/workspace/tasks/${row.id}/ack`, { method: 'POST' })
-    ElMessage.success(
-      row.taskType === 'ASSESSMENT_SUSPECTED' ? '已办结（暂未建档）' : '已办结',
-    )
+    ElMessage.success('已办结')
     assessmentOpen.value = false
     void load()
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : '办结失败')
-  } finally {
-    assessmentBusy.value = false
-  }
-}
-
-async function createArchiveFromAssessmentTask() {
-  const row = assessmentTask.value
-  const diseaseCode = assessmentPayload.value.diseaseCode
-  if (!row?.peopleId || !diseaseCode) {
-    ElMessage.warning('缺少病种信息，请到评估页处理')
-    return
-  }
-  try {
-    await ElMessageBox.confirm(
-      '确认患者已患病并建立病种档案？建档后将切换严重等级分层评估，并自动关闭本任务。',
-      '确认建档',
-      { confirmButtonText: '确认建档', cancelButtonText: '取消' },
-    )
-  } catch {
-    return
-  }
-  assessmentBusy.value = true
-  try {
-    await api(`/api/b/v1/patients/${row.peopleId}/assessments/disease-archives/${diseaseCode}`, {
-      method: 'POST',
-    })
-    ElMessage.success('已建档并办结')
-    assessmentOpen.value = false
-    void load()
-  } catch (e) {
-    ElMessage.error(e instanceof Error ? e.message : '建档失败')
   } finally {
     assessmentBusy.value = false
   }
@@ -1206,20 +1091,11 @@ async function openPlanVersionPreview(peopleId: string, versionId: string, peopl
 
 /** 已办/待办：制定方案→方案弹窗；报告审阅→报告弹窗；随访类→随访详情；分配健管组→入组弹窗；否则跳转 */
 async function openDetail(row: WorkspaceTaskItem) {
-  if (row.status === 'OPEN' && row.taskType === 'ARCHIVE_SELF_REPORT') {
-    openSelfReport(row)
-    return
-  }
   if (row.status === 'OPEN' && row.taskType === 'PROFILE_LINK') {
     openLinkReview(row)
     return
   }
-  if (
-    row.status === 'OPEN' &&
-    (row.taskType === 'ASSESSMENT_ESCALATION' ||
-      row.taskType === 'ASSESSMENT_SUSPECTED' ||
-      row.taskType === 'QUESTIONNAIRE_EXPIRED')
-  ) {
+  if (row.status === 'OPEN' && row.taskType === 'ASSESSMENT_ESCALATION') {
     openAssessmentTask(row)
     return
   }
@@ -1234,6 +1110,7 @@ async function openDetail(row: WorkspaceTaskItem) {
       if (reportId) {
         healthReportMode.value =
           row.status === 'OPEN' || res.data.status === 'OPEN' ? 'review' : 'readonly'
+        healthReportPeopleIdRef.value = String(res.data.peopleId || row.peopleId || '')
         healthReportDetailId.value = reportId
         return
       }
@@ -1763,87 +1640,49 @@ onUnmounted(() => {
     <HealthReportReviewDialog
       :report-id="healthReportDetailId"
       :mode="healthReportMode"
-      @closed="healthReportDetailId = null"
-      @changed="load"
+      :people-id="healthReportPeopleIdRef"
+      @closed="
+        () => {
+          healthReportDetailId = null
+          healthReportPeopleIdRef = ''
+        }
+      "
+      @changed="
+        () => {
+          void load()
+          // 待办页审阅/跳过也会结案报告草稿，通知驾驶舱收掉确认发布气泡
+          const pid = healthReportPeopleId()
+          if (pid) notifyCockpitTasksPossiblyChanged(pid)
+        }
+      "
     />
 
     <CarePlanPreviewDialog v-model="planPreviewVisible" :data="planPreviewData" />
 
     <el-dialog
-      v-model="selfReportOpen"
-      title="患者更新了档案"
-      width="480px"
-      @closed="selfReportTask = null"
-    >
-      <p class="self-report-lead">
-        患者在评估问卷里改了下面的内容，档案已按患者填写更新。请核对这次改动：方案还合适就办结；需要改方案再去调整，调整完回到这里办结。
-      </p>
-      <div v-loading="selfReportLoading" class="self-report-list">
-        <div v-for="(c, i) in selfReportChanges" :key="i" class="self-report-row">
-          <b>{{ c.label || '档案项' }}</b>
-          <span>{{ c.currentText || '未填写' }} → {{ c.newText || '未填写' }}</span>
-        </div>
-        <p v-if="!selfReportLoading && !selfReportChanges.length" class="self-report-fallback">
-          {{ selfReportTask?.summary || '请到档案里核对本次更新' }}
-        </p>
-      </div>
-      <template #footer>
-        <el-button @click="goAdjustPlan">去调整方案</el-button>
-        <el-button
-          v-if="selfReportTask && isMineOpen(selfReportTask)"
-          type="primary"
-          :loading="selfReportBusy"
-          @click="ackSelfReport"
-        >
-          无需调整，办结
-        </el-button>
-        <el-button v-else type="primary" disabled>请先领取后再办结</el-button>
-      </template>
-    </el-dialog>
-
-    <el-dialog
       v-model="assessmentOpen"
-      :title="assessmentDialogTitle"
+      title="评估升级"
       width="480px"
       @closed="assessmentTask = null"
     >
       <div v-loading="assessmentLoading" class="assessment-task-body">
         <p class="assessment-summary">{{ assessmentTask?.summary || '—' }}</p>
-        <p v-if="assessmentPayload.advice || assessmentPayload.reason" class="assessment-advice">
-          {{ assessmentPayload.advice || assessmentPayload.reason }}
+        <p v-if="assessmentPayload.advice" class="assessment-advice">
+          {{ assessmentPayload.advice }}
         </p>
-        <p v-if="assessmentTask?.taskType === 'ASSESSMENT_ESCALATION'" class="assessment-hint">
+        <p class="assessment-hint">
           评估等级已升至高风险。请跟进（补问卷、随访或调整方案）后办结；若后续等级回落，系统也会自动关单。
         </p>
-        <p v-else-if="assessmentTask?.taskType === 'ASSESSMENT_SUSPECTED'" class="assessment-hint">
-          规则提示疑似已患病。确认后可一键建病种档案并关单；暂不建档也可先办结，之后可在评估页再建档。
-        </p>
-        <p v-else class="assessment-hint">患者评估问卷已过期未完成。可提醒患者或自行补录后办结。</p>
       </div>
       <template #footer>
         <el-button @click="goAssessmentPage">查看评估</el-button>
-        <el-button
-          v-if="
-            assessmentTask?.taskType === 'ASSESSMENT_SUSPECTED' &&
-            assessmentPayload.diseaseCode &&
-            assessmentTask &&
-            isMineOpen(assessmentTask)
-          "
-          type="warning"
-          :loading="assessmentBusy"
-          @click="createArchiveFromAssessmentTask"
-        >
-          确认建档
-        </el-button>
         <el-button
           v-if="assessmentTask && isMineOpen(assessmentTask)"
           type="primary"
           :loading="assessmentBusy"
           @click="ackAssessmentTask"
         >
-          {{
-            assessmentTask.taskType === 'ASSESSMENT_SUSPECTED' ? '暂不建档，办结' : '已跟进，办结'
-          }}
+          已跟进，办结
         </el-button>
         <el-button v-else type="primary" disabled>请先领取后再办结</el-button>
       </template>
@@ -2461,24 +2300,6 @@ onUnmounted(() => {
   color: var(--ink-500);
   line-height: 1.5;
 }
-
-.self-report-lead {
-  margin: 0 0 12px;
-  font-size: 13px;
-  line-height: 1.6;
-  color: var(--hx-n-700);
-}
-.self-report-list { min-height: 48px; }
-.self-report-row {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 8px 0;
-  border-top: 0 solid var(--hx-n-100);
-}
-.self-report-row b { font-size: 13px; }
-.self-report-row span { font-size: 13px; color: var(--hx-n-800); }
-.self-report-fallback { margin: 0; font-size: 13px; color: var(--hx-n-700); }
 
 /* 类型列允许胶囊省略，避免挤占生成时间 */
 :deep(.col-tag .cell) {

@@ -16,17 +16,17 @@ const route = useRoute()
 const router = useRouter()
 
 const BIZ_MENUS = [
-  { path: '/workspace/cockpit', label: '智能驾驶舱', icon: 'dashboard', group: '' },
-  { path: '/workspace/today', label: '今日任务', icon: 'timer', group: '日常工作' },
-  { path: '/workspace/patients', label: '患者管理', icon: 'user', group: '日常工作' },
-  { path: '/workspace/tasks', label: '工作台任务', icon: 'ticket', group: '日常工作' },
+  { path: '/workspace/cockpit', label: '智能驾驶舱', icon: 'cockpit', group: '' },
+  { path: '/workspace/today', label: '今日任务', icon: 'today', group: '日常工作' },
+  { path: '/workspace/tasks', label: '工作台任务', icon: 'tasks', group: '日常工作' },
+  { path: '/workspace/patients', label: '患者管理', icon: 'patients', group: '日常工作' },
   { path: '/workspace/care-chat', label: '患者沟通', icon: 'chat', group: '日常工作' },
-  { path: '/workspace/adherence', label: '依从性看板', icon: 'chart', group: '日常工作' },
-  { path: '/workspace/recipes', label: '食谱库', icon: 'dish', group: '知识库' },
-  { path: '/workspace/guidelines', label: '依据来源', icon: 'reading', group: '知识库' },
-  { path: '/workspace/care-teams', label: '健管组', icon: 'team', group: '组织管理' },
-  { path: '/workspace/staff', label: '成员管理', icon: 'staff', group: '组织管理' },
-  { path: '/workspace/ops-stats', label: '运营统计', icon: 'data', group: '组织管理' },
+  { path: '/workspace/adherence', label: '依从性看板', icon: 'adherence', group: '日常工作' },
+  { path: '/workspace/recipes', label: '食谱库', icon: 'recipes', group: '知识库' },
+  { path: '/workspace/guidelines', label: '依据来源', icon: 'evidence', group: '知识库' },
+  { path: '/workspace/care-teams', label: '健管组', icon: 'groups', group: '组织管理' },
+  { path: '/workspace/staff', label: '成员管理', icon: 'members', group: '组织管理' },
+  { path: '/workspace/ops-stats', label: '运营统计', icon: 'analytics', group: '组织管理' },
 ]
 
 interface CockpitSummary {
@@ -59,6 +59,10 @@ const orgSwitchable = computed(() => {
 })
 const isCockpit = computed(() => route.path.startsWith('/workspace/cockpit'))
 const isToday = computed(() => route.path.startsWith('/workspace/today'))
+const isCareTeams = computed(() => route.path.startsWith('/workspace/care-teams'))
+const isStaff = computed(() => route.path.startsWith('/workspace/staff'))
+const isPatientsHub = computed(() => route.path === '/workspace/patients')
+const isCareChat = computed(() => route.path.startsWith('/workspace/care-chat'))
 const isIntakeWorkspace = computed(
   () =>
     /\/workspace\/patients\/[^/]+\/intake(?:\/|$)/.test(route.path) ||
@@ -73,7 +77,15 @@ const isFullscreenWorkspace = computed(
 const isOrgPicker = computed(() => route.path.startsWith('/workspace/orgs'))
 const hideSiderEffective = computed(() => hideSider.value || isFullscreenWorkspace.value)
 const flushContent = computed(
-  () => isCockpit.value || isToday.value || isFullscreenWorkspace.value || isOrgPicker.value,
+  () =>
+    isCockpit.value
+    || isToday.value
+    || isCareTeams.value
+    || isStaff.value
+    || isPatientsHub.value
+    || isCareChat.value
+    || isFullscreenWorkspace.value
+    || isOrgPicker.value,
 )
 const hideCrumbs = computed(() => isOrgPicker.value)
 
@@ -271,7 +283,7 @@ onBeforeUnmount(() => {
       </button>
     </template>
     <RouterView />
-    <AgentFloatingRobot v-if="!isCockpit && !isToday && !isFullscreenWorkspace" />
+    <AgentFloatingRobot v-if="!isCockpit && !isToday && !isCareTeams && !isCareChat && !isFullscreenWorkspace" />
   </AdminShell>
 </template>
 

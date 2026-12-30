@@ -36,6 +36,14 @@ public interface FollowupRecordMapper {
     /** 患者当前 OPEN 的定期随访（一键催办复用）。 */
     FollowupRecord findOpenPeriodicByPeople(@Param("orgId") String orgId, @Param("peopleId") String peopleId);
 
+    /** 患者除自动打卡跟进外当前 OPEN 的定期随访（定期排期去重用）。 */
+    FollowupRecord findOpenPeriodicExcludingCheckinMiss(
+            @Param("orgId") String orgId, @Param("peopleId") String peopleId);
+
+    /** 患者的方案执行随访 / 打卡跟进记录，新的在前。 */
+    List<FollowupRecord> listPlanAdherenceByPeople(
+            @Param("orgId") String orgId, @Param("peopleId") String peopleId, @Param("limit") int limit);
+
     /** 患者当前 OPEN 的主动申请回访单（避免重复刷单）。 */
     FollowupRecord findOpenPatientRequestByPeople(
             @Param("orgId") String orgId, @Param("peopleId") String peopleId);

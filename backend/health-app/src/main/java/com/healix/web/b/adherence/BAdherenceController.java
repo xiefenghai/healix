@@ -106,8 +106,7 @@ public class BAdherenceController {
     }
 
     /**
-     * 看板一键催办：开 OPEN 定期随访（+ FOLLOW_UP）和/或 PLAN_NUDGE 打卡跟进。
-     * 默认开随访；streak≥3 时默认同时开打卡跟进。不做用药催办单。
+     * 看板一键催办：开 OPEN 定期随访（+ FOLLOW_UP）。不做用药催办单。
      */
     @PostMapping("/adherence/patients/{peopleId}/escalate")
     public ApiResult<AdherenceBoardActionResultDto> escalate(

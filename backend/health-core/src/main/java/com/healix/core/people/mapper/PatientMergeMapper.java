@@ -102,6 +102,9 @@ public interface PatientMergeMapper {
             @Param("gmtModified") LocalDateTime gmtModified);
 
     /** 同机构双方都有沟通会话时，源会话的消息并入目标会话（须先于会话去重执行）。 */
+    int moveMediaFiles(
+            @Param("sourcePeopleId") String sourcePeopleId, @Param("targetPeopleId") String targetPeopleId);
+
     int moveChatMessagesToTargetThread(
             @Param("sourcePeopleId") String sourcePeopleId,
             @Param("targetPeopleId") String targetPeopleId,

@@ -16,6 +16,7 @@ import com.healix.agent.gateway.AgentChatCommand;
 import com.healix.agent.gateway.AgentResponse;
 import com.healix.agent.llm.LlmClient.ChatTurn;
 import com.healix.agent.ocr.ObservationReportIngestService;
+import com.healix.agent.handler.AskUserClarifyHandler;
 import com.healix.agent.handler.ChatExtractHandler;
 import com.healix.agent.handler.CreateArchiveHandler;
 import com.healix.agent.handler.GeneralChatHandler;
@@ -53,6 +54,7 @@ public class StaffAgentTools {
     private final OcrExamHandler ocrExamHandler;
     private final OcrMedHandler ocrMedHandler;
     private final GeneralChatHandler generalChatHandler;
+    private final AskUserClarifyHandler askUserClarifyHandler;
     private final ObservationReportIngestService observationReportIngestService;
     private final ChatExtractService chatExtractService;
     private final StaffBizTools staffBizTools;
@@ -248,7 +250,7 @@ public class StaffAgentTools {
             agentType = AgentTypeEnum.CARE_COPILOT,
             category = AgentToolCategory.LLM_TEXT,
             effect = AgentToolEffect.READ_ONLY)
-    @Tool("业务问答：解释操作、引导建组/分组、回答驾驶舱问题。无明确建档/整理/方案意图时使用。")
+    @Tool("业务问答：解释操作、引导建组/分组、回答驾驶舱问题。意图已明确是问答、或澄清后仍只要解释时使用。意图在整理/方案/报告/建档之间含糊时不要用本工具，改用 askUserClarify。")
     public String answerGeneralChat() {
         StaffAgentTurnContext turn = StaffAgentTurnContext.require();
         Consumer<AgentStreamEvent> sink = turn.sink();
@@ -257,6 +259,21 @@ public class StaffAgentTools {
                 () -> sink != null
                         ? generalChatHandler.executeStream(turn.handlerContext(), sink)
                         : generalChatHandler.execute(turn.handlerContext()));
+    }
+
+    @AgentToolMeta(
+            toolCode = "askUserClarify",
+            agentType = AgentTypeEnum.CARE_COPILOT,
+            category = AgentToolCategory.READ,
+            effect = AgentToolEffect.READ_ONLY,
+            dedupe = AgentToolDedupe.SAME_TURN)
+    @Tool("""
+            意图澄清：用户消息可同时理解为整理录入、生成/修订方案、写报告、建档或普通问答，且无法从措辞判定唯一意图时调用。
+            会返回可点选的能力选项，等待健管师确认。同轮不要再调用 extractChatRecords / generateCarePlan / reviseCarePlan / generateReportSummary / reviseReportSummary / createArchiveDraft / ocr*。
+            若意图已明确（如「整理记录」「生成方案」「建档」），禁止调用本工具。
+            """)
+    public String askUserClarify() {
+        return runPrimary("意图澄清", () -> askUserClarifyHandler.execute(StaffAgentTurnContext.require().handlerContext()));
     }
 
     @AgentToolMeta(

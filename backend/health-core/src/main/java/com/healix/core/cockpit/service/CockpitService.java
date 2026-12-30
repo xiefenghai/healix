@@ -1,8 +1,10 @@
 package com.healix.core.cockpit.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.healix.common.context.RequestContext;
 import com.healix.common.context.RequestContextHolder;
 import com.healix.common.exception.BusinessException;
+import com.healix.common.util.JsonUtils;
 import com.healix.core.adherence.dto.AdherenceDayPointDto;
 import com.healix.core.adherence.dto.AdherenceLifestyleMetricsDto;
 import com.healix.core.adherence.dto.AdherencePatientDetailDto;
@@ -547,10 +549,14 @@ public class CockpitService {
             if (isOverdue(task)) {
                 addBadge(card, "OVERDUE");
                 card.setOverdueTaskCount(card.getOverdueTaskCount() + 1);
-                if (WorkspaceTaskLabels.isOnboardingFollowUp(type, task.getPayloadJson())
-                        && task.getDueAt() != null) {
+                if (task.getDueAt() != null) {
                     LocalDateTime due = task.getDueAt();
-                    if (card.getEarliestOverdueDueAt() == null || due.isBefore(card.getEarliestOverdueDueAt())) {
+                    if (card.getEarliestOverdueAt() == null || due.isBefore(card.getEarliestOverdueAt())) {
+                        card.setEarliestOverdueAt(due);
+                    }
+                    if (WorkspaceTaskLabels.isOnboardingFollowUp(type, task.getPayloadJson())
+                            && (card.getEarliestOverdueDueAt() == null
+                                    || due.isBefore(card.getEarliestOverdueDueAt()))) {
                         card.setEarliestOverdueDueAt(due);
                     }
                 }
@@ -558,6 +564,7 @@ public class CockpitService {
             if ("PATIENT_REQUEST".equals(task.getSource())) {
                 addBadge(card, "PATIENT_REQUEST");
             }
+            rememberFocus(card, task, type, label);
         }
 
         List<CockpitPriorityCardDto> all = new ArrayList<>();
@@ -1452,6 +1459,86 @@ public class CockpitService {
     }
 
     /**
+     * 选出本行状态依据的任务：逾期任务优先，同类里取最早截止；
+     * 指标/运动异常的摘要单独留给原因列，避免被更早的普通逾期盖掉。
+     */
+    private static void rememberFocus(
+            CockpitPriorityCardDto card, WorkspaceTask task, WorkspaceTaskType type, String label) {
+        boolean overdue = isOverdue(task);
+        LocalDateTime due = task.getDueAt();
+        boolean focusOverdue = card.getFocusDueAt() != null
+                && card.getFocusDueAt().isBefore(LocalDateTime.now(JobCronSupport.ZONE));
+        boolean take = !StringUtils.hasText(card.getFocusTaskType());
+        if (!take && overdue && !focusOverdue) {
+            take = true;
+        } else if (!take && overdue == focusOverdue && due != null
+                && (card.getFocusDueAt() == null || due.isBefore(card.getFocusDueAt()))) {
+            take = true;
+        } else if (!take && card.getFocusDueAt() == null && due != null) {
+            take = true;
+        }
+        if (take) {
+            card.setFocusDueAt(due);
+            card.setScheduledAt(plannedAt(task.getPayloadJson()));
+            card.setFocusTitle(blankToNull(task.getTitle()));
+            card.setFocusTaskType(type.name());
+            if (!isAlertSummary(card.getFocusSummary())) {
+                card.setFocusSummary(businessSummary(task, label));
+            }
+        }
+        if (type == WorkspaceTaskType.METRIC_ALERT || type == WorkspaceTaskType.EXERCISE_ALERT) {
+            String alertSummary = businessSummary(task, label);
+            if (StringUtils.hasText(alertSummary)) {
+                card.setFocusSummary(alertSummary);
+            }
+        }
+    }
+
+    private static boolean isAlertSummary(String summary) {
+        return StringUtils.hasText(summary)
+                && (summary.startsWith("指标异常") || summary.startsWith("运动不适"));
+    }
+
+    private static String businessSummary(WorkspaceTask task, String label) {
+        String summary = blankToNull(task.getSummary());
+        if (summary != null && !"任务已超期".equals(summary)) {
+            if (StringUtils.hasText(label) && !summary.startsWith(label)) {
+                return label + "：" + summary;
+            }
+            return summary;
+        }
+        String title = blankToNull(task.getTitle());
+        if (title != null && !"任务已超期".equals(title)) {
+            return title;
+        }
+        return StringUtils.hasText(label) ? label : null;
+    }
+
+    private static LocalDateTime plannedAt(String payloadJson) {
+        try {
+            JsonNode root = JsonUtils.readTree(payloadJson);
+            JsonNode node = root == null ? null : root.get("plannedAt");
+            if (node == null || node.isNull() || !StringUtils.hasText(node.asText())) {
+                return null;
+            }
+            String raw = node.asText().trim().replace(' ', 'T');
+            if (raw.length() == 16) {
+                raw = raw + ":00";
+            }
+            return LocalDateTime.parse(raw);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static String blankToNull(String value) {
+        if (!StringUtils.hasText(value)) {
+            return null;
+        }
+        return value.trim();
+    }
+
+    /**
      * 有效优先级：患者申请抬到 HIGH；其余用类型默认（不依赖历史全 HIGH 的库内字段）。
      */
     private static WorkspaceTaskPriority effectivePriority(WorkspaceTask task, WorkspaceTaskType type) {
@@ -1490,19 +1577,19 @@ public class CockpitService {
         if (b.contains("METRIC_ALERT")) {
             return "指标异常待跟进";
         }
-        // 交卷待确认须压过打卡/制定方案，避免左栏副文案与角标互相打架
+        // 交卷待确认须压过制定方案，避免左栏副文案与角标互相打架
         if (b.contains("INTAKE_REVIEW")
                 || (card.getTaskTypeLabels() != null
                         && card.getTaskTypeLabels().stream()
                                 .anyMatch(WorkspaceTaskLabels::isIntakeReviewLabel))) {
             return WorkspaceTaskLabels.INTAKE_REVIEW_LABEL;
         }
-        if (b.contains("PLAN_NUDGE")) {
-            return "打卡跟进";
-        }
         if (b.contains("FOLLOW_UP")) {
             if (card.getTaskTypeLabels().contains(FollowupType.ONBOARDING.label())) {
                 return FollowupType.ONBOARDING.label();
+            }
+            if (card.getTaskTypeLabels().contains(WorkspaceTaskLabels.CHECKIN_FOLLOWUP_LABEL)) {
+                return WorkspaceTaskLabels.CHECKIN_FOLLOWUP_LABEL;
             }
             return "定期随访";
         }

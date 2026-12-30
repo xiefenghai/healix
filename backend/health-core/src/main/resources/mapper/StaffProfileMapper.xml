@@ -4,7 +4,7 @@
 <mapper namespace="com.healix.core.identity.mapper.StaffProfileMapper">
 
     <select id="findByAccountId" resultType="com.healix.core.identity.domain.StaffProfile">
-        SELECT pk_id, id, tenant_id, account_id, display_name, mobile, title,
+        SELECT pk_id, id, tenant_id, account_id, display_name, mobile, title, gender,
                is_deleted, gmt_created, gmt_modified, gmt_deleted
         FROM staff_profile
         WHERE account_id = #{accountId} AND is_deleted = 0
@@ -13,7 +13,7 @@
     </select>
 
     <select id="listByAccountId" resultType="com.healix.core.identity.domain.StaffProfile">
-        SELECT pk_id, id, tenant_id, account_id, display_name, mobile, title,
+        SELECT pk_id, id, tenant_id, account_id, display_name, mobile, title, gender,
                is_deleted, gmt_created, gmt_modified, gmt_deleted
         FROM staff_profile
         WHERE account_id = #{accountId} AND is_deleted = 0
@@ -21,14 +21,14 @@
     </select>
 
     <select id="findByAccountAndTenant" resultType="com.healix.core.identity.domain.StaffProfile">
-        SELECT pk_id, id, tenant_id, account_id, display_name, mobile, title,
+        SELECT pk_id, id, tenant_id, account_id, display_name, mobile, title, gender,
                is_deleted, gmt_created, gmt_modified, gmt_deleted
         FROM staff_profile
         WHERE account_id = #{accountId} AND tenant_id = #{tenantId} AND is_deleted = 0
     </select>
 
     <select id="findById" resultType="com.healix.core.identity.domain.StaffProfile">
-        SELECT pk_id, id, tenant_id, account_id, display_name, mobile, title,
+        SELECT pk_id, id, tenant_id, account_id, display_name, mobile, title, gender,
                is_deleted, gmt_created, gmt_modified, gmt_deleted
         FROM staff_profile
         WHERE id = #{id} AND is_deleted = 0
@@ -36,11 +36,11 @@
 
     <insert id="insert" useGeneratedKeys="true" keyProperty="pkId">
         INSERT INTO staff_profile(
-            id, tenant_id, account_id, display_name, mobile, title,
+            id, tenant_id, account_id, display_name, mobile, title, gender,
             is_deleted, gmt_created, gmt_modified, gmt_deleted
         )
         VALUES (
-            #{id}, #{tenantId}, #{accountId}, #{displayName}, #{mobile}, #{title},
+            #{id}, #{tenantId}, #{accountId}, #{displayName}, #{mobile}, #{title}, #{gender},
             #{isDeleted}, #{gmtCreated}, #{gmtModified}, #{gmtDeleted}
         )
     </insert>
@@ -50,6 +50,7 @@
         SET display_name = #{displayName},
             mobile = #{mobile},
             title = #{title},
+            gender = #{gender},
             gmt_modified = #{gmtModified}
         WHERE id = #{id} AND is_deleted = 0
     </update>
@@ -86,6 +87,7 @@
                p.display_name AS displayName,
                p.mobile,
                p.title,
+               p.gender,
                a.status,
                p.gmt_created AS createdAt
         <include refid="staffByTenantWhere"/>

@@ -8,8 +8,9 @@ spring:
       enabled: true
   servlet:
     multipart:
-      max-file-size: 5MB
-      max-request-size: 21MB
+      # 上限只对 /media/upload 生效，其余上传接口仍由 MultipartConfig 限制为 5MB / 21MB
+      max-file-size: 50MB
+      max-request-size: 51MB
   datasource:
     url: jdbc:mysql://localhost:3306/healix?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
     username: healix
@@ -33,7 +34,7 @@ spring:
       base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
       chat:
         options:
-          model: ${DEEPSEEK_CHAT_MODEL:deepseek-chat}
+          model: ${DEEPSEEK_CHAT_MODEL:deepseek-flash}
           temperature: 0.3
 
 mybatis:
@@ -91,12 +92,16 @@ healix:
     api-key: ${DEEPSEEK_API_KEY:${spring.ai.openai.api-key:}}
     base-url: ${DEEPSEEK_BASE_URL:${spring.ai.openai.base-url:https://api.deepseek.com}}
     models:
-      chat: ${DEEPSEEK_CHAT_MODEL:${spring.ai.openai.chat.options.model:deepseek-chat}}
-      vision: ${VISION_MODEL:deepseek-v4-flash-vision-exp}
+      chat: ${DEEPSEEK_CHAT_MODEL:${spring.ai.openai.chat.options.model:deepseek-flash}}
+      vision: ${VISION_MODEL:deepseek-flash}
     vision:
       api-key: ${VISION_API_KEY:${DEEPSEEK_API_KEY:${spring.ai.openai.api-key:}}}
       base-url: ${VISION_BASE_URL:${DEEPSEEK_BASE_URL:${spring.ai.openai.base-url:https://api.deepseek.com}}}
-      model: ${VISION_MODEL:deepseek-v4-flash-vision-exp}
+      model: ${VISION_MODEL:deepseek-flash}
+    asr:
+      enabled: ${AGENT_ASR_ENABLED:true}
+      max-duration-seconds: ${AGENT_ASR_MAX_DURATION_SECONDS:60}
+      max-bytes: ${AGENT_ASR_MAX_BYTES:5242880}
     max-tokens: 8192
     timeout-seconds: 60
     llm:
@@ -106,6 +111,11 @@ healix:
       log-payload: ${AGENT_LLM_LOG_PAYLOAD:false}
     ocr:
       mode: ${AGENT_OCR_MODE:TEXT_LLM}
+    care-chat:
+      # 患者沟通 AI 建议回复是否开启模型思考；默认关闭以缩短等待
+      thinking: ${AGENT_CARE_CHAT_THINKING:false}
+      # 患者沟通提取入档是否开启模型思考；默认关闭以缩短等待
+      extract-thinking: ${AGENT_CARE_CHAT_EXTRACT_THINKING:false}
   influx:
     enabled: ${INFLUX_ENABLED:false}
     url: ${INFLUX_URL:http://localhost:8086}
@@ -116,8 +126,24 @@ healix:
     tick-ms: ${JOB_TICK_MS:60000}
     timeout-minutes: ${JOB_TIMEOUT_MINUTES:8}
   storage:
+    # local 或 cos；密钥只从环境变量注入
+    type: ${STORAGE_TYPE:local}
+    # 私有文件临时链接有效期（秒）
+    presign-ttl-seconds: ${STORAGE_PRESIGN_TTL_SECONDS:900}
     local:
+      # 旧版图片存储目录（stored_object）
       dir: ${HEALIX_STORAGE_DIR:./data/objects}
+      base-dir: ${STORAGE_LOCAL_DIR:./data/uploads}
+    cos:
+      secret-id: ${COS_SECRET_ID:}
+      secret-key: ${COS_SECRET_KEY:}
+      region: ${COS_REGION:ap-shanghai}
+      # 测试与线上各用独立私有桶
+      bucket: ${COS_BUCKET:}
+      # 环境前缀，只能是 dev / test / prod
+      key-prefix: ${COS_KEY_PREFIX:dev}
+      # 可选：存储桶绑定的自定义 https 域名，用于生成访问链接
+      custom-domain: ${COS_CUSTOM_DOMAIN:}
   # AI 链路观测：默认关闭；关闭时不创建观测连接池。开启后使用独立池，不占用业务连接。
   obs:
     enabled: ${HEALIX_OBS_ENABLED:false}
@@ -145,6 +171,9 @@ logging:
     com.healix.agent.ocr: INFO
     com.healix.agent.gateway: INFO
     dev.langchain4j: WARN
+    com.qcloud.cos: WARN
+    org.apache.pdfbox: ERROR
+    org.apache.fontbox: ERROR
     # 未登录/无权限被拒是常态，不需要每次打完整 AccessDeniedException 堆栈
     org.springframework.security: WARN
     org.springframework.security.web.access: WARN

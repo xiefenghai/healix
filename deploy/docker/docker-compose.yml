@@ -64,7 +64,8 @@ services:
       AGENT_LLM_ENABLED: ${AGENT_LLM_ENABLED:-true}
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-sk-placeholder}
       DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
-      DEEPSEEK_CHAT_MODEL: ${DEEPSEEK_CHAT_MODEL:-deepseek-chat}
+      DEEPSEEK_CHAT_MODEL: ${DEEPSEEK_CHAT_MODEL:-deepseek-flash}
+      VISION_MODEL: ${VISION_MODEL:-deepseek-flash}
       AGENT_OCR_MODE: ${AGENT_OCR_MODE:-TEXT_LLM}
       HEALIX_AGENT_PATIENT_ENABLED: ${PATIENT_AGENT_ENABLED:-false}
       AGENT_PATIENT_DAILY_CAP: ${AGENT_PATIENT_DAILY_CAP:-50}
@@ -74,6 +75,16 @@ services:
       # C 端短信：有值则固定验证码（联调）；空则走真实 OTP 落库（尚无短信网关时请保留 mock）
       HEALIX_SMS_MOCK_CODE: ${HEALIX_SMS_MOCK_CODE:-}
       HEALIX_SMS_LOG_CODE: ${HEALIX_SMS_LOG_CODE:-false}
+      # 私有文件存储：默认线上桶，填了 COS_SECRET_ID 即启用 COS，否则存本机目录
+      STORAGE_TYPE: ${STORAGE_TYPE:-${COS_SECRET_ID:+cos}}
+      STORAGE_LOCAL_DIR: /app/data/uploads
+      STORAGE_PRESIGN_TTL_SECONDS: ${STORAGE_PRESIGN_TTL_SECONDS:-900}
+      COS_SECRET_ID: ${COS_SECRET_ID:-}
+      COS_SECRET_KEY: ${COS_SECRET_KEY:-}
+      COS_REGION: ${COS_REGION:-ap-shanghai}
+      COS_BUCKET: ${COS_BUCKET:-healix-media-prod-1502064603}
+      COS_KEY_PREFIX: ${COS_KEY_PREFIX:-prod}
+      COS_CUSTOM_DOMAIN: ${COS_CUSTOM_DOMAIN:-https://media.healixapp.com}
       INFLUX_ENABLED: "false"
       MANAGEMENT_TRACING_ENABLED: "false"
       MANAGEMENT_ZIPKIN_TRACING_ENDPOINT: ""
@@ -83,6 +94,7 @@ services:
     volumes:
       - ./release/healix.jar:/app/healix.jar:ro
       - ./logs:/app/logs
+      - ./data:/app/data
 
   nginx:
     image: nginx:1.27-alpine

@@ -2,7 +2,6 @@ package com.healix.core.assessment.service;
 
 import com.healix.common.domain.EntityMeta;
 import com.healix.common.util.JsonUtils;
-import com.healix.core.assessment.catalog.AssessmentCategory;
 import com.healix.core.assessment.catalog.AssessmentStatus;
 import com.healix.core.assessment.catalog.AssessmentTier;
 import com.healix.core.assessment.catalog.AssessmentTriggerSource;
@@ -37,7 +36,7 @@ import org.springframework.util.DigestUtils;
  *   <li>自动 / 问卷触发：结果指纹不变时只刷新「最近计算时间」，不新增快照
  *   <li>手动重新评估：无论指纹是否变化都落快照，便于留痕与前端刷新展示
  *   <li>不再适用的引擎（如确诊后的风险引擎）在最新表置为失效
- *   <li>统一等级升到高 / 很高、风险引擎疑似已患病 → 工作台任务
+ *   <li>统一等级升到高 / 很高 → 工作台任务
  * </ul>
  */
 @Slf4j
@@ -75,9 +74,6 @@ public class AssessmentRecomputeService {
             if (!engine.applicable(ctx)) {
                 if (prev != null && prev.effective()) {
                     storeMapper.deactivateLatest(peopleId, engine.code(), startedAt);
-                }
-                if (engine.category() == AssessmentCategory.RISK) {
-                    closeSuspicionQuietly(tenantId, peopleId, engine.diseaseCode());
                 }
                 closeEscalationQuietly(tenantId, peopleId, engine.code());
                 continue;
@@ -145,29 +141,8 @@ public class AssessmentRecomputeService {
                 // 仅在完整结果且已不在高/很高时关单；缺项 INCOMPLETE 不关，避免误消高风险跟进
                 closeEscalationQuietly(tenantId, peopleId, engine.code());
             }
-            if (engine.category() == AssessmentCategory.RISK) {
-                if (result.getSuspicion() != null) {
-                    Map<String, Object> payload = new LinkedHashMap<>();
-                    payload.put("engineCode", engine.code());
-                    payload.put("diseaseCode", result.getSuspicion().diseaseCode());
-                    payload.put("snapshotId", change.snapshot().getId());
-                    payload.put("reason", result.getSuspicion().reason());
-                    taskGenerator.onAssessmentSuspected(
-                            tenantId, peopleId, result.getSuspicion().diseaseCode(), result.getSuspicion().reason(), payload);
-                } else {
-                    taskGenerator.closeAssessmentSuspected(tenantId, peopleId, engine.diseaseCode());
-                }
-            }
         } catch (RuntimeException e) {
             log.warn("assessment closed loop failed people={} engine={}: {}", peopleId, engine.code(), e.getMessage());
-        }
-    }
-
-    private void closeSuspicionQuietly(String tenantId, String peopleId, String diseaseCode) {
-        try {
-            taskGenerator.closeAssessmentSuspected(tenantId, peopleId, diseaseCode);
-        } catch (RuntimeException e) {
-            log.debug("close suspicion task failed people={}: {}", peopleId, e.getMessage());
         }
     }
 

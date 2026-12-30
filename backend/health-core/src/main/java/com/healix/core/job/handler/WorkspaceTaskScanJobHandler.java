@@ -36,8 +36,7 @@ public class WorkspaceTaskScanJobHandler implements JobHandler {
         long expired = 0;
         long teamAssign = 0;
         long planCreate = 0;
-        long nudgeOpen = 0;
-        long nudgeUpdate = 0;
+        long checkinFollowup = 0;
         long metricOpen = 0;
         long metricMerged = 0;
         for (Tenant tenant : tenantMapper.listByStatus("ACTIVE")) {
@@ -53,8 +52,7 @@ public class WorkspaceTaskScanJobHandler implements JobHandler {
                 expired += c.expired();
                 teamAssign += c.teamAssignOpened();
                 planCreate += c.planCreateOpened();
-                nudgeOpen += c.planNudgeOpened();
-                nudgeUpdate += c.planNudgeUpdated();
+                checkinFollowup += c.checkinFollowupOpened();
                 metricOpen += c.metricOpened();
                 metricMerged += c.metricMerged();
             }
@@ -66,13 +64,12 @@ public class WorkspaceTaskScanJobHandler implements JobHandler {
         detail.put("expired", expired);
         detail.put("teamAssignOpened", teamAssign);
         detail.put("planCreateOpened", planCreate);
-        detail.put("planNudgeOpened", nudgeOpen);
-        detail.put("planNudgeUpdated", nudgeUpdate);
+        detail.put("checkinFollowupOpened", checkinFollowup);
         detail.put("metricOpened", metricOpen);
         detail.put("metricMerged", metricMerged);
         return JobResult.of(
                 "扫描 " + orgs + " 个机构，开单 "
-                        + (teamAssign + planCreate + nudgeOpen + metricOpen)
+                        + (teamAssign + planCreate + checkinFollowup + metricOpen)
                         + " 张",
                 detail);
     }

@@ -11,6 +11,7 @@ import com.healix.agent.memory.AgentConversationService;
 import com.healix.core.archive.service.ArchiveAccessService;
 import com.healix.core.archive.service.ArchiveOperatorContext;
 import com.healix.core.archive.service.BasicArchiveService;
+import com.healix.core.carechat.service.CareChatFacade;
 import com.healix.core.job.support.JobCronSupport;
 import com.healix.core.vitals.service.VitalService;
 import java.math.BigDecimal;
@@ -24,6 +25,7 @@ import java.util.Map;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -64,6 +66,10 @@ public class ChatExtractService {
     private final VitalService vitalService;
     private final AgentConversationService conversationService;
     private final ArchiveAccessService archiveAccessService;
+    private final CareChatFacade careChatFacade;
+
+    @Value("${healix.agent.care-chat.extract-thinking:false}")
+    boolean careChatThinking;
 
     public ChatExtractCard extract(String tenantId, String peopleId, String text) {
         String body = text == null ? "" : text.trim();
@@ -88,6 +94,43 @@ public class ChatExtractService {
                 card.getItems().size(),
                 card.getIgnored().size());
         return card;
+    }
+
+    /** 患者沟通提取结果，附带模型原始输出与用量供审计。 */
+    public record CareChatExtraction(ChatExtractCard card, LlmResponse llm) {}
+
+    /**
+     * 从患者沟通的若干条消息里提取。沿用同一套提示词与归一化，
+     * 但逐条按消息发送日期解析「今天」「昨天」，并给每行记下来源消息。
+     */
+    public CareChatExtraction extractFromMessages(
+            String tenantId, String peopleId, List<CareChatExtractSource> sources) {
+        String body = CareChatExtractAssembler.prompt(sources);
+        if (body.length() > MAX_CHARS + 1500) {
+            throw new BusinessException("消息内容过长，请减少条数后再提取");
+        }
+        String system = SYSTEM_PROMPT + CareChatExtractAssembler.PROMPT_SUFFIX;
+        // 弹框内同步等待，默认关闭思考；结果仍由健管师逐条核对
+        LlmResponse response = careChatThinking
+                ? llmClient.chat("care-chat-extract", system, body, List.of())
+                : llmClient.chatWithoutThinking("care-chat-extract", system, body);
+        if (response == null || !response.fromLlm() || !StringUtils.hasText(response.content())) {
+            throw new BusinessException("这次没整理成功");
+        }
+        ChatExtractLlmPayload payload = parse(response.content());
+        ChatExtractCard card = CareChatExtractAssembler.assemble(
+                sources, payload, LocalDate.now(JobCronSupport.ZONE));
+        card.setPeopleId(peopleId);
+        fillCurrentArchive(tenantId, peopleId, card);
+        markDuplicates(tenantId, peopleId, card);
+        CareChatExtractAssembler.markExisting(card, sources, (metric, from, to) -> vitalService.list(tenantId, peopleId, metric, from, to));
+        log.info(
+                "care chat extract peopleId={} messages={} rows={} ignored={}",
+                peopleId,
+                sources.size(),
+                card.getItems().size(),
+                card.getIgnored().size());
+        return new CareChatExtraction(card, response);
     }
 
     /** 问卷打开时：按题目清单让模型抽取，确认后由前端写入问卷草稿。 */
@@ -161,6 +204,7 @@ public class ChatExtractService {
         }
         assertNoArchiveLeftBehind(card, writeIds, dropIds);
         if (!rows.isEmpty()) {
+            markCareChatSources(tenantId, orgId, staffId, peopleId, card, writeIds, byId);
             confirm(tenantId, orgId, staffId, peopleId, card, rows);
             card.setWrittenCount(card.getWrittenCount() + rows.size());
             for (Map<String, Object> raw : rows) {
@@ -176,6 +220,37 @@ public class ChatExtractService {
         }
         conversationService.saveChatExtract(messageId, card);
         return card.getStatus();
+    }
+
+    /** 先锁来源消息再写库，同一事务内完成；驾驶舱的核对卡没有来源消息，直接跳过。 */
+    private void markCareChatSources(
+            String tenantId,
+            String orgId,
+            String staffId,
+            String peopleId,
+            ChatExtractCard card,
+            Set<String> writeIds,
+            Map<String, ChatExtractRow> byId) {
+        Map<String, String> seen = card.getSeenExtractedAt() == null ? Map.of() : card.getSeenExtractedAt();
+        Map<String, LocalDateTime> sources = new LinkedHashMap<>();
+        for (String id : writeIds) {
+            String source = byId.get(id).getSourceMessageId();
+            if (StringUtils.hasText(source)) {
+                String at = seen.get(source);
+                sources.put(source, StringUtils.hasText(at) ? LocalDateTime.parse(at) : null);
+            }
+        }
+        if (sources.isEmpty()) {
+            return;
+        }
+        Set<String> allowed = new LinkedHashSet<>();
+        // 同一张卡分批确认时，前一批已标记过的消息不算冲突
+        for (ChatExtractRow item : card.getItems()) {
+            if ("WRITTEN".equals(item.getOutcome()) && StringUtils.hasText(item.getSourceMessageId())) {
+                allowed.add(item.getSourceMessageId());
+            }
+        }
+        careChatFacade.markExtracted(tenantId, orgId, peopleId, staffId, sources, allowed);
     }
 
     /** 整张卡都丢弃、且没有任何一行写入时，可以重新打开核对。 */
@@ -710,7 +785,8 @@ public class ChatExtractService {
                 field 必须是下面清单里的 code。原文没提到的题不要输出。不要推测，不要补默认值。
                 ENUM 的 value 用选项 code。MULTI 的 value 用选项 code 数组。NUMBER 和 YEAR 用数字。
                 DATE 用 YYYY-MM-DD，TIME 用 HH:mm。TEXT 只摘原文里的短句。
-                quote 必须是用户原文中的连续片段，不要改写。一次最多 12 题。
+                quote 必须是用户原文中的连续片段，不要改写。
+                原文提到的题目都要输出，不要只挑一部分，也不要限制条数。同一题只输出一次。
                 同一题如果原文里有两个不同的说法，items 只保留先出现的那一个，另一个放进 ignored，reason 写明另一个值。
                 可填写的题目：
                 """);

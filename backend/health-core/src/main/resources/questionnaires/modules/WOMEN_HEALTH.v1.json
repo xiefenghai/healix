@@ -2,7 +2,7 @@
   "code": "WOMEN_HEALTH",
   "version": 1,
   "title": "女性健康",
-  "script": "接下来有几个和女性健康相关的问题，主要是为了方案更安全。不方便说的可以跳过，我们尊重您的选择。",
+  "script": "有两个和安全有关的问题，方便的话请告诉我。您现在有没有在备孕、怀孕或者哺乳？以前怀孕的时候，医生有没有说过血糖偏高？不方便说的，可以先不答。",
   "items": [
     {
       "field": "basic.women.reproductiveStatus",

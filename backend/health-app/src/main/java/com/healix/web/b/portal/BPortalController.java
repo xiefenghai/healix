@@ -182,6 +182,7 @@ public class BPortalController {
         return ApiResult.ok(new StaffSessionResponse(
                 profile.getId(),
                 profile.getDisplayName(),
+                profile.getGender(),
                 profile.getTenantId(),
                 ctx.getCurrentOrgId(),
                 roles,
@@ -288,6 +289,7 @@ public class BPortalController {
                         request.displayName(),
                         request.mobile(),
                         request.title(),
+                        request.gender(),
                         request.roleCode(),
                         request.orgIds()),
                 accountId));
@@ -317,6 +319,7 @@ public class BPortalController {
                         request.displayName(),
                         request.mobile(),
                         request.title(),
+                        request.gender(),
                         request.status(),
                         request.password()),
                 accountId));
@@ -404,6 +407,7 @@ public class BPortalController {
             @NotBlank String displayName,
             String mobile,
             String title,
+            String gender,
             String roleCode,
             List<String> orgIds) {
     }
@@ -412,6 +416,7 @@ public class BPortalController {
             @NotBlank String displayName,
             String mobile,
             String title,
+            String gender,
             String status,
             @Size(min = 8) String password) {
     }
@@ -442,6 +447,7 @@ public class BPortalController {
     public record StaffSessionResponse(
             String staffId,
             String displayName,
+            String gender,
             String tenantId,
             String currentOrgId,
             Set<String> roles,

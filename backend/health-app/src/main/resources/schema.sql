@@ -130,6 +130,7 @@ CREATE TABLE IF NOT EXISTS staff_profile (
     display_name    VARCHAR(64)  NULL COMMENT '显示名称',
     mobile          VARCHAR(32)  NULL COMMENT '手机号',
     title           VARCHAR(64)  NULL COMMENT '职称/头衔',
+    gender          VARCHAR(16)  NULL COMMENT '性别：MALE/FEMALE',
     is_deleted      TINYINT      NOT NULL DEFAULT 0 COMMENT '是否删除：0未删除 1已删除',
     gmt_created     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '记录创建时间',
     gmt_modified    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '记录修改时间',
@@ -515,6 +516,7 @@ CREATE TABLE IF NOT EXISTS care_team_member (
     UNIQUE KEY uk_care_team_member_id (id),
     KEY idx_care_member_team (team_id, is_deleted),
     KEY idx_care_member_staff (team_id, staff_id),
+    KEY idx_care_member_staff_org (staff_id, org_id, is_deleted),
     KEY idx_care_member_people_org (org_id, people_id, is_deleted),
     KEY idx_care_member_tenant (tenant_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='健管组成员';
@@ -700,6 +702,8 @@ CREATE TABLE IF NOT EXISTS agent_interaction_log (
     final_reply         LONGTEXT     NULL COMMENT '最终回复',
     prompt_tokens       INT          NULL COMMENT 'Prompt Token 数',
     completion_tokens   INT          NULL COMMENT '补全 Token 数',
+    elapsed_ms          INT          NULL COMMENT '本次交互总耗时（毫秒），含上下文准备',
+    llm_elapsed_ms      INT          NULL COMMENT '其中模型调用耗时（毫秒）',
     is_deleted          TINYINT      NOT NULL DEFAULT 0 COMMENT '是否删除：0未删除 1已删除',
     gmt_created         DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '记录创建时间',
     gmt_modified        DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '记录修改时间',
@@ -1304,7 +1308,7 @@ CREATE TABLE IF NOT EXISTS workspace_task (
     tenant_id               VARCHAR(32)  NOT NULL COMMENT '所属租户业务ID',
     org_id                  VARCHAR(32)  NOT NULL COMMENT '所属机构业务ID',
     people_id               VARCHAR(32)  NOT NULL COMMENT '患者业务ID',
-    task_type               VARCHAR(32)  NOT NULL COMMENT 'TEAM_ASSIGN/PLAN_CREATE/PLAN_NUDGE/METRIC_ALERT/FOLLOW_UP/REPORT_REVIEW',
+    task_type               VARCHAR(32)  NOT NULL COMMENT 'TEAM_ASSIGN/PLAN_CREATE/METRIC_ALERT/FOLLOW_UP/REPORT_REVIEW',
     biz_key                 VARCHAR(128) NOT NULL COMMENT '去重业务键',
     open_dedup_key          VARCHAR(160) GENERATED ALWAYS AS (
         CASE
@@ -1333,7 +1337,8 @@ CREATE TABLE IF NOT EXISTS workspace_task (
     UNIQUE KEY uk_workspace_task_open (tenant_id, org_id, open_dedup_key, gmt_deleted),
     KEY idx_workspace_task_org_assignee (org_id, status, assignee_staff_id),
     KEY idx_workspace_task_org_people (org_id, people_id, status),
-    KEY idx_workspace_task_org_type (org_id, task_type, status)
+    KEY idx_workspace_task_org_type (org_id, task_type, status),
+    KEY idx_workspace_task_org_done_by (org_id, done_by_staff_id, done_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='机构工作台待办（公共池/个人池）';
 
 CREATE TABLE IF NOT EXISTS followup_record (
@@ -1343,7 +1348,7 @@ CREATE TABLE IF NOT EXISTS followup_record (
     org_id                  VARCHAR(32)  NOT NULL COMMENT '所属机构业务ID',
     people_id               VARCHAR(32)  NOT NULL COMMENT '患者业务ID',
     workspace_task_id       VARCHAR(32)  NULL COMMENT '绑定的 workspace_task.id；可空',
-    record_type             VARCHAR(32)  NOT NULL COMMENT 'PLAN_NUDGE/METRIC_REVIEW/PERIODIC',
+    record_type             VARCHAR(32)  NOT NULL COMMENT 'METRIC_REVIEW/PERIODIC/EXERCISE_REVIEW',
     source                  VARCHAR(32)  NOT NULL COMMENT 'MANUAL/WORKSPACE_TASK/ESCALATE/SCHEDULE_JOB/PATIENT_REQUEST',
     status                  VARCHAR(16)  NOT NULL DEFAULT 'OPEN' COMMENT 'OPEN/DONE/CANCELLED',
     title                   VARCHAR(128) NOT NULL COMMENT '标题',
@@ -1367,8 +1372,9 @@ CREATE TABLE IF NOT EXISTS followup_record (
     KEY idx_followup_org_status (org_id, status, due_at),
     KEY idx_followup_task (workspace_task_id),
     KEY idx_followup_assignee (assignee_staff_id, status),
-    KEY idx_followup_type (org_id, record_type, status)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='随访记录（打卡跟进/指标异常处理/定期随访）';
+    KEY idx_followup_type (org_id, record_type, status),
+    KEY idx_followup_org_completed_by (org_id, completed_by_staff_id, completed_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='随访记录（指标异常处理/定期随访/运动不适处理）';
 
 -- =============================================================================
 -- 患病风险评估快照（跟人；无机构字段）
@@ -1496,10 +1502,13 @@ CREATE TABLE IF NOT EXISTS care_chat_message (
     sender_type             VARCHAR(16)  NOT NULL COMMENT 'STAFF/PATIENT',
     sender_staff_id         VARCHAR(32)  NULL COMMENT '健管侧 staff_profile.id',
     sender_account_id       VARCHAR(32)  NULL COMMENT '患者侧 people_account.id',
-    content_type            VARCHAR(16)  NOT NULL DEFAULT 'TEXT' COMMENT 'TEXT/IMAGE',
-    content                 VARCHAR(2000) NOT NULL COMMENT '正文',
+    content_type            VARCHAR(16)  NOT NULL DEFAULT 'TEXT' COMMENT 'TEXT/IMAGE/FILE',
+    content                 VARCHAR(2000) NOT NULL COMMENT '正文；附件消息存摘要',
+    media_file_id           VARCHAR(32)  NULL COMMENT '附件 media_file.id',
     client_msg_id           VARCHAR(64)  NULL COMMENT '客户端防重 ID',
     recalled_at             DATETIME     NULL COMMENT '撤回时间（P1）',
+    extracted_at            DATETIME     NULL COMMENT '最近一次提取入档时间',
+    extracted_by            VARCHAR(32)  NULL COMMENT '最近一次提取入档的 staff_profile.id',
     is_deleted              TINYINT      NOT NULL DEFAULT 0 COMMENT '是否删除：0未删除 1已删除',
     gmt_created             DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '记录创建时间',
     gmt_modified            DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '记录修改时间',
@@ -1507,9 +1516,32 @@ CREATE TABLE IF NOT EXISTS care_chat_message (
     PRIMARY KEY (pk_id),
     UNIQUE KEY uk_care_chat_message_id (id),
     UNIQUE KEY uk_care_chat_message_client (thread_id, client_msg_id, gmt_deleted),
+    UNIQUE KEY uk_care_chat_message_media (media_file_id),
     KEY idx_care_chat_message_thread (thread_id, gmt_created),
     KEY idx_care_chat_message_staff (tenant_id, sender_staff_id, gmt_created)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='健管沟通消息气泡';
+
+CREATE TABLE IF NOT EXISTS media_file (
+    id                      VARCHAR(32)  NOT NULL COMMENT '业务主键（雪花）',
+    tenant_id               VARCHAR(32)  NOT NULL COMMENT '所属租户业务ID',
+    org_id                  VARCHAR(32)  NOT NULL COMMENT '所属机构业务ID',
+    people_id               VARCHAR(32)  NULL COMMENT '所属患者业务ID，机构级文件为空',
+    biz_type                VARCHAR(32)  NOT NULL COMMENT 'CHAT_IMAGE/CHAT_FILE/LAB_REPORT',
+    storage_type            VARCHAR(16)  NOT NULL COMMENT 'local/cos',
+    bucket                  VARCHAR(128) NULL COMMENT 'COS 存储桶，本地存储为空',
+    object_key              VARCHAR(255) NOT NULL COMMENT '{env}/org/{orgId}/patient/{peopleId}/{bizType}/{yyyyMM}/{uuid}.{ext}',
+    original_name           VARCHAR(255) NOT NULL COMMENT '原始文件名',
+    mime_type               VARCHAR(64)  NOT NULL COMMENT '按文件头识别的 MIME',
+    file_size               BIGINT       NOT NULL COMMENT '字节数',
+    uploader_type           VARCHAR(16)  NOT NULL COMMENT 'STAFF/PATIENT',
+    uploader_id             VARCHAR(32)  NOT NULL COMMENT 'staff_profile.id 或 people_account.id',
+    created_at              DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '上传时间',
+    deleted_at              DATETIME     NULL COMMENT '删除时间，NULL 为有效',
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_media_file_key (object_key),
+    KEY idx_media_file_owner (tenant_id, org_id, people_id, created_at),
+    KEY idx_media_file_people (people_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='媒体文件元数据，不存文件本体';
 
 CREATE TABLE IF NOT EXISTS food_item (
     pk_id                   BIGINT       NOT NULL AUTO_INCREMENT COMMENT '物理主键自增',

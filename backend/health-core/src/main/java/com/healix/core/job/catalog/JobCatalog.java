@@ -19,7 +19,6 @@ public class JobCatalog {
     public static final String REWARD_SETTLE = "REWARD_SETTLE";
     public static final String REWARD_EVENING_REMIND = "REWARD_EVENING_REMIND";
     public static final String REWARD_WEEKLY = "REWARD_WEEKLY";
-    public static final String REWARD_FLAME_NUDGE = "REWARD_FLAME_NUDGE";
     public static final String MEDICATION_REMIND = "MEDICATION_REMIND";
     public static final String ASSESSMENT_RECOMPUTE = "ASSESSMENT_RECOMPUTE";
     public static final String ASSESSMENT_DAILY_SWEEP = "ASSESSMENT_DAILY_SWEEP";
@@ -38,7 +37,7 @@ public class JobCatalog {
             new JobCatalogSpec(
                     WORKSPACE_TASK_SCAN,
                     "工作台任务扫描",
-                    "扫描未入组、未出方案、连续未打卡与居家指标异常并开单",
+                    "扫描未入组、未出方案、连续 3 天未完成打卡与居家指标异常并开单",
                     "0 15 0 * * *",
                     "{\"batchSize\":200}"),
             new JobCatalogSpec(
@@ -82,12 +81,6 @@ public class JobCatalog {
                     "周挑战结算与生成",
                     "每周一结算上周周挑战并发放本周挑战；其余日仅补建本周挑战",
                     "0 20 0 * * *",
-                    "{}"),
-            new JobCatalogSpec(
-                    REWARD_FLAME_NUDGE,
-                    "火苗中断跟进",
-                    "火苗中断 ≥3 天的患者，开或更新工作台打卡跟进任务（与方案未完成催办共用 PLAN_NUDGE，不重复派单）",
-                    "0 25 0 * * *",
                     "{}"),
             new JobCatalogSpec(
                     MEDICATION_REMIND,

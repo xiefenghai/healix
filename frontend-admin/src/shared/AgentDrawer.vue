@@ -1,8 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from './http'
+import {
+  onAgentCarePlanDraftDiscarded,
+  onAgentReportDraftSettled,
+  type AgentReportSettleReason,
+} from './agent-events'
 import { AGENT_FULL_NAME, AGENT_LOGO, AGENT_NAME, AGENT_WELCOME } from './agent-brand'
 import { postSse } from './agent-stream'
 import {
@@ -14,11 +19,10 @@ import {
   type ActivityItem,
 } from './agent-activity'
 import AgentActivityPanel from './AgentActivityPanel.vue'
-import CarePlanThinkStream from './CarePlanThinkStream.vue'
 import AgentCarePlanCard from './AgentCarePlanCard.vue'
 import AgentOcrReviewCard from './AgentOcrReviewCard.vue'
 import ChatExtractReviewCard from './ChatExtractReviewCard.vue'
-import { asChatExtract, blockPlainEnter, chatExtractFromActions, type ChatExtractReview } from './chat-extract'
+import { asChatExtract, chatExtractFromActions, type ChatExtractReview } from './chat-extract'
 import AgentReportReviewCard from './AgentReportReviewCard.vue'
 import CarePlanPreviewDialog, { type CarePlanPreviewData } from './CarePlanPreviewDialog.vue'
 import {
@@ -255,7 +259,8 @@ function applyAgentResult(
     data.capability === 'OCR_LAB' ||
     data.capability === 'OCR_EXAM' ||
     data.capability === 'OCR_MED' ||
-    data.capability === 'GENERAL_CHAT'
+    data.capability === 'GENERAL_CHAT' ||
+    data.capability === 'INTENT_CLARIFY'
   ) {
     stickyCapability.value = null
   }
@@ -292,6 +297,10 @@ async function sendMessage(
   image?: { base64: string; mimeType: string; name?: string; previewUrl?: string } | null,
 ) {
   if (!message.trim() && !image) return
+  if (message.trim().length > 4000) {
+    ElMessage.info('内容太长，请拆短后再发')
+    return
+  }
   if (isArchivedSession.value) {
     ElMessage.info('当前为历史会话，请先点击「继续此会话」')
     return
@@ -796,6 +805,10 @@ function sheetModeToPath(peopleId: string, mode: string): string {
     case 'observations':
       return `${base}/observations/metrics`
     case 'care-chat':
+      // 在患者沟通工作区打开助手时，草稿直接回填当前会话
+      if (router.currentRoute.value.path === `/workspace/care-chat/${peopleId}`) {
+        return `/workspace/care-chat/${peopleId}`
+      }
       return `${base}/chat`
     case 'assessments':
       return `${base}/assessments`
@@ -880,35 +893,26 @@ async function openCarePlanPreview() {
 }
 
 function onComposerEnter() {
-  if (blockPlainEnter(input.value)) {
-    ElMessage.info('请点「整理这段记录」。要提问请缩短文字后再发送')
-    return
-  }
+  if (!input.value.trim()) return
   void sendMessage(input.value)
 }
 
-function organizeRecord() {
-  const text = input.value
-  if (!text.trim()) {
-    ElMessage.info('请先粘贴一段记录')
-    return
-  }
-  if (text.trim().length > 4000) {
-    ElMessage.info('请拆短后再贴')
-    return
-  }
-  // 软入口：不带硬 hint，后端 ReAct 选建档/整理等工具
-  void sendMessage(text)
-}
-
 function visibleActions(msg: ChatMessage) {
+  const seenDone = new Set<string>()
   return (msg.actions || []).filter((action) => {
     if (action.type === 'chat_extract') return false
-    if (!msg.carePlanPreview) return true
-    // 卡片已有主 CTA：气泡只留弱化「继续对话」
-    if (action.type === 'PREVIEW') return false
-    if (action.type === 'OPEN_SHEET' && action.path === 'care-plan') return false
-    if (action.path === 'PUBLISH_CARE_PLAN') return false
+    if (msg.carePlanPreview) {
+      // 卡片已有主 CTA：气泡只留弱化「继续对话」
+      if (action.type === 'PREVIEW') return false
+      if (action.type === 'OPEN_SHEET' && action.path === 'care-plan') return false
+      if (action.path === 'PUBLISH_CARE_PLAN') return false
+    }
+    // 结案标签去重（避免「草稿已丢弃」并排两枚）
+    if (action.runState === 'done') {
+      const key = String(action.label || '').trim() || `${action.type}:${action.path || ''}`
+      if (seenDone.has(key)) return false
+      seenDone.add(key)
+    }
     return true
   })
 }
@@ -1067,6 +1071,130 @@ watch(
     }
   },
 )
+
+function isCarePlanDraftDrawerAction(a: AgentAction) {
+  if (a.path === 'PUBLISH_CARE_PLAN') return true
+  if (a.label === '草稿已丢弃') return true
+  if (a.type === 'PREVIEW' && (a.path === 'care-plan' || /方案草稿|预览全文/.test(a.label || ''))) {
+    return true
+  }
+  if (a.type === 'OPEN_SHEET' && a.path === 'care-plan') {
+    return /确认发布|编辑方案草稿|查看方案草稿|预览全文|草稿已丢弃/.test(a.label || '')
+  }
+  return /确认发布方案|编辑方案草稿|查看方案草稿/.test(a.label || '')
+}
+
+function isReportReviewDrawerAction(a: AgentAction) {
+  if (a.path === 'PUBLISH_REPORT') return true
+  if (a.type === 'OPEN_SHEET' && a.path === 'reports') {
+    if (a.payload?.openReview || a.payload?.reportId) return true
+    return !!(a.label && /(审阅|使用点评草稿|确认发布)/.test(a.label))
+  }
+  return !!(a.label && /(使用点评草稿审阅|确认发布给患者|审阅管理报告)/.test(a.label))
+}
+
+function reportSettleDoneLabel(a: AgentAction, reason: AgentReportSettleReason) {
+  if (reason === 'skipped') return a.path === 'PUBLISH_REPORT' ? '已跳过报告' : '报告已跳过'
+  if (reason === 'voided') return '报告已作废'
+  return a.path === 'PUBLISH_REPORT' ? '已发布报告' : '报告已发布'
+}
+
+function retireCarePlanDraftDrawerActions(peopleId: string) {
+  if (!peopleId) return
+  for (const msg of messages.value) {
+    if (msg.actions?.length) {
+      let keptDone = false
+      const next: AgentAction[] = []
+      for (const a of msg.actions) {
+        const mine = !a.peopleId || a.peopleId === peopleId
+        if (!mine || !isCarePlanDraftDrawerAction(a)) {
+          next.push(a)
+          continue
+        }
+        if (keptDone) continue
+        a.runState = 'done'
+        a.label = '草稿已丢弃'
+        keptDone = true
+        next.push(a)
+      }
+      msg.actions = next
+    }
+    if (msg.carePlanPreview && msg.carePlanPreview.status !== 'ACTIVE') {
+      msg.carePlanPreview = {
+        ...msg.carePlanPreview,
+        status: 'DISCARDED',
+        statusLabel: '草稿已丢弃',
+      }
+    }
+  }
+}
+
+function retireReportReviewDrawerActions(
+  peopleId: string,
+  reason: AgentReportSettleReason,
+  reportId?: string,
+) {
+  if (!peopleId) return
+  const targetId = reportId?.trim() || ''
+  for (const msg of messages.value) {
+    if (!msg.actions?.length) continue
+    let keptDone = false
+    const next: AgentAction[] = []
+    for (const a of msg.actions) {
+      if (a.peopleId && a.peopleId !== peopleId) {
+        next.push(a)
+        continue
+      }
+      if (!isReportReviewDrawerAction(a)) {
+        next.push(a)
+        continue
+      }
+      const rid = typeof a.payload?.reportId === 'string' ? a.payload.reportId.trim() : ''
+      if (targetId && (!rid || rid !== targetId)) {
+        next.push(a)
+        continue
+      }
+      if (keptDone || a.runState === 'done') {
+        if (a.runState === 'done' && !keptDone) {
+          keptDone = true
+          next.push(a)
+        }
+        continue
+      }
+      a.runState = 'done'
+      a.label = reportSettleDoneLabel(a, reason)
+      keptDone = true
+      next.push(a)
+    }
+    msg.actions = next
+  }
+}
+
+let stopDrawerCarePlanDraftDiscarded: (() => void) | null = null
+let stopDrawerReportDraftSettled: (() => void) | null = null
+
+onMounted(() => {
+  stopDrawerCarePlanDraftDiscarded = onAgentCarePlanDraftDiscarded(
+    () => props.peopleId || '',
+    (id) => {
+      retireCarePlanDraftDrawerActions(id)
+      if (stickyCapability.value === 'CARE_PLAN') stickyCapability.value = null
+    },
+  )
+  stopDrawerReportDraftSettled = onAgentReportDraftSettled(
+    () => props.peopleId || '',
+    (ev) => {
+      retireReportReviewDrawerActions(ev.peopleId, ev.reason, ev.reportId)
+    },
+  )
+})
+
+onUnmounted(() => {
+  stopDrawerCarePlanDraftDiscarded?.()
+  stopDrawerCarePlanDraftDiscarded = null
+  stopDrawerReportDraftSettled?.()
+  stopDrawerReportDraftSettled = null
+})
 </script>
 
 <template>
@@ -1164,21 +1292,8 @@ watch(
               <span>{{ AGENT_NAME }}</span>
             </div>
 
-            <CarePlanThinkStream
-              v-if="
-                msg.streaming &&
-                msg.isCarePlan &&
-                !msg.carePlanPreview &&
-                !msg.streamContent
-              "
-              :items="msg.activity || []"
-              :streaming="true"
-            />
             <AgentActivityPanel
-              v-else-if="
-                !(msg.streaming && msg.isCarePlan) &&
-                (msg.activity?.length || msg.elapsedMs)
-              "
+              v-if="msg.activity?.length || msg.elapsedMs"
               :items="msg.activity || []"
               :streaming="msg.streaming"
               :elapsed-ms="msg.elapsedMs"
@@ -1305,16 +1420,7 @@ watch(
             @keydown.enter.exact.prevent="onComposerEnter"
           />
           <div class="composer-bar">
-            <span class="hint">Enter 发送 · 长文字请点整理这段记录</span>
-            <button
-              type="button"
-              class="send-btn ghost"
-              :disabled="sending || uploading || isArchivedSession || !input.trim()"
-              title="粘贴长文字后点此整理，由智能体识别建档或提取"
-              @click="organizeRecord"
-            >
-              整理这段记录
-            </button>
+            <span class="hint">Enter 发送 · 智能体自行判断建档、整理录入或其它操作</span>
             <button
               type="button"
               class="send-btn"
@@ -1446,8 +1552,9 @@ watch(
   width: 100%;
   height: 100%;
   object-fit: cover;
+  object-position: center 18%;
   display: block;
-  background: #fff;
+  background: #bee2ff;
 }
 
 .ai-avatar::after {
@@ -1765,7 +1872,12 @@ watch(
   display: flex;
   align-items: flex-start;
   gap: 6px;
-  padding: 2px 0;
+  padding: 1px 0;
+  margin-bottom: 2px;
+}
+
+.plain-body :deep(.reply-line.is-item:last-child) {
+  margin-bottom: 0;
 }
 
 .plain-body :deep(.item-idx) {

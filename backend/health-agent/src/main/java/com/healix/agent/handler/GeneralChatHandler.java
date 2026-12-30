@@ -568,7 +568,7 @@ public class GeneralChatHandler {
         String tpl =
                 SkillMarkdown.loadClasspath(
                         "skills/general-chat/org-system.md",
-                        "你是 Healix 灵犀。\n{{NEXT_STEP_RULE}}\n{{IDLE_RULE}}\n机构摘要：\n{{ORG_BRIEF}}");
+                        "你是 Healix 健管智能体。自我介绍只用「健管智能体」，不要自称灵犀。\n{{NEXT_STEP_RULE}}\n{{IDLE_RULE}}\n机构摘要：\n{{ORG_BRIEF}}");
         tpl = SkillMarkdown.apply(tpl, "NEXT_STEP_RULE", nextStepRule);
         tpl = SkillMarkdown.apply(tpl, "IDLE_RULE", idleRule);
         return SkillMarkdown.apply(tpl, "ORG_BRIEF", brief);
@@ -579,7 +579,7 @@ public class GeneralChatHandler {
         String tpl =
                 SkillMarkdown.loadClasspath(
                         "skills/general-chat/patient-system.md",
-                        "你是 Healix 灵犀。\n当前患者：{{DISPLAY_NAME}}\n焦点快照：\n{{FOCUS_TEXT}}\n档案与观测摘要：\n{{PATIENT_SNAPSHOT}}");
+                        "你是 Healix 健管智能体。自我介绍只用「健管智能体」，不要自称灵犀。\n当前患者：{{DISPLAY_NAME}}\n焦点快照：\n{{FOCUS_TEXT}}\n档案与观测摘要：\n{{PATIENT_SNAPSHOT}}");
         tpl = SkillMarkdown.apply(tpl, "DISPLAY_NAME", displayName);
         tpl = SkillMarkdown.apply(
                 tpl, "FOCUS_TEXT", StringUtils.hasText(focusText) ? focusText : "（暂无）");
@@ -588,9 +588,9 @@ public class GeneralChatHandler {
 
     private static String fallbackReply(boolean orgSession) {
         if (orgSession) {
-            return "灵犀暂时不可用。可点下方卡片开始，或点击「刷新今日建议」后重试。";
+            return "健管智能体暂时不可用。可点下方卡片开始，或点击「刷新今日建议」后重试。";
         }
-        return "灵犀暂时不可用（LLM 未启用或调用失败）。您可以尝试使用「制定管理方案」快捷能力。";
+        return "健管智能体暂时不可用（LLM 未启用或调用失败）。您可以尝试使用「制定管理方案」快捷能力。";
     }
 
     /** 拆分模型输出的思考区与回答区；无标记时整段视为回答。 */

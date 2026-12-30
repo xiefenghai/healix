@@ -210,7 +210,7 @@ async function escalateFollowup() {
   try {
     await api(`/api/b/v1/adherence/patients/${peopleId.value}/escalate`, {
       method: 'POST',
-      body: JSON.stringify({ openFollowup: true, openPlanNudge: false }),
+      body: JSON.stringify({ openFollowup: true }),
     })
     showToast('已创建依从随访待办')
     await load()

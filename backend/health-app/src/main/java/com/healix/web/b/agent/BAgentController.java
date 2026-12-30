@@ -1,10 +1,13 @@
 package com.healix.web.b.agent;
 
+import com.healix.agent.asr.AsrService;
 import com.healix.agent.gateway.AgentAction;
 import com.healix.agent.gateway.AgentChatCommand;
 import com.healix.agent.gateway.AgentResponse;
 import com.healix.agent.gateway.StaffAgentGateway;
 import com.healix.agent.gateway.StaffAgentGateway.CapabilityView;
+import com.healix.agent.llm.DeepSeekAsrClient.AsrTranscript;
+import com.healix.common.exception.BusinessException;
 import com.healix.agent.memory.AgentConversationService;
 import com.healix.agent.memory.AgentConversationService.SessionBundle;
 import com.healix.agent.memory.AgentConversationService.SessionSummary;
@@ -31,6 +34,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 /**
@@ -46,6 +50,7 @@ public class BAgentController {
 
     private final StaffAgentGateway staffAgentGateway;
     private final AgentConversationService conversationService;
+    private final AsrService asrService;
 
     @GetMapping("/capabilities")
     public ApiResult<List<CapabilityView>> capabilities() {
@@ -145,6 +150,22 @@ public class BAgentController {
                 req.peopleId(),
                 sessionId);
         return ApiResult.ok(toView(bundle));
+    }
+
+    /** 驾驶舱语音输入：WAV → 文字，只回填输入框，不进入对话。 */
+    @PostMapping(value = "/asr", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResult<AsrView> asr(@RequestParam("file") MultipartFile file) {
+        SecurityUtils.requireStaffId();
+        SecurityUtils.requireCurrentOrgId();
+        if (file == null || file.isEmpty()) {
+            throw new BusinessException("请先录一段语音");
+        }
+        try {
+            AsrTranscript transcript = asrService.transcribe(file.getBytes());
+            return ApiResult.ok(new AsrView(transcript.text(), transcript.durationMs()));
+        } catch (java.io.IOException e) {
+            throw new BusinessException("读取录音失败");
+        }
     }
 
     @PostMapping("/chat")
@@ -253,6 +274,8 @@ public class BAgentController {
         }
         return out;
     }
+
+    public record AsrView(String text, int durationMs) {}
 
     public record ChatRequest(
             String peopleId,

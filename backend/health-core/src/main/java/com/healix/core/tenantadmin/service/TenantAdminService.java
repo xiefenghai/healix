@@ -20,6 +20,7 @@ import com.healix.core.identity.domain.StaffRoleBinding;
 import com.healix.core.identity.mapper.StaffAccountMapper;
 import com.healix.core.identity.mapper.StaffOrgBindingMapper;
 import com.healix.core.identity.mapper.StaffProfileMapper;
+import com.healix.core.identity.support.StaffGender;
 import com.healix.core.identity.mapper.StaffRoleBindingMapper;
 import com.healix.core.ops.dto.StaffAccountListItem;
 import com.healix.core.ops.dto.StaffProfileListRow;
@@ -157,6 +158,7 @@ public class TenantAdminService {
         profile.setDisplayName(cmd.displayName());
         profile.setMobile(cmd.mobile());
         profile.setTitle(cmd.title());
+        profile.setGender(StaffGender.normalizeOptional(cmd.gender()));
         EntityMeta.onCreate(profile);
         staffProfileMapper.insert(profile);
 
@@ -204,6 +206,9 @@ public class TenantAdminService {
         profile.setDisplayName(cmd.displayName().trim());
         profile.setMobile(blankToNull(cmd.mobile()));
         profile.setTitle(blankToNull(cmd.title()));
+        if (cmd.gender() != null) {
+            profile.setGender(StaffGender.normalizeOptional(cmd.gender()));
+        }
         EntityMeta.onUpdate(profile);
         staffProfileMapper.updateProfile(profile);
 
@@ -239,7 +244,13 @@ public class TenantAdminService {
                         "passwordReset", newPassword != null));
 
         return new StaffUpdateResult(
-                staffId, account.getId(), profile.getDisplayName(), profile.getMobile(), profile.getTitle(), account.getStatus());
+                staffId,
+                account.getId(),
+                profile.getDisplayName(),
+                profile.getMobile(),
+                profile.getTitle(),
+                profile.getGender(),
+                account.getStatus());
     }
 
     public PageResult<StaffAccountListItem> listStaff(StaffListQuery query) {
@@ -275,6 +286,7 @@ public class TenantAdminService {
             item.setDisplayName(row.getDisplayName());
             item.setMobile(row.getMobile());
             item.setTitle(row.getTitle());
+            item.setGender(row.getGender());
             item.setStatus(row.getStatus());
             item.setRoles(rolesByStaff.getOrDefault(row.getStaffId(), List.of()));
             item.setOrgIds(orgsByStaff.getOrDefault(row.getStaffId(), List.of()));
@@ -479,6 +491,7 @@ public class TenantAdminService {
             String displayName,
             String mobile,
             String title,
+            String gender,
             String roleCode,
             List<String> orgIds) {
     }
@@ -492,7 +505,7 @@ public class TenantAdminService {
     }
 
     public record UpdateStaffCommand(
-            String displayName, String mobile, String title, String status, String password) {
+            String displayName, String mobile, String title, String gender, String status, String password) {
     }
 
     public record StaffUpdateResult(
@@ -501,6 +514,7 @@ public class TenantAdminService {
             String displayName,
             String mobile,
             String title,
+            String gender,
             String status) {
     }
 

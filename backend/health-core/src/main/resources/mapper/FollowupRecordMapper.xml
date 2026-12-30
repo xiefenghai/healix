@@ -99,6 +99,32 @@
         LIMIT 1
     </select>
 
+    <select id="findOpenPeriodicExcludingCheckinMiss" resultType="com.healix.core.followup.domain.FollowupRecord">
+        SELECT <include refid="cols"/>
+        FROM followup_record
+        WHERE org_id = #{orgId}
+          AND people_id = #{peopleId}
+          AND is_deleted = 0
+          AND status = 'OPEN'
+          AND record_type = 'PERIODIC'
+          AND (source IS NULL OR source &lt;&gt; 'CHECKIN_MISS')
+        ORDER BY gmt_created DESC, id DESC
+        LIMIT 1
+    </select>
+
+    <select id="listPlanAdherenceByPeople" resultType="com.healix.core.followup.domain.FollowupRecord">
+        SELECT <include refid="cols"/>
+        FROM followup_record
+        WHERE org_id = #{orgId}
+          AND people_id = #{peopleId}
+          AND is_deleted = 0
+          AND record_type = 'PERIODIC'
+          AND (source = 'CHECKIN_MISS'
+               OR JSON_UNQUOTE(JSON_EXTRACT(content_json, '$.followupType')) = 'PLAN_ADHERENCE')
+        ORDER BY (status = 'OPEN') DESC, COALESCE(completed_at, gmt_modified) DESC, id DESC
+        LIMIT #{limit}
+    </select>
+
     <select id="findOpenPatientRequestByPeople" resultType="com.healix.core.followup.domain.FollowupRecord">
         SELECT <include refid="cols"/>
         FROM followup_record

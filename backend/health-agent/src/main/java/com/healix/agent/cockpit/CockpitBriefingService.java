@@ -433,8 +433,8 @@ public class CockpitBriefingService {
             a.setLabel("生成" + name + "的报告点评");
             return a;
         }
-        // 已有随访/打卡待办：带入对话处理，不要再新建一张随访
-        if (types.contains("FOLLOW_UP") || types.contains("PLAN_NUDGE")) {
+        // 已有随访待办：带入对话处理，不要再新建一张随访
+        if (types.contains("FOLLOW_UP")) {
             a.setType("FOCUS_PATIENT");
             a.setLabel("处理" + name + "的待办");
             return a;

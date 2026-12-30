@@ -25,6 +25,7 @@ import com.healix.core.identity.mapper.StaffAccountMapper;
 import com.healix.core.identity.mapper.StaffOrgBindingMapper;
 import com.healix.core.identity.mapper.StaffProfileMapper;
 import com.healix.core.identity.mapper.StaffRoleBindingMapper;
+import com.healix.core.identity.support.StaffGender;
 import com.healix.core.org.domain.Organization;
 import com.healix.core.org.mapper.OrganizationMapper;
 import com.healix.core.archive.dto.ArchiveCompletenessDto;
@@ -69,6 +70,7 @@ import com.healix.core.workspace.mapper.StaffPatientWatchMapper;
 import com.healix.core.followup.service.FollowupScheduleService;
 import com.healix.core.worktask.service.WorkspaceTaskGenerator;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -76,6 +78,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiPredicate;
 import java.util.stream.Collectors;
 import com.healix.core.reward.service.RewardQueryService;
 import lombok.RequiredArgsConstructor;
@@ -185,6 +188,7 @@ public class OrgWorkspaceService {
             item.setDisplayName(profile.getDisplayName());
             item.setMobile(profile.getMobile());
             item.setTitle(profile.getTitle());
+            item.setGender(profile.getGender());
             item.setStatus(account.getStatus());
             item.setRoles(roles);
             item.setCreatedAt(profile.getGmtCreated());
@@ -201,6 +205,7 @@ public class OrgWorkspaceService {
             String displayName,
             String mobile,
             String title,
+            String gender,
             String roleCode,
             String actorAccountId) {
         requireOrgWorkspaceAccess(orgId);
@@ -232,6 +237,7 @@ public class OrgWorkspaceService {
         profile.setDisplayName(displayName.trim());
         profile.setMobile(blankToNull(mobile));
         profile.setTitle(blankToNull(title));
+        profile.setGender(StaffGender.normalizeOptional(gender));
         EntityMeta.onCreate(profile);
         staffProfileMapper.insert(profile);
 
@@ -269,6 +275,7 @@ public class OrgWorkspaceService {
         item.setDisplayName(profile.getDisplayName());
         item.setMobile(profile.getMobile());
         item.setTitle(profile.getTitle());
+        item.setGender(profile.getGender());
         item.setStatus(account.getStatus());
         item.setRoles(List.of(roleCode));
         item.setCreatedAt(profile.getGmtCreated());
@@ -789,6 +796,26 @@ public class OrgWorkspaceService {
             String diseaseCode,
             int page,
             int size) {
+        return pageOrgPatients(
+                orgId, keyword, careTeamId, unassigned, watched, diseaseCode, null, page, size);
+    }
+
+    /**
+     * 机构患者分页列表：先按条件筛全量，再切片并只给当前页补评估标签 / 火苗。
+     *
+     * @param diseaseCode 病种 code（如 diabetes）；按病种档案展示名匹配，兼容同病种别名
+     * @param restrictPeopleIds 非空时只保留这些患者；用于高风险 Tab 与依从看板口径对齐
+     */
+    public PageResult<OrgPatientListItem> pageOrgPatients(
+            String orgId,
+            String keyword,
+            String careTeamId,
+            Boolean unassigned,
+            Boolean watched,
+            String diseaseCode,
+            Collection<String> restrictPeopleIds,
+            int page,
+            int size) {
         requireOrgWorkspaceAccess(orgId);
         int safePage = Math.max(1, page);
         int safeSize = Math.min(100, Math.max(1, size));
@@ -803,6 +830,14 @@ public class OrgWorkspaceService {
                         .filter(item -> item.getDiseaseLabels() != null
                                 && item.getDiseaseLabels().stream().anyMatch(wantLabel::equals))
                         .toList();
+            }
+        }
+        if (restrictPeopleIds != null) {
+            if (restrictPeopleIds.isEmpty()) {
+                all = List.of();
+            } else {
+                Set<String> allow = new HashSet<>(restrictPeopleIds);
+                all = all.stream().filter(item -> allow.contains(item.getPeopleId())).toList();
             }
         }
         int total = all.size();
@@ -897,6 +932,51 @@ public class OrgWorkspaceService {
             throw new BusinessException(404, "机构不存在");
         }
         return listOrgPatientsInternal(orgId, keyword, careTeamId, unassigned, null, false, true);
+    }
+
+    /**
+     * 患者沟通收件箱用的轻量患者列表：只含姓名、性别生日、健管组和 C 端绑定状态。
+     *
+     * @param visible (peopleId, careTeamId) → 是否纳入；未入组时 careTeamId 为 null
+     */
+    public List<OrgPatientListItem> listPatientsForCareChat(
+            String orgId, BiPredicate<String, String> visible) {
+        requireOrgWorkspaceAccess(orgId);
+        Map<String, CareTeam> teams = new HashMap<>();
+        for (CareTeam team : careTeamMapper.listByOrg(orgId, null)) {
+            teams.put(team.getId(), team);
+        }
+        Map<String, CareTeam> teamOfPeople = new HashMap<>();
+        for (CareTeamMember member : careTeamMemberMapper.listPatientsByOrg(orgId)) {
+            CareTeam team = teams.get(member.getTeamId());
+            if (team != null) {
+                teamOfPeople.putIfAbsent(member.getPeopleId(), team);
+            }
+        }
+        List<OrgPatientListItem> items = new ArrayList<>();
+        for (PatientOrgMembership m : membershipMapper.listActiveByOrg(orgId)) {
+            CareTeam team = teamOfPeople.get(m.getPeopleId());
+            if (!visible.test(m.getPeopleId(), team == null ? null : team.getId())) {
+                continue;
+            }
+            PeopleProfile p = peopleProfileMapper.findById(m.getPeopleId());
+            if (p == null) {
+                continue;
+            }
+            backfillDemographicsFromIdentity(p, peopleIdentityMapper.findPrimaryMask(p.getId()));
+            OrgPatientListItem item = new OrgPatientListItem();
+            item.setPeopleId(p.getId());
+            item.setDisplayName(p.getDisplayName());
+            item.setGender(p.getGender());
+            item.setBirthday(p.getBirthday());
+            if (team != null) {
+                item.setCareTeamId(team.getId());
+                item.setCareTeamName(team.getName());
+            }
+            item.setClientLinked(accountPatientMapper.countByPeople(p.getId()) > 0);
+            items.add(item);
+        }
+        return items;
     }
 
     private List<OrgPatientListItem> listOrgPatientsInternal(

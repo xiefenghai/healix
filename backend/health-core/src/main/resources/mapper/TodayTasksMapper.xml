@@ -1,0 +1,234 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.healix.core.worktask.mapper.TodayTasksMapper">
+
+    <!-- 只抽出列表判断用的 payload 键，避免带出指标命中等大数组 -->
+    <sql id="taskCols">
+        id, people_id, task_type, biz_key, priority, title, summary, due_at, opened_at,
+        JSON_OBJECT(
+            'followupType', payload_json -&gt; '$.followupType',
+            'followupId', payload_json -&gt; '$.followupId',
+            'checkinFollowup', payload_json -&gt; '$.checkinFollowup',
+            'patientIntakeReview', payload_json -&gt; '$.patientIntakeReview',
+            'renew', payload_json -&gt; '$.renew',
+            'healthReportId', payload_json -&gt; '$.healthReportId'
+        ) AS payload_json
+    </sql>
+
+    <sql id="followupCols">
+        id, people_id, workspace_task_id, record_type, source, title, summary, completed_at,
+        JSON_OBJECT(
+            'followupType', content_json -&gt; '$.followupType',
+            'guidance', content_json -&gt; '$.guidance',
+            'abnormalReason', content_json -&gt; '$.abnormalReason',
+            'disposition', content_json -&gt; '$.disposition',
+            'note', content_json -&gt; '$.note',
+            'section', IF(
+                JSON_TYPE(content_json -&gt; '$.section') = 'OBJECT',
+                JSON_REMOVE(content_json -&gt; '$.section', '$.aiSummary', '$.baselineMetrics', '$.baselineVitalIds'),
+                NULL)
+        ) AS content_json
+    </sql>
+
+    <select id="listMineOpen" resultType="com.healix.core.worktask.dto.today.TodayTasksRows$Task">
+        SELECT <include refid="taskCols"/>
+        FROM workspace_task
+        WHERE org_id = #{orgId}
+          AND status = 'OPEN'
+          AND assignee_staff_id = #{staffId}
+          AND is_deleted = 0
+        ORDER BY due_at IS NULL, due_at
+        LIMIT #{limit}
+    </select>
+
+    <select id="listPublicOpen" resultType="com.healix.core.worktask.dto.today.TodayTasksRows$Task">
+        SELECT <include refid="taskCols"/>
+        FROM workspace_task
+        WHERE org_id = #{orgId}
+          AND status = 'OPEN'
+          AND assignee_staff_id IS NULL
+          AND is_deleted = 0
+        <if test="excludeTaskTypes != null and excludeTaskTypes.size() &gt; 0">
+          AND task_type NOT IN
+          <foreach collection="excludeTaskTypes" item="tp" open="(" separator="," close=")">#{tp}</foreach>
+        </if>
+        ORDER BY due_at IS NULL, due_at
+        LIMIT #{limit}
+    </select>
+
+    <select id="listDoneBy" resultType="com.healix.core.worktask.dto.today.TodayTasksRows$Task">
+        SELECT <include refid="taskCols"/>, close_reason, done_at
+        FROM workspace_task
+        WHERE org_id = #{orgId}
+          AND done_by_staff_id = #{staffId}
+          AND done_at &gt;= #{from}
+          AND done_at &lt; #{to}
+          AND status = 'DONE'
+          AND is_deleted = 0
+        ORDER BY done_at DESC
+        LIMIT #{limit}
+    </select>
+
+    <select id="listFollowupsBy" resultType="com.healix.core.worktask.dto.today.TodayTasksRows$Followup">
+        SELECT <include refid="followupCols"/>
+        FROM followup_record
+        WHERE org_id = #{orgId}
+          AND completed_by_staff_id = #{staffId}
+          AND completed_at &gt;= #{from}
+          AND completed_at &lt; #{to}
+          AND status = 'DONE'
+          AND is_deleted = 0
+        ORDER BY completed_at DESC
+        LIMIT #{limit}
+    </select>
+
+    <select id="listDoneFollowupsByTasks" resultType="com.healix.core.worktask.dto.today.TodayTasksRows$Followup">
+        SELECT <include refid="followupCols"/>
+        FROM followup_record
+        WHERE workspace_task_id IN
+        <foreach collection="taskIds" item="tid" open="(" separator="," close=")">#{tid}</foreach>
+          AND status = 'DONE'
+          AND is_deleted = 0
+    </select>
+
+    <select id="listChatBy" resultType="com.healix.core.worktask.dto.today.TodayTasksRows$ChatMessage">
+        SELECT m.id, t.people_id, LEFT(m.content, 300) AS content, m.gmt_created
+        FROM care_chat_message m
+        JOIN care_chat_thread t ON t.id = m.thread_id
+        WHERE m.tenant_id = #{tenantId}
+          AND m.sender_staff_id = #{staffId}
+          AND m.gmt_created &gt;= #{from}
+          AND m.gmt_created &lt; #{to}
+          AND m.sender_type = 'STAFF'
+          AND m.is_deleted = 0
+          AND m.recalled_at IS NULL
+          AND t.org_id = #{orgId}
+          AND t.is_deleted = 0
+        ORDER BY m.gmt_created DESC, m.pk_id DESC
+        LIMIT #{limit}
+    </select>
+
+    <select id="listStaffTeamIds" resultType="string">
+        SELECT c.id
+        FROM care_team c
+        WHERE c.org_id = #{orgId}
+          AND c.is_deleted = 0
+          AND c.status = 'ACTIVE'
+          AND (
+            c.primary_care_manager_staff_id = #{staffId}
+            OR c.primary_doctor_staff_id = #{staffId}
+            OR c.id IN (
+                SELECT s.team_id FROM care_team_member s
+                WHERE s.staff_id = #{staffId} AND s.org_id = #{orgId}
+                  AND s.is_deleted = 0 AND s.member_type = 'STAFF'
+            )
+          )
+    </select>
+
+    <select id="listUnreadChats" resultType="com.healix.core.worktask.dto.today.TodayTasksRows$ChatThread">
+        SELECT t.people_id, c.name AS care_team_name, t.staff_unread_count,
+               t.last_message_preview, t.last_message_at
+        FROM care_chat_thread t
+        JOIN care_team_member pm
+          ON pm.org_id = t.org_id AND pm.people_id = t.people_id
+         AND pm.is_deleted = 0 AND pm.member_type = 'PATIENT'
+        JOIN care_team c ON c.id = pm.team_id
+        WHERE t.tenant_id = #{tenantId}
+          AND t.org_id = #{orgId}
+          AND t.staff_unread_count &gt; 0
+          AND t.is_deleted = 0
+          AND t.closed_at IS NULL
+          AND pm.team_id IN
+          <foreach collection="teamIds" item="teamId" open="(" separator="," close=")">#{teamId}</foreach>
+        ORDER BY t.last_message_at
+        LIMIT #{limit}
+    </select>
+
+    <select id="listPeople" resultType="com.healix.core.worktask.dto.today.TodayTasksRows$Person">
+        SELECT id AS people_id, display_name
+        FROM people_profile
+        WHERE id IN
+        <foreach collection="peopleIds" item="pid" open="(" separator="," close=")">#{pid}</foreach>
+          AND is_deleted = 0
+    </select>
+
+    <select id="listTeams" resultType="com.healix.core.worktask.dto.today.TodayTasksRows$Team">
+        SELECT m.people_id, m.team_id, c.name AS team_name
+        FROM care_team_member m
+        JOIN care_team c ON c.id = m.team_id AND c.is_deleted = 0
+        WHERE m.org_id = #{orgId}
+          AND m.people_id IN
+          <foreach collection="peopleIds" item="pid" open="(" separator="," close=")">#{pid}</foreach>
+          AND m.is_deleted = 0
+          AND m.member_type = 'PATIENT'
+    </select>
+
+    <select id="listDiseases" resultType="com.healix.core.worktask.dto.today.TodayTasksRows$Disease">
+        SELECT people_id, disease_code
+        FROM people_disease_archive
+        WHERE tenant_id = #{tenantId}
+          AND people_id IN
+          <foreach collection="peopleIds" item="pid" open="(" separator="," close=")">#{pid}</foreach>
+          AND is_deleted = 0
+        ORDER BY disease_code
+    </select>
+
+    <select id="listMedicationReplies" resultType="com.healix.core.worktask.dto.today.TodayTasksRows$Text">
+        SELECT id, reply AS content
+        FROM people_medication_feedback
+        WHERE id IN
+        <foreach collection="ids" item="fid" open="(" separator="," close=")">#{fid}</foreach>
+          AND is_deleted = 0
+    </select>
+
+    <select id="countDoneByDay" resultType="com.healix.core.worktask.dto.today.TodayTasksRows$DayCount">
+        SELECT DATE(done_at) AS day, COUNT(1) AS cnt
+        FROM workspace_task
+        WHERE org_id = #{orgId}
+          AND done_by_staff_id = #{staffId}
+          AND done_at &gt;= #{from}
+          AND done_at &lt; #{to}
+          AND status = 'DONE'
+          AND is_deleted = 0
+        GROUP BY DATE(done_at)
+    </select>
+
+    <select id="countOwnedOpenedByDay" resultType="com.healix.core.worktask.dto.today.TodayTasksRows$DayCount">
+        SELECT day, SUM(cnt) AS cnt FROM (
+            SELECT DATE(opened_at) AS day, COUNT(1) AS cnt
+            FROM workspace_task
+            WHERE org_id = #{orgId}
+              AND status = 'OPEN'
+              AND assignee_staff_id = #{staffId}
+              AND opened_at &gt;= #{from}
+              AND opened_at &lt; #{to}
+              AND is_deleted = 0
+            GROUP BY DATE(opened_at)
+            UNION ALL
+            SELECT DATE(opened_at) AS day, COUNT(1) AS cnt
+            FROM workspace_task
+            WHERE org_id = #{orgId}
+              AND status IN ('DONE', 'CANCELLED', 'EXPIRED')
+              AND done_at &gt;= #{from}
+              AND assignee_staff_id = #{staffId}
+              AND opened_at &gt;= #{from}
+              AND opened_at &lt; #{to}
+              AND is_deleted = 0
+            GROUP BY DATE(opened_at)
+        ) owned
+        GROUP BY day
+    </select>
+
+    <select id="countOwnedClosedByDay" resultType="com.healix.core.worktask.dto.today.TodayTasksRows$DayCount">
+        SELECT DATE(done_at) AS day, COUNT(1) AS cnt
+        FROM workspace_task
+        WHERE org_id = #{orgId}
+          AND status IN ('DONE', 'CANCELLED', 'EXPIRED')
+          AND done_at &gt;= #{from}
+          AND done_at &lt; #{to}
+          AND assignee_staff_id = #{staffId}
+          AND is_deleted = 0
+        GROUP BY DATE(done_at)
+    </select>
+</mapper>

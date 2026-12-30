@@ -13,6 +13,7 @@ public class StaffProfileListRow {
     private String displayName;
     private String mobile;
     private String title;
+    private String gender;
     private String status;
     private LocalDateTime createdAt;
 }

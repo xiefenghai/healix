@@ -60,7 +60,7 @@ public enum AuditActionEnum {
     FOLLOWUP_RECORD_DRAFT_SAVE,
     FOLLOWUP_RECORD_COMPLETE,
     FOLLOWUP_RECORD_CANCEL,
-    /** 依从性看板一键开随访 / 打卡跟进 */
+    /** 依从性看板一键开随访 */
     ADHERENCE_BOARD_ESCALATE,
     /** B 一键提醒患者（站内信 STAFF_NUDGE） */
     STAFF_NUDGE_SEND,

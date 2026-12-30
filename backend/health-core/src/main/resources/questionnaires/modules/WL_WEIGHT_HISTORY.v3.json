@@ -2,7 +2,7 @@
   "code": "WL_WEIGHT_HISTORY",
   "version": 3,
   "title": "减重史",
-  "script": "了解减重经历与反弹原因，方案按 failReasons 落地破解。历史极值体重改面诊补。",
+  "script": "以前有没有试过减重？如果有，后来没坚持下来，或者又反弹了，主要是因为什么？最近这三四个月到半年，体重是在涨、在降，还是差不多没变？",
   "items": [
     {
       "field": "basic.weightHistory.triedBefore",

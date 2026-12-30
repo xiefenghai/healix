@@ -1,6 +1,7 @@
 package com.healix.core.carechat.mapper;
 
 import com.healix.core.carechat.domain.CareChatThread;
+import com.healix.core.carechat.dto.CareChatUnreadRow;
 import java.time.LocalDateTime;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
@@ -33,5 +34,6 @@ public interface CareChatThreadMapper {
 
     int clearPatientUnread(@Param("id") String id);
 
-    long sumStaffUnreadByOrg(@Param("tenantId") String tenantId, @Param("orgId") String orgId);
+    /** 本机构有效在管患者中有健管侧未读的会话，附带所在健管组。 */
+    List<CareChatUnreadRow> listStaffUnreadRows(@Param("tenantId") String tenantId, @Param("orgId") String orgId);
 }

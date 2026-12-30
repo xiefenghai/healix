@@ -1,3 +1,4 @@
+import type { MediaFile } from './media'
 import { getToken } from './http'
 
 export interface CareChatSseEvent {
@@ -15,6 +16,7 @@ export interface CareChatSseEvent {
     senderType?: string
     senderName?: string
     content?: string
+    media?: MediaFile | null
     clientMsgId?: string
     gmtCreated?: string
     recalled?: boolean

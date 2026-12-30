@@ -12,6 +12,7 @@ public class OrgStaffItem {
     private String displayName;
     private String mobile;
     private String title;
+    private String gender;
     private String status;
     private List<String> roles;
     private LocalDateTime createdAt;

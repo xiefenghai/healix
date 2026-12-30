@@ -653,6 +653,7 @@ function onYearChange(v: string | null) {
   justify-content: flex-start;
   width: 100%;
   gap: 8px;
+  overflow: visible;
 }
 
 .btn-group.is-compact {
@@ -677,19 +678,32 @@ function onYearChange(v: string | null) {
 }
 
 .opt-btn.has-badge {
-  white-space: normal;
+  position: relative;
+  /* 徽章改角标后，标签保持单行，避免「减重管理」被挤成两行 */
+  white-space: nowrap;
+  overflow: visible;
 }
 
 .opt-badge {
+  position: absolute;
+  top: -7px;
+  right: -6px;
+  z-index: 1;
   flex: 0 0 auto;
-  font-size: 11px;
-  font-weight: 500;
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 10px;
+  font-weight: 600;
   line-height: 1.2;
-  padding: 2px 4px;
-  border-radius: 4px;
+  padding: 2px 5px;
+  border-radius: 999px;
   color: var(--amber-800);
-  background: var(--amber-150);
-  border: 1px solid var(--amber-200);
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 .opt-btn.on .opt-badge {

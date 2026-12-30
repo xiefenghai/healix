@@ -54,6 +54,8 @@ public class ChatExtractLlmPayload {
         private Boolean derived;
         private String mealContext;
         private String bpContext;
+        /** 患者沟通多条消息合并提取时的来源序号。 */
+        private JsonNode source;
     }
 
     @Getter

@@ -68,10 +68,6 @@ const submitting = ref(false)
 const saving = ref(false)
 const task = ref<TaskDetail | null>(null)
 
-const contactChannel = ref('PHONE')
-const contactResult = ref('REACHED')
-const informedCheckin = ref(true)
-const patientFeedback = ref('')
 const note = ref('')
 /** 指标异常 / 定期随访 */
 const contactTarget = ref('')
@@ -92,10 +88,11 @@ const open = computed({
   },
 })
 
-const isNudge = computed(() => task.value?.taskType === 'PLAN_NUDGE')
 const isAlert = computed(() => task.value?.taskType === 'METRIC_ALERT')
 const isFollowUp = computed(() => task.value?.taskType === 'FOLLOW_UP')
 const isExercise = computed(() => task.value?.taskType === 'EXERCISE_ALERT')
+/** 连续 3 天未打卡自动生成的打卡跟进 */
+const isCheckinFollowup = computed(() => isFollowUp.value && task.value?.payload?.checkinFollowup === true)
 const dialogTitle = computed(() => {
   if (isAlert.value) return '指标异常处理'
   if (isExercise.value) return '运动不适处理'
@@ -171,10 +168,6 @@ watch(
   () => props.taskId,
   async (id) => {
     task.value = null
-    contactChannel.value = 'PHONE'
-    contactResult.value = 'REACHED'
-    informedCheckin.value = true
-    patientFeedback.value = ''
     note.value = ''
     contactTarget.value = ''
     followupMethod.value = ''
@@ -194,11 +187,10 @@ watch(
       if (typeof payloadType === 'string' && payloadType) {
         followupType.value = payloadType
       }
-      // 回填 OPEN 草稿（定期随访 / 指标异常 / 打卡跟进）
+      // 回填 OPEN 草稿（定期随访 / 指标异常）
       if (
         res.data.taskType === 'FOLLOW_UP' ||
-        res.data.taskType === 'METRIC_ALERT' ||
-        res.data.taskType === 'PLAN_NUDGE'
+        res.data.taskType === 'METRIC_ALERT'
       ) {
         const openDraft = (res.data.followups || []).find((f) => f.status === 'OPEN')
         if (openDraft?.content) {
@@ -211,17 +203,15 @@ watch(
             guidance.value = h.guidance
             suggestPlanAdjust.value = h.suggestPlanAdjust
             followupSection.value = h.section
+            if (isCheckinFollowup.value && followupType.value !== 'PLAN_ADHERENCE') {
+              followupType.value = 'PLAN_ADHERENCE'
+              followupSection.value = emptyFollowupSection()
+            }
           } else if (res.data.taskType === 'METRIC_ALERT') {
             if (typeof c.contactTarget === 'string') contactTarget.value = c.contactTarget
             if (typeof c.followupMethod === 'string') followupMethod.value = c.followupMethod
             if (typeof c.abnormalReason === 'string') abnormalReason.value = c.abnormalReason
             if (typeof c.guidance === 'string') guidance.value = c.guidance
-          } else {
-            if (typeof c.contactChannel === 'string') contactChannel.value = c.contactChannel
-            if (typeof c.contactResult === 'string') contactResult.value = c.contactResult
-            if (typeof c.informedCheckin === 'boolean') informedCheckin.value = c.informedCheckin
-            if (typeof c.patientFeedback === 'string') patientFeedback.value = c.patientFeedback
-            if (typeof c.note === 'string') note.value = c.note
           }
         }
         // 首诊：关弹窗，交给父级打开问卷工作台（驾驶舱抽屉 / 任务页新标签）
@@ -268,31 +258,17 @@ function buildAlertBody() {
   }
 }
 
-function buildNudgeBody() {
-  return {
-    contactChannel: contactChannel.value,
-    contactResult: contactResult.value,
-    informedCheckin: contactResult.value === 'REACHED' ? informedCheckin.value : undefined,
-    patientFeedback: patientFeedback.value.trim() || undefined,
-    note: note.value.trim() || undefined,
-  }
-}
-
 /** 保存草稿：宽松校验，不写档案、不关任务 */
 async function saveDraft() {
   if (!props.taskId || !task.value) return
-  if (!isFollowUp.value && !isAlert.value && !isNudge.value) return
+  if (!isFollowUp.value && !isAlert.value) return
   if (isFollowUp.value && !followupType.value) {
     ElMessage.warning('请选择随访类型')
     return
   }
   saving.value = true
   try {
-    const body = isFollowUp.value
-      ? buildFollowUpBody()
-      : isAlert.value
-        ? buildAlertBody()
-        : buildNudgeBody()
+    const body = isFollowUp.value ? buildFollowUpBody() : buildAlertBody()
     await api(`/api/b/v1/workspace/tasks/${props.taskId}/forms/draft`, {
       method: 'POST',
       body: JSON.stringify(body),
@@ -363,8 +339,6 @@ async function submit() {
         contactChannel: exerciseChannel.value || undefined,
         note: note.value.trim() || undefined,
       }
-    } else if (isNudge.value) {
-      body = buildNudgeBody()
     } else if (isFollowUp.value) {
       if (followupType.value === 'ONBOARDING') {
         ElMessage.warning('首诊请在问卷工作台提交完成')
@@ -476,32 +450,6 @@ async function submit() {
         </el-form-item>
       </el-form>
 
-      <el-form v-else-if="isNudge" label-width="96px" class="task-form">
-        <el-form-item label="联系渠道" required>
-          <el-select v-model="contactChannel" style="width: 100%">
-            <el-option label="电话" value="PHONE" />
-            <el-option label="企微" value="WECOM" />
-            <el-option label="当面" value="IN_PERSON" />
-            <el-option label="其他" value="OTHER" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="联系结果" required>
-          <el-radio-group v-model="contactResult">
-            <el-radio value="REACHED">已接通</el-radio>
-            <el-radio value="UNREACHED">未接通</el-radio>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item v-if="contactResult === 'REACHED'" label="已告知打卡" required>
-          <el-switch v-model="informedCheckin" />
-        </el-form-item>
-        <el-form-item label="患者反馈">
-          <el-input v-model="patientFeedback" type="textarea" :rows="2" />
-        </el-form-item>
-        <el-form-item label="备注">
-          <el-input v-model="note" type="textarea" :rows="2" />
-        </el-form-item>
-      </el-form>
-
       <el-form v-else-if="isAlert" label-position="top" class="task-form alert-form">
         <div class="form-row">
           <el-form-item label="沟通对象" required class="form-col">
@@ -548,7 +496,7 @@ async function submit() {
       </el-form>
 
       <el-form v-else-if="isFollowUp" label-position="top" class="task-form alert-form">
-        <el-form-item label="随访类型" required>
+        <el-form-item v-if="!isCheckinFollowup" label="随访类型" required>
           <el-select
             v-model="followupType"
             style="width: 100%"
@@ -606,7 +554,7 @@ async function submit() {
     <template #footer>
       <el-button @click="open = false">取消</el-button>
       <el-button
-        v-if="isFollowUp || isAlert || isNudge"
+        v-if="isFollowUp || isAlert"
         :loading="saving"
         :disabled="submitting"
         @click="saveDraft"
